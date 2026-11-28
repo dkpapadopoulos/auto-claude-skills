@@ -708,3 +708,7 @@ After setup, confirm what was configured:
 - GCP Observability MCP: configured or skipped
 - `gcloud`: available or skipped
 - `kubectl`: available or skipped
+
+Then tell the user how updates arrive. Say it, do not change any setting:
+
+> Claude Code does not auto-update plugins from third-party marketplaces unless you turn it on. To update now: `claude plugin marketplace update acsm`, then `claude plugin update auto-claude-skills@acsm`; the new version loads in your next session or after `/reload-plugins`. To update automatically: `/plugin` -> **Marketplaces** -> `acsm` -> turn auto-update on.

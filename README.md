@@ -141,6 +141,36 @@ SessionStart: 28 skills active (12 of 12 plugins). Setup complete
 
 The plugin works without every companion integration — it discovers what's installed and routes accordingly. More tools installed means richer context at each phase.
 
+## Updating
+
+Claude Code does not auto-update plugins from third-party marketplaces unless you turn it on, so an install stays on the version it was installed at until you update it.
+
+**Update now** (from a shell):
+
+```
+claude plugin marketplace update acsm
+claude plugin update auto-claude-skills@acsm
+```
+
+The first command refreshes the marketplace catalogue, the second installs the newest version it offers. The new version loads in your next session, or run `/reload-plugins` in a running one.
+
+**Update automatically:** run `/plugin`, open the **Marketplaces** tab, select `acsm` and turn auto-update on. Claude Code then refreshes the marketplace and updates the plugin in the background after startup.
+
+**For a team**, pre-register the marketplace with auto-update on in a shared `settings.json`:
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "acsm": {
+      "source": { "source": "github", "repo": "dkpapadopoulos/auto-claude-skills-marketplace" },
+      "autoUpdate": true
+    }
+  }
+}
+```
+
+Setting `DISABLE_AUTOUPDATER=1` or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` turns plugin auto-update off as well; the manual commands above still work. See [Keep plugins updated](https://code.claude.com/docs/en/plugins/install#keep-plugins-updated) in the Claude Code docs. Release notes are in [CHANGELOG.md](CHANGELOG.md).
+
 ## Bundled Skills
 
 This plugin ships 26 skills that phase composition selects automatically. All but `unified-context-stack` (which registers as a plugin) are listed in `config/default-triggers.json` and discoverable at session start. Invoke one explicitly when the routing hasn't picked it up yet.
