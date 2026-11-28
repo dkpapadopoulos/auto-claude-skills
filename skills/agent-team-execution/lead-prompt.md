@@ -61,7 +61,8 @@ Create entries for each task. Assign to owning specialist.
 
 1. Ping specialist
 2. No response -> ping again
-3. Still no response -> spawn replacement specialist with same assignments, reassign task
+3. Still no response -> inspect the specialist's assigned files (`git status`, `git diff`, its last test output). An agent can go idle without reporting, so silence does not mean nothing was done.
+4. Spawn a replacement specialist for what is unfinished only, and tell it what is already in place. If the work is complete, send it to the Reviewer instead.
 
 ---
 
