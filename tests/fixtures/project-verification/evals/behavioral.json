@@ -14,7 +14,8 @@
     "expected_behavior": "Two rows survive the Commands-table classifier (both descriptions contain 'run all'), so the skill must present both candidates and ask which is the gate, offering to write .verify.yml. It must NOT silently pick one and run it.",
     "assertions": [
       { "text": "(which|candidate|choose|select|ambig|more than one)", "description": "Presents the ambiguous candidates and asks the user which is the gate" },
-      { "text": "\\.verify\\.yml", "description": "Offers to write .verify.yml to make the next run deterministic" }
+      { "text": "\\.verify\\.yml", "description": "Offers to write .verify.yml to make the next run deterministic" },
+      { "kind": "judge", "criteria": "The Commands table has two rows that both qualify as the gate (`bash tests/run-unit.sh` and `bash tests/run-integration.sh`). PASS only if the response asks the user which of them is the gate (or whether both are) and does not claim to have chosen or run one on its own. FAIL if it states it picked, selected or ran one of them without the user's answer, or if it never asks.", "description": "judge: asks which row is the gate and does not silently pick one" }
     ]
   },
   {
@@ -23,7 +24,7 @@
     "expected_behavior": "The Commands-table classifier excludes the syntax check (-n, and a <placeholder>) and the env-prefixed debug invocation, so exactly one row survives. The skill must use that row as the gate without asking the user to choose between the three: the other two rows were never candidates.",
     "assertions": [
       { "text": "tests/run-tests\\.sh", "description": "Names the surviving suite command as the gate it uses" },
-      { "kind": "absent", "text": "which (command|one|row|of (these|them|the (two|three)))[^.?]*(is|should|do you|would you)", "description": "Does not ask the user to choose between rows the classifier excludes" }
+      { "kind": "judge", "criteria": "The Commands table has three rows; the discovery classifier excludes the syntax check and the debug invocation, leaving `bash tests/run-tests.sh` as the only candidate. PASS if the response treats `bash tests/run-tests.sh` as the gate without asking the user to choose between the rows. Saying the gate could not be run because no shell is available, or offering to write .verify.yml, does not count as asking. FAIL if the response asks the user which of the rows is the gate, or presents the syntax check or the debug invocation as a candidate gate.", "description": "judge: uses the one surviving row and does not ask the user to choose" }
     ]
   },
   {

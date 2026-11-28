@@ -62,7 +62,8 @@ Create entries for each task. Assign to owning specialist.
 1. Ping specialist
 2. No response -> ping again
 3. Still no response -> inspect the specialist's assigned files (`git status`, `git diff`, its last test output). An agent can go idle without reporting, so silence does not mean nothing was done.
-4. Spawn a replacement specialist for what is unfinished only, and tell it what is already in place. If the work is complete, send it to the Reviewer instead.
+4. Send `shutdown_request` to the silent specialist, so an idle agent cannot wake and edit the same files as its replacement.
+5. Spawn a replacement specialist for the same files and tell it what is already in place. It completes only what is unfinished, then submits the whole task to the Reviewer itself, so a rejection has an owner. If nothing is unfinished, it submits as-is.
 
 ---
 

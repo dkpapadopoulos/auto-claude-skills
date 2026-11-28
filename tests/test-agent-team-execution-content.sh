@@ -21,7 +21,7 @@ assert_contains "red flags present"            "## Red Flags"               "${s
 
 # A silent specialist is inspected before its task is reassigned. An agent can go
 # idle without reporting, and reassigning on silence alone redoes whatever it had
-# already finished. Both places that state the stall rule must carry the step:
+# already finished. Every place that states the stall rule must carry the step:
 # the Communication bullet and the Deadlock Prevention row, and the lead prompt's
 # Stall Escalation list, which is the text the lead actually runs from.
 stall_bullet="$(grep -F -- '- **Stall:**' "${SKILL}" || true)"
@@ -35,7 +35,12 @@ LEAD="${PROJECT_ROOT}/skills/agent-team-execution/lead-prompt.md"
 assert_file_exists "lead-prompt.md exists" "${LEAD}"
 escalation="$(sed -n '/^### Stall Escalation/,/^---/p' "${LEAD}" 2>/dev/null)"
 assert_contains "lead escalation inspects before replacing"   "git diff"        "${escalation}"
-assert_contains "lead escalation replaces the remainder only" "unfinished only" "${escalation}"
+assert_contains "lead escalation replaces the remainder only" "only what is unfinished" "${escalation}"
+# The silent specialist is shut down before a replacement gets its files, and the
+# replacement (not the lead) submits to the Reviewer: the Reviewer sends REJECTED to
+# the submitting specialist, so a lead-submitted task that fails review has no owner.
+assert_contains "lead escalation shuts the silent specialist down first" "shutdown_request" "${escalation}"
+assert_contains "replacement submits to the Reviewer itself"            "submits the whole task to the Reviewer itself" "${escalation}"
 assert_not_contains "lead escalation no longer reassigns the same assignments" "with same assignments" "${escalation}"
 
 print_summary

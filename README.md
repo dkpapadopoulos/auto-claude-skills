@@ -152,9 +152,9 @@ claude plugin marketplace update acsm
 claude plugin update auto-claude-skills@acsm
 ```
 
-The first command refreshes the marketplace catalogue, the second installs the newest version it offers. The new version loads in your next session, or run `/reload-plugins` in a running one.
+The first command refreshes the marketplace catalogue, the second installs the newest version it offers. Start a new session to load it: the skill registry is built at session start.
 
-**Update automatically:** run `/plugin`, open the **Marketplaces** tab, select `acsm` and turn auto-update on. Claude Code then refreshes the marketplace and updates the plugin in the background after startup.
+**Update automatically:** run `/plugin`, open the **Marketplaces** tab, select `acsm` and turn auto-update on. Claude Code then refreshes the marketplace and updates the plugin in the background during interactive sessions; a session that is already running keeps the version it started with.
 
 **For a team**, pre-register the marketplace with auto-update on in a shared `settings.json`:
 
@@ -169,7 +169,7 @@ The first command refreshes the marketplace catalogue, the second installs the n
 }
 ```
 
-Setting `DISABLE_AUTOUPDATER=1` or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` turns plugin auto-update off as well; the manual commands above still work. See [Keep plugins updated](https://code.claude.com/docs/en/plugins/install#keep-plugins-updated) in the Claude Code docs. Release notes are in [CHANGELOG.md](CHANGELOG.md).
+`DISABLE_AUTOUPDATER=1`, `DISABLE_UPDATES=1` or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` also turns plugin auto-update off, unless `FORCE_AUTOUPDATE_PLUGINS=1` is set. See [Keep plugins updated](https://code.claude.com/docs/en/plugins/install#keep-plugins-updated) in the Claude Code docs. Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 ## Bundled Skills
 
