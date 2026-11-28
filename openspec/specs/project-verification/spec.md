@@ -15,11 +15,17 @@ The `project-verification` skill MUST discover the repository's declared test/li
 - **AND** it MUST NOT require any per-project configuration file to be authored first
 
 #### Scenario: Ambiguous command table prompts instead of guessing
-- **GIVEN** a `CLAUDE.md` `## Commands` table that lists the real gate alongside non-gate peers (a syntax check and a debug invocation)
-- **WHEN** the deterministic classifier yields zero or more than one surviving candidate
+- **GIVEN** a `CLAUDE.md` `## Commands` table in which zero rows, or two or more rows, survive the classifier (for example two rows that each describe a full test run)
+- **WHEN** the skill runs
 - **THEN** the skill MUST present the candidate commands to the user
 - **AND** it MUST offer to persist the chosen command(s) to `.verify.yml`
 - **AND** it MUST NOT execute an unconfirmed guess
+
+#### Scenario: A single surviving row is used without asking
+- **GIVEN** a `CLAUDE.md` `## Commands` table that lists one full-suite command alongside non-gate peers the classifier excludes (a syntax check and a debug invocation)
+- **WHEN** the classifier leaves exactly one surviving row
+- **THEN** the skill MUST use that row as the gate
+- **AND** it MUST NOT ask the user to choose between it and the excluded rows
 
 #### Scenario: `.verify.yml` overrides discovery
 - **GIVEN** a repository containing a `.verify.yml` with `substrate: local` and a `commands` list
