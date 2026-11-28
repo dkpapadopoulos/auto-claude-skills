@@ -39,7 +39,18 @@ assert_contains "lead escalation replaces the remainder only" "only what is unfi
 # The silent specialist is shut down before a replacement gets its files, and the
 # replacement (not the lead) submits to the Reviewer: the Reviewer sends REJECTED to
 # the submitting specialist, so a lead-submitted task that fails review has no owner.
-assert_contains "lead escalation shuts the silent specialist down first" "shutdown_request" "${escalation}"
+assert_contains "lead escalation shuts the silent specialist down" "shutdown_request" "${escalation}"
+# ...and BEFORE the replacement is spawned: the order is the point, so compare the
+# two steps' line numbers instead of only checking both phrases are present.
+shutdown_line="$(printf '%s\n' "${escalation}" | grep -n -F 'shutdown_request' | head -1 | cut -d: -f1)"
+spawn_line="$(printf '%s\n' "${escalation}" | grep -n -F 'Spawn a replacement' | head -1 | cut -d: -f1)"
+if [ -n "${shutdown_line}" ] && [ -n "${spawn_line}" ] && [ "${shutdown_line}" -lt "${spawn_line}" ]; then
+    _record_pass "shutdown step precedes the replacement step"
+else
+    _record_fail "shutdown step precedes the replacement step" "shutdown at line '${shutdown_line}', spawn at line '${spawn_line}'"
+fi
+rules="$(sed -n '/^## Rules/,$p' "${LEAD}" 2>/dev/null)"
+assert_contains "no-polling rule names the stall inspection as its exception" "Stall Escalation step 3" "${rules}"
 assert_contains "replacement submits to the Reviewer itself"            "submits the whole task to the Reviewer itself" "${escalation}"
 assert_not_contains "lead escalation no longer reassigns the same assignments" "with same assignments" "${escalation}"
 

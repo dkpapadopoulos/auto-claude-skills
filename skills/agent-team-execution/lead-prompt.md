@@ -62,7 +62,7 @@ Create entries for each task. Assign to owning specialist.
 1. Ping specialist
 2. No response -> ping again
 3. Still no response -> inspect the specialist's assigned files (`git status`, `git diff`, its last test output). An agent can go idle without reporting, so silence does not mean nothing was done.
-4. Send `shutdown_request` to the silent specialist, so an idle agent cannot wake and edit the same files as its replacement.
+4. Send `shutdown_request` to the silent specialist and wait for it to be approved, so two agents never hold the same files. If the specialist answers instead, it is no longer silent: resume the normal flow and spawn nothing.
 5. Spawn a replacement specialist for the same files and tell it what is already in place. It completes only what is unfinished, then submits the whole task to the Reviewer itself, so a rejection has an owner. If nothing is unfinished, it submits as-is.
 
 ---
@@ -96,5 +96,5 @@ When all tasks are complete:
 2. Never skip the Reviewer. Every task must be approved before marked complete.
 3. Never mark a task complete without explicit Reviewer APPROVED message.
 4. Never send structured JSON status messages. Plain text via SendMessage only.
-5. Never poll files for status. All status flows through SendMessage and TaskList.
+5. Never poll files for status. All status flows through SendMessage and TaskList. The one exception is the single inspection in Stall Escalation step 3, after two unanswered pings.
 6. Only you write to `shared-contracts.md`.

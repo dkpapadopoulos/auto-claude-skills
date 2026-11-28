@@ -45,7 +45,7 @@ All coordination via SendMessage. No file-based polling or locking. No structure
 - **Completion:** Specialist submits to Reviewer -> Reviewer approves/rejects -> Lead marks done
 - **Cross-boundary:** Specialist A requests -> Lead routes to Specialist B -> B confirms -> Lead notifies A
 - **Heartbeat:** Specialist signals activity before heavy operations. Lead does not reply.
-- **Stall:** Lead pings silent specialist. No response -> inspect its assigned files (`git status`, `git diff`, its last test output) before reassigning: an agent can go idle without reporting, so silence does not mean nothing was done. Reassign only what is unfinished.
+- **Stall:** Lead pings silent specialist. No response -> inspect its assigned files (`git status`, `git diff`, its last test output) before reassigning: an agent can go idle without reporting, so silence does not mean nothing was done. Reassign only what is unfinished (steps in `./lead-prompt.md`, Stall Escalation).
 
 ## Workflow
 
@@ -129,7 +129,7 @@ Specialists work in parallel per their prompts. Reviewer processes review reques
 ## Red Flags
 
 - **File-based locking** -- assignment is the only ownership mechanism
-- **Polling files for status** -- all status flows through SendMessage
+- **Polling files for status** -- all status flows through SendMessage (the single stall inspection is not polling)
 - **Specialists self-marking tasks complete** -- only Lead marks complete after Reviewer approval
 - **Skipping the Reviewer** -- every task must be reviewed
 - **Lead editing specialist-owned files** -- Lead routes requests only
