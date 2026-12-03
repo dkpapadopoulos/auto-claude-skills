@@ -65,7 +65,9 @@ assert_not_contains "verification no longer gates a GO" "Before reporting GO" "$
 _go_lines="$(printf '%s\n' "$content" | grep -inE 'result[^a-z]*[: ]+[^a-z]*go([^a-z]|$)|verdict[^a-z]*[: ]+[^a-z]*go([^a-z]|$)|report(ing)? \*?\*?"?go"?\*?\*?([^a-z]|$)' \
     | grep -viE 'never (report(s)?|be) .?go|not go|must not be go' || true)"
 assert_equals "no line reports a GO verdict" "" "$_go_lines"
-assert_contains "exit 3 names first-page failures" "name every \`check: failed\` line it printed" "$content"
+assert_contains "checks are read by commit SHA" "reads every page of its head commit's checks by that commit's SHA" "$content"
+assert_contains "a moved head means run again" "If the head moved, run the script again for the new head." "$content"
+assert_not_contains "the 100-check limit is gone" "more than 100 checks" "$content"
 assert_contains "description no longer promises green CI" \
     "to check the PR's reported CI checks" "$content"
 assert_contains "no-PR behaviour is stated" \
