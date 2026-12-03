@@ -15,8 +15,9 @@
 #      so a push during the read could mix commits, and an empty later page made
 #      a partial read of exactly 100 checks look complete.
 #   3. Every page is validated and any inconsistency is `unavailable`: GraphQL
-#      errors, no data (an unknown SHA returns {"data":null} with exit 0), an
-#      object that is not the head commit, a count that changes between pages or
+#      errors, no data or no object (an all-zeros SHA returned {"data":null}
+#      and an unknown SHA an object of null, both with exit 0), an object that
+#      is not the head commit, a check list that exists but holds no checks, a count that changes between pages or
 #      differs from what was collected, a repeated node ID or cursor, a malformed
 #      cursor, or an empty page after one that advertised more. At most 20 pages.
 #   4. The PR head is read again through the same identity; if it moved, the
@@ -142,7 +143,9 @@ if [ "$GH_RC" -ne 0 ]; then
 fi
 
 # host owner name number sha, space-separated; every field is validated, so none
-# holds a space. Empty when anything does not fit.
+# holds a space. Empty when anything does not fit. A host with a port is not
+# accepted: `gh api --hostname` rejects any `:` (gh v2.106.0), so such a read
+# could never succeed.
 IDENT="$(jq -rs '
   if length != 1 then empty else .[0] end
   | select(type == "object")
@@ -150,7 +153,7 @@ IDENT="$(jq -rs '
   | select((.headRefOid | type) == "string" and (.headRefOid | test("\\A[0-9a-f]{40}\\z")))
   | select((.url | type) == "string")
   | . as $pr
-  | ($pr.url | capture("\\Ahttps://(?<host>[A-Za-z0-9.-]+(:[0-9]{1,5})?)/(?<owner>[A-Za-z0-9._-]+)/(?<name>[A-Za-z0-9._-]+)/pull/(?<num>[0-9]{1,10})\\z")) as $u
+  | ($pr.url | capture("\\Ahttps://(?<host>[A-Za-z0-9.-]+)/(?<owner>[A-Za-z0-9._-]+)/(?<name>[A-Za-z0-9._-]+)/pull/(?<num>[0-9]{1,10})\\z")) as $u
   | select(($u.num | tonumber) == $pr.number)
   | [$u.host, $u.owner, $u.name, ($pr.number | tostring), $pr.headRefOid] | join(" ")
 ' "${TMPD}/prview.json" 2>/dev/null)"
@@ -200,6 +203,7 @@ while :; do
             | if ($c | type) != "object" then "bad the check list is missing"
               elif ($c.totalCount | intish | not) then "bad the check count is missing"
               elif ($c.nodes | type) != "array" then "bad the check list is not a list"
+              elif $c.totalCount == 0 and ($c.nodes | length) == 0 then "bad a check list exists but holds no checks yet; run again once they report"
               elif ($c.pageInfo | type) != "object" or ($c.pageInfo.hasNextPage | type) != "boolean" then "bad the page information is missing"
               elif $c.pageInfo.hasNextPage then
                 (if ($c.pageInfo.endCursor | type) != "string" then "bad the next-page cursor is missing"
@@ -231,7 +235,7 @@ EOF
     fi
     [ "$KIND" = "more" ] || break
     if [ "$PAGE" -ge "$MAX_PAGES" ]; then
-        _unavailable "more than 2,000 checks are reported; reading stopped after ${MAX_PAGES} pages"
+        _unavailable "GitHub reports ${TOTAL} checks, more than 2,000; reading stopped after ${MAX_PAGES} pages"
     fi
     case "$SEEN" in
         *" ${PCURSOR} "*) _unavailable "page ${PAGE} repeated an earlier cursor" ;;

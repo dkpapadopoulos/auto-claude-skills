@@ -279,7 +279,7 @@ _case_paged "${WORK}/p2001" 2001
 _run "${WORK}/p2001" 7
 assert_equals "2,001 checks: exit 3"         "3" "$RC"
 assert_equals "2,001 checks: unavailable"    "result: unavailable" "$(_first)"
-assert_contains "2,001 checks: says why"     "more than 2,000 checks" "$OUT"
+assert_contains "2,001 checks: says why, with the count" "GitHub reports 2001 checks, more than 2,000" "$OUT"
 assert_equals "2,001 checks: stops at 20 pages" "20" "$(_gql_lines)"
 
 # The original bug's shape: page one advertises more, the next page is empty.
@@ -336,7 +336,8 @@ assert_equals "malformed cursor: unavailable" "result: unavailable" "$(_first)"
 assert_equals "malformed cursor: no second request" "1" "$(_gql_lines)"
 
 # --- read by SHA: the commit itself ---------------------------------------------
-# An unknown SHA: gh exits 0 with {"data":null} (measured, gh 2.106.0).
+# No data: an all-zeros SHA returned {"data":null} with exit 0 (measured, gh
+# 2.106.0); an ordinary unknown SHA returns an object of null, covered below.
 _case_paged "${WORK}/nodata" 10
 printf '{"data":null}\n' > "${WORK}/nodata/page-first.json"
 _run "${WORK}/nodata" 7
@@ -368,6 +369,33 @@ jq '.data.repository.object.oid = "0000000000000000000000000000000000000001"' "$
 _run "${WORK}/other" 7
 assert_equals "another commit: unavailable"  "result: unavailable" "$(_first)"
 
+# The repository is not readable.
+_case_paged "${WORK}/norepo" 10
+jq '.data.repository = null' "${WORK}/norepo/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/norepo/page-first.json"
+_run "${WORK}/norepo" 7
+assert_equals "repository null: unavailable" "result: unavailable" "$(_first)"
+
+# Page one advertises more but holds nothing.
+_case_paged "${WORK}/p1empty" 150
+jq '.data.repository.object.statusCheckRollup.contexts.nodes = []' "${WORK}/p1empty/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/p1empty/page-first.json"
+_run "${WORK}/p1empty" 7
+assert_equals "first page empty but advertising more: unavailable" "result: unavailable" "$(_first)"
+assert_equals "first page empty: no second request" "1" "$(_gql_lines)"
+
+# hasNextPage with no cursor.
+_case_paged "${WORK}/nocur" 150
+jq '.data.repository.object.statusCheckRollup.contexts.pageInfo.endCursor = null' "${WORK}/nocur/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/nocur/page-first.json"
+_run "${WORK}/nocur" 7
+assert_equals "missing cursor: unavailable" "result: unavailable" "$(_first)"
+
+# A check list that exists but holds no checks yet is not absence: absence opens
+# the local-evidence path, and checks may simply not have reported.
+_case_paged "${WORK}/zero" 10
+jq '.data.repository.object.statusCheckRollup.contexts |= (.totalCount = 0 | .nodes = [])' "${WORK}/zero/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/zero/page-first.json"
+_run "${WORK}/zero" 7
+assert_equals "empty check list: exit 3" "3" "$RC"
+assert_equals "empty check list: unavailable, not absent" "result: unavailable" "$(_first)"
+
 # A rollup that disappears on a later page is not absence.
 _case_paged "${WORK}/gone" 150
 jq '.data.repository.object.statusCheckRollup = null' "${WORK}/gone/page-c1.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/gone/page-c1.json"
@@ -389,9 +417,21 @@ assert_equals "head moved: exit 3"           "3" "$RC"
 assert_equals "head moved: unavailable"      "result: unavailable" "$(_first)"
 assert_contains "head moved: names both SHAs" "${SHA7} -> 1111111111111111111111111111111111111111" "$OUT"
 
-# The re-check itself failing.
+# The re-check itself failing, or returning something unreadable.
 STUB_HEAD_RC=1 STUB_HEAD_ERR="HTTP 502" _run "${REAL}/pass" 461
 assert_equals "re-check failed: unavailable" "result: unavailable" "$(_first)"
+_case_paged "${WORK}/badre" 10
+printf 'not json\n' > "${WORK}/badre/prview2.json"
+_run "${WORK}/badre" 7
+assert_equals "re-check unreadable: unavailable" "result: unavailable" "$(_first)"
+
+# A host with a port: gh api --hostname rejects any colon, so it is refused
+# before any page is requested.
+_case_paged "${WORK}/port" 10
+printf '{"number":7,"headRefOid":"%s","url":"https://ghe.example.com:8443/acme/widgets/pull/7"}\n' "$SHA7" > "${WORK}/port/prview.json"
+_run "${WORK}/port" 7
+assert_equals "host with a port: unavailable" "result: unavailable" "$(_first)"
+assert_equals "host with a port: no page requested" "0" "$(_gql_lines)"
 
 # A PR URL that does not match the PR is never used to build a request.
 _case_paged "${WORK}/badurl" 10

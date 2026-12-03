@@ -10,13 +10,15 @@ The first slice (#464) read checks with one `gh pr view --json number,headRefOid
 
 - `skills/deploy-gate/scripts/reported-checks.sh` resolves the PR once (`gh pr view --json number,headRefOid,url`), keeps the full identity (host, owner, repository, PR number) from the PR URL, then reads `repository.object(oid: <head SHA>)` → `Commit.statusCheckRollup.contexts` page by page with `gh api graphql --hostname`, so every page names the same commit.
 - Each page is validated, and any failure is `unavailable`:
-  - no GraphQL errors and non-null `data` (an unknown SHA returns `{"data":null}` with exit 0);
+  - no GraphQL errors, non-null `data` and a non-null object (an all-zeros SHA returned `{"data":null}` and an unknown SHA an object of null, both with exit 0);
   - a Commit whose oid equals the SHA;
   - the same `totalCount` on every page, and a collected count equal to it;
   - unique node IDs;
   - a non-empty cursor that has not been seen before whenever `hasNextPage` is true;
-  - no empty page that advertises more;
-  - at most 20 pages (2,000 checks).
+  - no empty page after the first, and no page that advertises more without nodes or a well-formed cursor;
+  - a check list that exists but holds no checks is `unavailable`, not `absent`;
+  - at most 20 pages (2,000 checks); past that, the reason states the count GitHub reported.
+- A host with a port in the PR URL is refused before any page is read: `gh api --hostname` rejects any `:`.
 - A null rollup on the first page is `absent`; a rollup that disappears on a later page is `unavailable`.
 - After the last page the PR head is read again through the same identity; if it moved, the result is `unavailable` ("head moved during the read").
 - The more-than-100 rule is removed: pagination no longer crosses commits.
