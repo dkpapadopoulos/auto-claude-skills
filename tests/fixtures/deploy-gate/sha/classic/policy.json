@@ -1,0 +1,1 @@
+{"data":{"repository":{"ref":{"name":"trunk","refUpdateRule":{"requiredStatusCheckContexts":["build (macos-latest)","build (ubuntu-latest)","build (windows-latest)"]},"branchProtectionRule":null}}}}

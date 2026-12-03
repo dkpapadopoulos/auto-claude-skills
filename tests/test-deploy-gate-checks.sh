@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # test-deploy-gate-checks.sh — behaviour of skills/deploy-gate/scripts/reported-checks.sh
-# (#462: first slice #464, second slice reads checks by commit SHA).
+# (#462: first slice #464, second slice reads checks by commit SHA, third slice
+# inventories required contexts and reports head evidence for them).
 #
 # Two defects this pins:
 # 1. deploy-gate's CI check fell back from `gh pr checks` to `gh run list --limit
@@ -14,12 +15,16 @@
 #    head SHA with `gh api graphql`; the stub logs the host, owner, repository,
 #    SHA and cursor of every page request, and cells assert them.
 #
-# Fixtures under fixtures/deploy-gate/sha/{pass,fail,absent,fork} are REAL:
-# `gh pr view <n> --json number,headRefOid,url` and the first page of the query
-# in fixtures/deploy-gate/sha/QUERY.graphql, captured on 2026-12-03 with gh
-# 2.106.0 for PRs 461 (all pass), 426 (one failure), 212 (no checks) of this
-# repository, and nodejs/node#67941 (a fork PR read through the base repository:
-# 63 check runs and 27 legacy statuses). The node-level fixtures in
+# Fixtures under fixtures/deploy-gate/sha/<case>/ are REAL, captured on
+# 2026-12-04 with gh 2.106.0: `gh pr view <n> --json
+# number,headRefOid,url,baseRefName`, every page of QUERY.graphql, the base ref's
+# POLICY.graphql response, and `gh api repos/O/R/rules/branches/<base> --paginate
+# --slurp`. Cases: pass, fail, absent (PRs 461, 426, 212 of this repository: no
+# classic rule visible, no rulesets); fork (nodejs/node#67941: 63 check runs and
+# 27 legacy statuses read through the base repository; a classic rule with no
+# required contexts); classic (cli/cli#15213: classic protection visible only as
+# three context names); ruleset (microsoft/TypeScript#65779: ruleset contexts
+# pinned to apps, including license/cla from app 95686, and a merge queue). The node-level fixtures in
 # fixtures/deploy-gate/*.json are SYNTHESIZED rollups (pending, legacy statuses,
 # skipped/neutral, unrecognised values, forged names) and are converted below to
 # single GraphQL pages; multi-page and malformed responses are synthesized too.
@@ -37,6 +42,9 @@ assert_file_exists "helper exists" "$HELPER"
 assert_equals "fixture query is the helper's query" \
     "$(tr -d ' \n' < "${REAL}/QUERY.graphql")" \
     "$(sed -n "/^QUERY='/,/^'/p" "$HELPER" | sed '1s/^QUERY=.//;$d' | tr -d ' \n')"
+assert_equals "fixture policy query is the helper's policy query" \
+    "$(tr -d ' \n' < "${REAL}/POLICY.graphql")" \
+    "$(sed -n "/^POLICY_QUERY='/,/^'/p" "$HELPER" | sed '1s/^POLICY_QUERY=.//;$d' | tr -d ' \n')"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/acs-deploy-gate.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -48,8 +56,12 @@ LOG="${WORK}/gh-calls.log"
 #   prview.json      the first `gh pr view` response
 #   prview2.json     optional: the head re-check response (default prview.json)
 #   page-first.json  the first GraphQL page; page-<cursor>.json for later ones
+#   policy.json      optional: the base-ref policy response (default: the ref
+#                    exists, no classic rule)
+#   rules.json       optional: the branch-rules response (default: [[]])
 # STUB_PR_RC/STUB_PR_ERR fail the first `pr view`, STUB_HEAD_RC/STUB_HEAD_ERR the
-# re-check, STUB_GQL_RC/STUB_GQL_ERR every `api graphql`. `run list` always
+# re-check, STUB_GQL_RC/STUB_GQL_ERR every page query, STUB_POL_RC/STUB_POL_ERR the
+# policy query, STUB_RULES_RC/STUB_RULES_ERR the rules call. `run list` always
 # claims a green run.
 cat > "${STUB}/gh" <<'EOF'
 #!/bin/bash
@@ -68,7 +80,7 @@ case "$1 $2" in
         exit 0 ;;
     "api graphql")
         shift 2
-        host="-"; owner="-"; name="-"; oid="-"; after="-"
+        host="-"; owner="-"; name="-"; oid="-"; after="-"; ref="-"
         while [ $# -gt 0 ]; do
             case "$1" in
                 --hostname) host="$2"; shift 2 ;;
@@ -78,16 +90,29 @@ case "$1 $2" in
                         name=*)  name="${2#name=}" ;;
                         oid=*)   oid="${2#oid=}" ;;
                         after=*) after="${2#after=}" ;;
+                        ref=*)   ref="${2#ref=}" ;;
                     esac
                     shift 2 ;;
                 *) shift ;;
             esac
         done
+        if [ "$ref" != "-" ]; then
+            printf 'policy host=%s owner=%s name=%s ref=%s\n' "$host" "$owner" "$name" "$ref" >> "$STUB_LOG"
+            if [ "${STUB_POL_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_POL_ERR:-}" >&2; exit "$STUB_POL_RC"; fi
+            if [ -f "${STUB_CASE}/policy.json" ]; then cat "${STUB_CASE}/policy.json"
+            else jq -n --arg r "${ref#refs/heads/}" '{data:{repository:{ref:{name:$r, refUpdateRule:null, branchProtectionRule:null}}}}'; fi
+            exit 0
+        fi
         printf 'gql host=%s owner=%s name=%s oid=%s after=%s\n' "$host" "$owner" "$name" "$oid" "$after" >> "$STUB_LOG"
         if [ "${STUB_GQL_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_GQL_ERR:-}" >&2; exit "$STUB_GQL_RC"; fi
         if [ "$after" = "-" ]; then f="${STUB_CASE}/page-first.json"; else f="${STUB_CASE}/page-${after}.json"; fi
         [ -f "$f" ] || { echo "stub gh: no page for cursor ${after}" >&2; exit 98; }
         cat "$f"
+        exit 0 ;;
+    "api --hostname")
+        printf 'rules host=%s path=%s args=%s\n' "$3" "$4" "${*:5}" >> "$STUB_LOG"
+        if [ "${STUB_RULES_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_RULES_ERR:-}" >&2; exit "$STUB_RULES_RC"; fi
+        if [ -f "${STUB_CASE}/rules.json" ]; then cat "${STUB_CASE}/rules.json"; else echo '[[]]'; fi
         exit 0 ;;
     "run list")
         printf 'run %s\n' "$*" >> "$STUB_LOG"
@@ -113,6 +138,8 @@ _run() {
            STUB_PR_RC="${STUB_PR_RC:-0}" STUB_PR_ERR="${STUB_PR_ERR:-}" \
            STUB_HEAD_RC="${STUB_HEAD_RC:-0}" STUB_HEAD_ERR="${STUB_HEAD_ERR:-}" \
            STUB_GQL_RC="${STUB_GQL_RC:-0}" STUB_GQL_ERR="${STUB_GQL_ERR:-}" \
+           STUB_POL_RC="${STUB_POL_RC:-0}" STUB_POL_ERR="${STUB_POL_ERR:-}" \
+           STUB_RULES_RC="${STUB_RULES_RC:-0}" STUB_RULES_ERR="${STUB_RULES_ERR:-}" \
            PATH="${STUB}:${PATH}" \
            "$BASH_BIN" "$HELPER" "$@" < /dev/null 2>/dev/null)"
     RC=$?
@@ -137,7 +164,7 @@ SHA7=4f2c1a90e5b7d3c6a8f1e2d4b6c8a0e1f3d5b7c9
 _case_from_rollup() {
     local src="$1" dir="$2" host="${3:-github.com}"
     mkdir -p "$dir"
-    jq --arg host "$host" '{number, headRefOid, url:"https://\($host)/acme/widgets/pull/\(.number)"}' "$src" > "${dir}/prview.json"
+    jq --arg host "$host" '{number, headRefOid, baseRefName:"main", url:"https://\($host)/acme/widgets/pull/\(.number)"}' "$src" > "${dir}/prview.json"
     jq '{data:{repository:{object:{__typename:"Commit", oid:.headRefOid,
           statusCheckRollup:(if (.statusCheckRollup|length) == 0 then null else
             {contexts:{totalCount:(.statusCheckRollup|length),
@@ -145,7 +172,8 @@ _case_from_rollup() {
                        nodes:[.statusCheckRollup | to_entries[] | .key as $i | .value
                               | if .__typename == "CheckRun" then
                                   {__typename, id:"N\($i)", name, status, conclusion,
-                                   checkSuite:(if .workflowName then {workflowRun:{workflow:{name:.workflowName}}} else null end)}
+                                   checkSuite:{app:(if .appId then {databaseId:.appId} else {databaseId:15368} end),
+                                               workflowRun:(if .workflowName then {workflow:{name:.workflowName}} else null end)}}
                                 elif .__typename == "StatusContext" then
                                   {__typename, id:"N\($i)", context, state}
                                 else . + {id:"N\($i)"} end]}} end)}}}}' "$src" > "${dir}/page-first.json"
@@ -156,7 +184,7 @@ _case_from_rollup() {
 _case_paged() {
     local dir="$1" n="$2" fail="${3:--1}" p=0 start=0 cur next
     mkdir -p "$dir"
-    printf '{"number":7,"headRefOid":"%s","url":"https://github.com/acme/widgets/pull/7"}\n' "$SHA7" > "${dir}/prview.json"
+    printf '{"number":7,"headRefOid":"%s","baseRefName":"main","url":"https://github.com/acme/widgets/pull/7"}\n' "$SHA7" > "${dir}/prview.json"
     while [ "$start" -lt "$n" ] || [ "$p" -eq 0 ]; do
         p=$((p + 1))
         if [ "$p" -eq 1 ]; then cur="first"; else cur="c$((p - 1))"; fi
@@ -168,7 +196,7 @@ _case_paged() {
                 pageInfo:{hasNextPage:($e < $n), endCursor:$next},
                 nodes:[range($s; $e) | {__typename:"CheckRun", id:"R\(.)", name:"job-\(.)", status:"COMPLETED",
                         conclusion:(if . == $f then "FAILURE" else "SUCCESS" end),
-                        checkSuite:{workflowRun:{workflow:{name:"CI"}}}}]}}}}}}' > "${dir}/page-${cur}.json"
+                        checkSuite:{app:{databaseId:15368}, workflowRun:{workflow:{name:"CI"}}}}]}}}}}}' > "${dir}/page-${cur}.json"
         start=$((start + 100))
     done
 }
@@ -185,12 +213,12 @@ assert_contains "pass: surface says every page was read by the SHA" \
 assert_contains "pass: surface does not claim a snapshot" "not an atomic snapshot" "$OUT"
 assert_contains "pass: surface names what was not evaluated" "required checks" "$OUT"
 assert_contains "pass: lists each check" "check: passed CheckRun Done Gates / Done Gates" "$OUT"
-assert_equals "pass: resolved the named PR" "pr view 461 --json number,headRefOid,url" "$(grep '^pr ' "$LOG" | head -1 | cut -c4-)"
+assert_equals "pass: resolved the named PR" "pr view 461 --json number,headRefOid,url,baseRefName" "$(grep '^pr ' "$LOG" | head -1 | cut -c4-)"
 assert_equals "pass: page read by host, repository and SHA" \
     "gql host=github.com owner=dkpapadopoulos name=auto-claude-skills oid=335239fbc10b62eb697842871ebd9a14525e68c8 after=-" \
     "$(grep '^gql ' "$LOG")"
 assert_equals "pass: head re-checked through the same identity" \
-    "pr-recheck pr view 461 --repo github.com/dkpapadopoulos/auto-claude-skills --json headRefOid" \
+    "pr-recheck pr view 461 --repo github.com/dkpapadopoulos/auto-claude-skills --json headRefOid,baseRefName" \
     "$(grep '^pr-recheck ' "$LOG")"
 _no_run_list "pass"
 
@@ -239,7 +267,7 @@ STUB_PR_RC=1 STUB_PR_ERR="no pull requests found for branch \"feat\"" _run "${RE
 assert_equals "no PR: exit 3"                "3" "$RC"
 assert_equals "no PR: result line"           "result: unavailable" "$(_first)"
 assert_contains "no PR: keeps gh's reason"   "no pull requests found" "$OUT"
-assert_equals "no PR: current-branch query"  "pr view --json number,headRefOid,url" "$(grep '^pr ' "$LOG" | head -1 | cut -c4-)"
+assert_equals "no PR: current-branch query"  "pr view --json number,headRefOid,url,baseRefName" "$(grep '^pr ' "$LOG" | head -1 | cut -c4-)"
 assert_equals "no PR: no page requested"     "0" "$(_gql_lines)"
 
 # --- fork PR (real): read through the base repository ----------------------------
@@ -411,7 +439,7 @@ assert_equals "enterprise host: re-check uses it" "1" "$(grep -c '^pr-recheck pr
 
 # The head moved between resolving the PR and the end of the read.
 _case_paged "${WORK}/moved" 10
-printf '{"headRefOid":"1111111111111111111111111111111111111111"}\n' > "${WORK}/moved/prview2.json"
+printf '{"headRefOid":"1111111111111111111111111111111111111111","baseRefName":"main"}\n' > "${WORK}/moved/prview2.json"
 _run "${WORK}/moved" 7
 assert_equals "head moved: exit 3"           "3" "$RC"
 assert_equals "head moved: unavailable"      "result: unavailable" "$(_first)"
@@ -428,21 +456,21 @@ assert_equals "re-check unreadable: unavailable" "result: unavailable" "$(_first
 # A host with a port: gh api --hostname rejects any colon, so it is refused
 # before any page is requested.
 _case_paged "${WORK}/port" 10
-printf '{"number":7,"headRefOid":"%s","url":"https://ghe.example.com:8443/acme/widgets/pull/7"}\n' "$SHA7" > "${WORK}/port/prview.json"
+printf '{"number":7,"headRefOid":"%s","baseRefName":"main","url":"https://ghe.example.com:8443/acme/widgets/pull/7"}\n' "$SHA7" > "${WORK}/port/prview.json"
 _run "${WORK}/port" 7
 assert_equals "host with a port: unavailable" "result: unavailable" "$(_first)"
 assert_equals "host with a port: no page requested" "0" "$(_gql_lines)"
 
 # A PR URL that does not match the PR is never used to build a request.
 _case_paged "${WORK}/badurl" 10
-printf '{"number":7,"headRefOid":"%s","url":"https://github.com/acme/widgets/pull/8"}\n' "$SHA7" > "${WORK}/badurl/prview.json"
+printf '{"number":7,"headRefOid":"%s","baseRefName":"main","url":"https://github.com/acme/widgets/pull/8"}\n' "$SHA7" > "${WORK}/badurl/prview.json"
 _run "${WORK}/badurl" 7
 assert_equals "url for another PR: unavailable" "result: unavailable" "$(_first)"
 assert_equals "url for another PR: no page requested" "0" "$(_gql_lines)"
-printf '{"number":7,"headRefOid":"%s","url":"https://github.com/acme/wid gets/pull/7"}\n' "$SHA7" > "${WORK}/badurl/prview.json"
+printf '{"number":7,"headRefOid":"%s","baseRefName":"main","url":"https://github.com/acme/wid gets/pull/7"}\n' "$SHA7" > "${WORK}/badurl/prview.json"
 _run "${WORK}/badurl" 7
 assert_equals "malformed repository in url: unavailable" "result: unavailable" "$(_first)"
-printf '{"number":7,"headRefOid":"","url":"https://github.com/acme/widgets/pull/7"}\n' > "${WORK}/badurl/prview.json"
+printf '{"number":7,"headRefOid":"","baseRefName":"main","url":"https://github.com/acme/widgets/pull/7"}\n' > "${WORK}/badurl/prview.json"
 _run "${WORK}/badurl" 7
 assert_equals "no head sha: unavailable, not absent" "result: unavailable" "$(_first)"
 printf 'not json\n' > "${WORK}/badurl/prview.json"
@@ -579,6 +607,179 @@ assert_equals "helper source holds no raw invisible characters" "0" \
                         -e "$(printf '\342\201[\246-\251]')" \
                         -e "$(printf '\357\273\277')" \
                         -e "$(printf '\330\234')" "$HELPER")"
+
+# --- required contexts (third slice) ------------------------------------------------
+# _pol <dir> <refUpdateRule-json> <branchProtectionRule-json> [ref-name] — policy.json
+_pol() {
+    jq -n --argjson rur "$2" --argjson bp "$3" --arg n "${4:-main}" \
+        '{data:{repository:{ref:{name:$n, refUpdateRule:$rur, branchProtectionRule:$bp}}}}' > "$1/policy.json"
+}
+# _rules <dir> <json array of rules> — rules.json in the `--paginate --slurp` shape
+_rules() { jq -n --argjson r "$2" '[$r]' > "$1/rules.json"; }
+# _rsc <context> [integration_id] — one ruleset required_status_checks rule
+_rsc() {
+    if [ -n "${2:-}" ]; then jq -nc --arg c "$1" --argjson i "$2" '{type:"required_status_checks",parameters:{required_status_checks:[{context:$c,integration_id:$i}]}}'
+    else jq -nc --arg c "$1" '{type:"required_status_checks",parameters:{required_status_checks:[{context:$c}]}}'; fi
+}
+
+# Real: no classic rule visible and no rulesets (this repository).
+_run "${REAL}/pass" 461
+assert_equals "no policy: still passed"      "result: passed" "$(_first)"
+assert_contains "no policy: none discovered, with coverage" \
+    "required-head: none discovered; classic policy none visible to this viewer" "$OUT"
+assert_contains "no policy: policy line names the base" "policy: base main; rulesets: 0 required contexts" "$OUT"
+assert_equals "no policy: base ref read" \
+    "policy host=github.com owner=dkpapadopoulos name=auto-claude-skills ref=refs/heads/main" "$(grep '^policy ' "$LOG")"
+assert_equals "no policy: rules read for the base, every page" \
+    "rules host=github.com path=repos/dkpapadopoulos/auto-claude-skills/rules/branches/main?per_page=100 args=--paginate --slurp" \
+    "$(grep '^rules ' "$LOG")"
+
+# Real: a classic rule with no required contexts (nodejs/node).
+_run "${REAL}/fork" 67941
+assert_contains "classic rule without contexts: names only (0)" "classic: names only (0 contexts, as shown to this viewer)" "$OUT"
+assert_contains "classic rule without contexts: none discovered" "required-head: none discovered" "$OUT"
+
+# Real: classic protection visible only as names (cli/cli).
+_run "${REAL}/classic" 15213
+assert_equals "classic names: passed"        "result: passed" "$(_first)"
+assert_contains "classic names: unknown source, never any" \
+    "required: passed build (ubuntu-latest) (source unknown; via classic-names)" "$OUT"
+assert_not_contains "classic names: not reported as any source" "(any source; via classic-names)" "$OUT"
+assert_contains "classic names: summary"     "required-head: all passed (3 of 3)" "$OUT"
+assert_contains "classic names: coverage"    "classic: names only (3 contexts, as shown to this viewer)" "$OUT"
+assert_contains "classic names: base trunk"  "policy: base trunk;" "$OUT"
+
+# Real: ruleset contexts pinned to apps, and a merge queue (TypeScript).
+_run "${REAL}/ruleset" 65779
+assert_equals "ruleset: passed"              "result: passed" "$(_first)"
+assert_contains "ruleset: pinned app met by that app's check run" \
+    "required: passed license/cla (app 95686; via ruleset)" "$OUT"
+assert_contains "ruleset: Actions-pinned context" "required: passed required (app 15368; via ruleset)" "$OUT"
+assert_contains "ruleset: merge queue reported, not evaluated" "merge queue: present, not evaluated" "$OUT"
+
+# Synthesized: a required context nothing reports is missing, even while another
+# check is still running (pending must not hide absent evidence).
+_case_from_rollup "${FIX}/pending.json" "${WORK}/rq-missing"
+_rules "${WORK}/rq-missing" "[$(_rsc deploy)]"
+_run "${WORK}/rq-missing" 7
+assert_equals "missing required: exit 1"     "1" "$RC"
+assert_equals "missing required: beats pending" "result: missing" "$(_first)"
+assert_contains "missing required: named"    "required: missing deploy (any source; via ruleset)" "$OUT"
+assert_contains "missing required: summary keeps both" "required-head: incomplete (1 missing)" "$OUT"
+
+# Nothing reported but a context is required: missing, not absent (absent alone
+# may open the local-evidence path).
+mkdir -p "${WORK}/rq-absent"; cp "${REAL}/absent/prview.json" "${REAL}/absent/page-first.json" "${WORK}/rq-absent/"
+_pol "${WORK}/rq-absent" null null; _rules "${WORK}/rq-absent" "[$(_rsc tests)]"
+_run "${WORK}/rq-absent" 212
+assert_equals "nothing reported, context required: missing" "result: missing" "$(_first)"
+
+# A required context that failed or is still running.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-fail"
+jq '.data.repository.object.statusCheckRollup.contexts.nodes[0].conclusion = "FAILURE"' "${WORK}/rq-fail/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rq-fail/page-first.json"
+_rules "${WORK}/rq-fail" "[$(_rsc tests)]"
+_run "${WORK}/rq-fail" 7
+assert_equals "required failed: failed"      "result: failed" "$(_first)"
+assert_contains "required failed: named"     "required: failed tests (any source; via ruleset)" "$OUT"
+_case_from_rollup "${FIX}/pending.json" "${WORK}/rq-pend"
+_rules "${WORK}/rq-pend" "[$(_rsc tests)]"
+_run "${WORK}/rq-pend" 7
+assert_contains "required pending: named"    "required: pending tests (any source; via ruleset)" "$OUT"
+assert_equals "required pending: pending"    "result: pending" "$(_first)"
+
+# Skipped and neutral count as passing evidence for a required context, as GitHub
+# treats them, while the reported-check result keeps its own meaning.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-skip"
+_rules "${WORK}/rq-skip" "[$(_rsc docs-only)]"
+_run "${WORK}/rq-skip" 7
+assert_contains "required skipped: passing evidence" "required: passed docs-only (any source; via ruleset)" "$OUT"
+
+# App pinning: another app's run is source-mismatch (blocks as missing); a status,
+# or a run with no app, cannot be attributed and is source-unverified.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-mis"
+_rules "${WORK}/rq-mis" "[$(_rsc tests 999)]"
+_run "${WORK}/rq-mis" 7
+assert_contains "pinned, other app: source-mismatch" "required: source-mismatch tests (app 999; via ruleset)" "$OUT"
+assert_equals "pinned, other app: missing"   "result: missing" "$(_first)"
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-unv"
+_rules "${WORK}/rq-unv" "[$(_rsc EasyCLA 95686)]"
+_run "${WORK}/rq-unv" 7
+assert_contains "pinned, only a status: source-unverified" "required: source-unverified EasyCLA (app 95686; via ruleset)" "$OUT"
+assert_equals "pinned, only a status: unavailable" "result: unavailable" "$(_first)"
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-noapp"
+jq '.data.repository.object.statusCheckRollup.contexts.nodes[0].checkSuite.app = null' "${WORK}/rq-noapp/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rq-noapp/page-first.json"
+_rules "${WORK}/rq-noapp" "[$(_rsc tests 15368)]"
+_run "${WORK}/rq-noapp" 7
+assert_contains "pinned, run with no app: source-unverified" "required: source-unverified tests (app 15368; via ruleset)" "$OUT"
+
+# Commit-status contexts compare without case, check-run names exactly.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-case"
+_rules "${WORK}/rq-case" "[$(_rsc easycla),$(_rsc TESTS)]"
+_run "${WORK}/rq-case" 7
+assert_contains "status context matched without case" "required: passed easycla (any source; via ruleset)" "$OUT"
+assert_contains "check-run name matched exactly" "required: missing TESTS (any source; via ruleset)" "$OUT"
+
+# An unrecognised state on a required context never counts as passed.
+_case_from_rollup "${FIX}/unrecognised.json" "${WORK}/rq-unk"
+_rules "${WORK}/rq-unk" "[$(_rsc new-thing)]"
+_run "${WORK}/rq-unk" 7
+assert_contains "unrecognised required: unknown" "required: unknown new-thing (any source; via ruleset)" "$OUT"
+assert_equals "unrecognised required: unavailable" "result: unavailable" "$(_first)"
+
+# Full classic rule (readable by admins) is authoritative: its app constraint is
+# kept, the names-only view is not added again, and requiresStatusChecks=false
+# means no classic requirement.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-bp"
+_pol "${WORK}/rq-bp" '{"requiredStatusCheckContexts":["tests"]}' '{"requiresStatusChecks":true,"requiredStatusChecks":[{"context":"tests","app":{"databaseId":15368}}]}'
+_run "${WORK}/rq-bp" 7
+assert_contains "full classic rule: app kept" "required: passed tests (app 15368; via classic)" "$OUT"
+assert_not_contains "full classic rule: no names-only duplicate" "via classic-names" "$OUT"
+assert_contains "full classic rule: coverage" "classic: full (1 context)" "$OUT"
+_pol "${WORK}/rq-bp" '{"requiredStatusCheckContexts":[]}' '{"requiresStatusChecks":false,"requiredStatusChecks":[{"context":"tests","app":null}]}'
+_run "${WORK}/rq-bp" 7
+assert_contains "classic rule not requiring checks: none discovered" "required-head: none discovered" "$OUT"
+_pol "${WORK}/rq-bp" null '{"requiresStatusChecks":true,"requiredStatusChecks":[{"context":"tests","app":null}]}'
+_run "${WORK}/rq-bp" 7
+assert_contains "classic app null: any source" "required: passed tests (any source; via classic)" "$OUT"
+
+# Required workflows are reported, never reduced to job names.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-wf"
+_rules "${WORK}/rq-wf" '[{"type":"workflows","parameters":{"workflows":[{"path":".github/workflows/x.yml","repository_id":1}]}}]'
+_run "${WORK}/rq-wf" 7
+assert_contains "required workflow: reported, not evaluated" "required workflows: present, not evaluated" "$OUT"
+
+# The base branch: encoded in the rules path, confirmed to exist, re-checked.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-base"
+jq '.baseRefName = "release/1.0"' "${WORK}/rq-base/prview.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rq-base/prview.json"
+_run "${WORK}/rq-base" 7
+assert_equals "base with a slash: rules path encoded" "1" "$(grep -c '^rules host=github.com path=repos/acme/widgets/rules/branches/release%2F1.0?per_page=100 ' "$LOG")"
+assert_equals "base with a slash: ref qualified" "1" "$(grep -c 'ref=refs/heads/release/1.0$' "$LOG")"
+_pol "${WORK}/rq-base" null null "release/1.0"
+jq '.data.repository.ref = null' "${WORK}/rq-base/policy.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rq-base/policy.json"
+_run "${WORK}/rq-base" 7
+assert_equals "base branch not found: unavailable" "result: unavailable" "$(_first)"
+assert_contains "base branch not found: says so" "base branch" "$OUT"
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-retarget"
+jq '{headRefOid, baseRefName:"develop"}' "${WORK}/rq-retarget/prview.json" > "${WORK}/rq-retarget/prview2.json"
+_run "${WORK}/rq-retarget" 7
+assert_equals "retargeted during the read: unavailable" "result: unavailable" "$(_first)"
+assert_contains "retargeted: names both bases" "main -> develop" "$OUT"
+
+# Policy reads that fail are unavailable: the requirements could not be read.
+STUB_POL_RC=1 STUB_POL_ERR="gh: HTTP 502" _run "${REAL}/pass" 461
+assert_equals "policy query failed: unavailable" "result: unavailable" "$(_first)"
+STUB_RULES_RC=1 STUB_RULES_ERR="gh: HTTP 403" _run "${REAL}/pass" 461
+assert_equals "rules call failed: unavailable" "result: unavailable" "$(_first)"
+assert_contains "rules call failed: keeps the reason" "HTTP 403" "$OUT"
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-badrules"
+printf '{"message":"odd"}\n' > "${WORK}/rq-badrules/rules.json"
+_run "${WORK}/rq-badrules" 7
+assert_equals "rules not a list of pages: unavailable" "result: unavailable" "$(_first)"
+_pol "${WORK}/rq-badrules" null null
+jq '. + {errors:[{message:"partial"}]}' "${WORK}/rq-badrules/policy.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rq-badrules/policy.json"
+echo '[[]]' > "${WORK}/rq-badrules/rules.json"
+_run "${WORK}/rq-badrules" 7
+assert_equals "policy with errors: unavailable" "result: unavailable" "$(_first)"
 
 # --- arguments -----------------------------------------------------------------
 # One argument, so the count check cannot refuse it: only the number check can.

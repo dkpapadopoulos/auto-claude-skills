@@ -50,7 +50,7 @@ assert_contains "local evidence follows absent only" \
 assert_contains "unavailable never opens the local path" "it never opens the local path" "$content"
 assert_contains "absent opens the local path only without hosted CI" \
     "AND the repository has no hosted CI configured" "$content"
-assert_contains "all-skipped blocks" "\`failed\`, \`pending\` or \`skipped\`" "$content"
+assert_contains "all-skipped blocks" "\`failed\`, \`missing\`, \`pending\` or \`skipped\`" "$content"
 assert_contains "an exit-code override never opens the local path" \
     "never opens the local-verification path" "$content"
 # A reported-checks pass is PARTIAL and never becomes a release GO while required
@@ -66,8 +66,12 @@ _go_lines="$(printf '%s\n' "$content" | grep -inE 'result[^a-z]*[: ]+[^a-z]*go([
     | grep -viE 'never (report(s)?|be) .?go|not go|must not be go' || true)"
 assert_equals "no line reports a GO verdict" "" "$_go_lines"
 assert_contains "checks are read by commit SHA" "reads every page of its head commit's checks by that commit's SHA" "$content"
-assert_contains "a moved head means run again" "If the head moved, run the script again for the new head." "$content"
+assert_contains "a moved head or base means run again" "If the head or base moved, run the script again." "$content"
 assert_not_contains "the 100-check limit is gone" "more than 100 checks" "$content"
+assert_contains "missing is a blocking result" "| 1 | \`failed\`, \`missing\`, \`pending\` or \`skipped\` |" "$content"
+assert_contains "required lines are head evidence" "Read the \`required:\` lines as **head evidence**" "$content"
+assert_contains "source unknown is not any source" "it is not \"any source\"" "$content"
+assert_contains "none discovered is not proof" "it does not prove that no checks are required" "$content"
 assert_contains "description no longer promises green CI" \
     "to check the PR's reported CI checks" "$content"
 assert_contains "no-PR behaviour is stated" \

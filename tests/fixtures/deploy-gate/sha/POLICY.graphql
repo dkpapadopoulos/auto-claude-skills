@@ -1,0 +1,9 @@
+query($owner:String!,$name:String!,$ref:String!){
+  repository(owner:$owner,name:$name){
+    ref(qualifiedName:$ref){
+      name
+      refUpdateRule{requiredStatusCheckContexts}
+      branchProtectionRule{requiresStatusChecks requiredStatusChecks{context app{databaseId}}}
+    }
+  }
+}

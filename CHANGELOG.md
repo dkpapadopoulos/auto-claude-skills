@@ -8,6 +8,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`deploy-gate` reports the required contexts of the base branch and the head's evidence for each** (#462, third slice; `skills/deploy-gate/scripts/reported-checks.sh`, `skills/deploy-gate/SKILL.md`; openspec `deploy-gate-required-contexts`). Until now a required check that never reported was invisible, so "reported PR checks passed" could sit next to a missing required check.
+  - **Where the required contexts come from:**
+    - **Rulesets** from `repos/O/R/rules/branches/<base>`, every page. This covers all applicable active rules, including organization rules, each with an optional pinned app.
+    - **Classic protection** from the base ref: the full rule with app constraints (`branchProtectionRule`) when the viewer can read it, otherwise only the names the viewer is shown (`refUpdateRule.requiredStatusCheckContexts`).
+  - **Measured:**
+    - `refUpdateRule` does not reflect rulesets: next.js, docs, TypeScript and uv have ruleset requirements while it is null.
+    - The rules endpoint returns no rules, rather than an error, for a branch that does not exist, so the ref query also confirms the base exists.
+    - Without admin rights, branch protection REST is 404 and `branchProtectionRule` is null.
+  - **Source constraint per context:** any source, one app, or unknown. A classic context known only by name is never "any source".
+  - **Matching:** check runs match by exact name, commit statuses by context without case.
+    - For an app-pinned context, only that app's check runs count.
+    - A status, or a run whose app cannot be established, is `source-unverified` (blocks as unavailable).
+    - A run from another app is `source-mismatch` (blocks as missing).
+  - **Per-context head evidence:** passed (success, skipped or neutral), failed, pending, missing, source-mismatch, source-unverified or unknown. It is worded as head evidence, not acceptance: event eligibility, the latest suite per workflow and test-merge-commit evidence are not modelled.
+  - **New result `missing` (exit 1):**
+    - Headline order is failed, unavailable, missing, pending, skipped, absent, passed, so a missing required context is not hidden by unrelated running checks.
+    - `absent` now also requires that no required context was discovered.
+  - **Also checked or reported:**
+    - The base branch is re-read with the head at the end; a retarget is `unavailable`.
+    - Merge-queue and required-workflow rules are reported as present and not evaluated.
+    - "None discovered" is reported with how much of the classic policy was visible, never as proof that nothing is required.
+  - **Unchanged:** the verdict ceiling stays "release readiness unverified".
+  - **Design review:** critiqued by Codex in critique mode (read-only, package approved by the owner). Every point was adopted, including the narrower claim, unknown kept distinct from any, separate coverage, source-mismatch kept distinct from source-unverified, and the base re-check.
+  - **Tests:** `tests/test-deploy-gate-checks.sh` (205 cells).
+    - Real fixtures (pages, policy and rules) for this repository, nodejs/node (a classic rule with no contexts), cli/cli (classic, three names) and microsoft/TypeScript (ruleset contexts pinned to two apps, and a merge queue).
+    - Synthesized cases for every evidence state, source constraint, coverage wording and failure path.
+    - Twelve mutations, one per new rule, each turn cells red.
+    - Run live, it also behaves correctly on vercel/next.js (four pinned contexts) and an open astral-sh/uv PR.
 - **`deploy-gate` reads a pull request's checks by commit SHA** (#462, second slice; `skills/deploy-gate/scripts/reported-checks.sh`; openspec `deploy-gate-checks-by-sha`). The first slice read checks with `gh pr view --json statusCheckRollup`. gh v2.106.0 fetches pages after the first by PR ID from whatever is the PR's newest commit at that moment, so a push during the read could mix commits. If that later page came back empty, a partial read of exactly 100 checks looked complete and passed.
   - **How it reads now:** the helper resolves the PR once and keeps its host, owner, repository and number. It then reads `repository.object(oid: <head SHA>)` → `statusCheckRollup.contexts` page by page with `gh api graphql --hostname`, and finally reads the PR head again through the same identity. More than 100 checks are now read rather than refused, up to 20 pages (2,000 checks).
   - **Any inconsistency is `unavailable`:**
