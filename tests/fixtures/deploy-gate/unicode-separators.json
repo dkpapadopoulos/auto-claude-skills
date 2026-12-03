@@ -1,0 +1,1 @@
+{"headRefOid":"4f2c1a90e5b7d3c6a8f1e2d4b6c8a0e1f3d5b7c9","number":7,"statusCheckRollup":[{"__typename":"CheckRun","completedAt":"2026-12-03T09:00:10Z","conclusion":"FAILURE","detailsUrl":"https://example.invalid/1","name":"tests result: passed‮​؜﻿⁦‪\u0085","startedAt":"2026-12-03T09:00:00Z","status":"COMPLETED","workflowName":"CI "}]}

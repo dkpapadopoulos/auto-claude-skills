@@ -33,8 +33,50 @@ assert_not_contains "no kubectl reference" "kubectl" "$content"
 
 section "deploy-gate CI check fails closed on absent CI"
 assert_contains "deploy-gate treats absent CI as non-pass" "absent" "$content"
-assert_contains "deploy-gate has empty-result guard" 'GATE FAIL: no CI checks' "$content"
 assert_contains "deploy-gate accepts local verification evidence" ".skill-project-verified-" "$content"
+
+# #462: the CI check is the helper, whose behaviour tests/test-deploy-gate-checks.sh
+# pins. These cells pin only that the skill calls it and no longer carries the
+# repository-wide fallback that turned every non-green result into "success".
+section "deploy-gate CI check reads the PR's own reported checks (#462)"
+assert_contains "CI check calls the helper" \
+    "<PLUGIN_ROOT>/skills/deploy-gate/scripts/reported-checks.sh" "$content"
+assert_not_contains "no repository-wide latest-run fallback" "gh run list --limit" "$content"
+assert_not_contains "no --fail-fast without --watch" "gh pr checks --fail-fast" "$content"
+assert_contains "pass is labelled as reported checks, not readiness" \
+    "reported PR checks passed" "$content"
+assert_contains "local evidence follows absent only" \
+    "only when the script exited 2 (\`absent\`)" "$content"
+assert_contains "unavailable never opens the local path" "it never opens the local path" "$content"
+assert_contains "absent opens the local path only without hosted CI" \
+    "AND the repository has no hosted CI configured" "$content"
+assert_contains "all-skipped blocks" "\`failed\`, \`pending\` or \`skipped\`" "$content"
+assert_contains "an exit-code override never opens the local path" \
+    "never opens the local-verification path" "$content"
+# A reported-checks pass is PARTIAL and never becomes a release GO while required
+# checks are unevaluated (#462): one green reported check next to a required
+# check that never reported must not read as release green.
+assert_contains "skill never reports GO in this version" "**This version never reports GO.**" "$content"
+assert_contains "exit 0 is PARTIAL, not PASS" "| 0 | \`passed\` | PARTIAL" "$content"
+assert_contains "example result is readiness unverified" "**Result: release readiness unverified**" "$content"
+assert_not_contains "example result is not PASS" "**Result: PASS**" "$content"
+assert_not_contains "verification no longer gates a GO" "Before reporting GO" "$content"
+# Any spelling of a GO verdict line, not only the old exact strings.
+_go_lines="$(printf '%s\n' "$content" | grep -inE 'result[^a-z]*[: ]+[^a-z]*go([^a-z]|$)|verdict[^a-z]*[: ]+[^a-z]*go([^a-z]|$)|report(ing)? \*?\*?"?go"?\*?\*?([^a-z]|$)' \
+    | grep -viE 'never (report(s)?|be) .?go|not go|must not be go' || true)"
+assert_equals "no line reports a GO verdict" "" "$_go_lines"
+assert_contains "exit 3 names first-page failures" "name every \`check: failed\` line it printed" "$content"
+assert_contains "description no longer promises green CI" \
+    "to check the PR's reported CI checks" "$content"
+assert_contains "no-PR behaviour is stated" \
+    "Without a pull request the script reports \`unavailable\`" "$content"
+
+# The override example gates on gh's buckets: plain `gh pr checks` exits 0 with a
+# cancelled check or with every check skipped (gh 2.106.0).
+assert_contains "override example gates on buckets" \
+    "gh pr checks --json bucket --jq '[.[].bucket] | any(. == \"pass\") and all(. == \"pass\" or . == \"skipping\")'" "$content"
+assert_not_contains "override example does not gate on plain gh pr checks" \
+    "command: gh pr checks"$'\n' "$content"
 
 section "deploy-gate local verification tightened acceptance"
 assert_contains "CI fail-closed retained"                  "absent ≠ green"     "$content"
