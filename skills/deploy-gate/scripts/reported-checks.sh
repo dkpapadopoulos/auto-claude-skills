@@ -1,0 +1,140 @@
+#!/bin/bash
+# reported-checks.sh — classify the checks GitHub has REPORTED on a pull
+# request's head commit, for deploy-gate (#462, first slice).
+#
+# Reads ONE `gh pr view --json number,headRefOid,statusCheckRollup` response, so
+# the head SHA and the checks describe the same moment. It never consults
+# `gh run list` or any other repository-wide run: the newest run in a repository
+# can belong to another branch or commit and says nothing about this PR. The
+# previous inline check fell back to exactly that, and printed "success" for a
+# failed, pending, absent or unreadable PR result whenever such a run was green.
+#
+# `gh pr view`, not `gh pr checks --json`: measured on gh 2.106.0, the latter
+# exits 0 when a check has FAILED, and exits 1 with empty stdout both for "no
+# checks reported" and for a failed query, so absence could be told from an
+# outage only by matching gh's error wording. `gh pr view` returns an empty
+# array for absence, and any non-zero exit is a failed query.
+#
+# SCOPE, stated rather than implied: this is the state of the checks REPORTED on
+# the PR's head commit. It does not know which checks are required, so a
+# required check that never reported is invisible here, and it does not read
+# statuses on the test merge commit. A pass means "reported PR checks passed",
+# never "ready to release".
+#
+# Usage: reported-checks.sh [<pr-number>]   (no argument: the current branch's PR)
+#
+# Exit status (stdout always starts with `result: <word>`):
+#   0  passed       every reported check passed; skipped and neutral ones are
+#                   listed by name and do not block
+#   1  failed       at least one check failed, was cancelled or timed out
+#      pending      none failed and at least one has not finished
+#   2  absent       the PR has no reported checks
+#   3  unavailable  could not determine: gh or jq missing, a bad argument, the
+#                   query failed (auth, network, rate limit, no PR for this
+#                   branch), or the response was unreadable or held a value this
+#                   script does not recognise
+# Then `pr:`, `head:`, `surface:`, one `check: <outcome> <kind> <name>` line per
+# reported check, and `reason:` when there is one.
+#
+# Duplicate check names are counted separately, never merged: across 120 PRs in
+# three repositories (2026-12-03) no rollup repeated a name, and if one does,
+# counting each entry can only over-block.
+#
+# Bash 3.2.
+
+_unavailable() {
+    printf 'result: unavailable\n'
+    printf 'reason: %s\n' "$1"
+    exit 3
+}
+
+# A PR reference is a bare decimal number or nothing. Anything else could carry
+# a flag (--repo) into the gh call.
+PR=""
+case $# in
+    0) ;;
+    1) case "$1" in
+           [1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9][0-9][0-9]) PR="$1" ;;
+           *) _unavailable "the argument must be a pull request number" ;;
+       esac ;;
+    *) _unavailable "takes at most one argument, a pull request number" ;;
+esac
+
+command -v gh >/dev/null 2>&1 || _unavailable "gh is not installed or not on PATH"
+command -v jq >/dev/null 2>&1 || _unavailable "jq is not installed or not on PATH"
+
+ERRF="$(mktemp "${TMPDIR:-/tmp}/reported-checks.XXXXXX")" || _unavailable "could not create a temporary file"
+trap 'rm -f "$ERRF"' EXIT
+
+if [ -n "$PR" ]; then
+    RESP="$(gh pr view "$PR" --json number,headRefOid,statusCheckRollup < /dev/null 2>"$ERRF")"
+else
+    RESP="$(gh pr view --json number,headRefOid,statusCheckRollup < /dev/null 2>"$ERRF")"
+fi
+GH_RC=$?
+if [ "$GH_RC" -ne 0 ]; then
+    MSG="$(head -1 "$ERRF" | tr -d '\000-\037\177' | cut -c1-200)"
+    _unavailable "gh pr view exited ${GH_RC}: ${MSG:-no message}"
+fi
+
+# Everything below is one jq program: validate the response, classify each entry,
+# aggregate. Check names are text anyone with a workflow file can choose, so
+# control characters are removed and length is capped before printing.
+REPORT="$(printf '%s' "$RESP" | jq -r '
+  def clean: if type == "string" then gsub("[[:cntrl:]]"; "") | .[0:120] else "" end;
+  def oneof($xs): . as $v | any($xs[]; . == $v);
+  def outcome:
+    if .__typename == "CheckRun" then
+      if .status == "COMPLETED" then
+        (.conclusion // "") as $c
+        | if $c == "SUCCESS" then "passed"
+          elif $c == "SKIPPED" then "skipped"
+          elif $c == "NEUTRAL" then "neutral"
+          elif ($c | oneof(["FAILURE","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","STALE"])) then "failed"
+          else "unrecognised" end
+      elif (.status // "" | oneof(["QUEUED","IN_PROGRESS","WAITING","PENDING","REQUESTED"])) then "pending"
+      else "unrecognised" end
+    elif .__typename == "StatusContext" then
+      (.state // "") as $s
+      | if $s == "SUCCESS" then "passed"
+        elif ($s | oneof(["PENDING","EXPECTED"])) then "pending"
+        elif ($s | oneof(["FAILURE","ERROR"])) then "failed"
+        else "unrecognised" end
+    else "unrecognised" end;
+  def kind: if (.__typename | type) == "string" then (.__typename | clean) else "unknown" end;
+  def check_name:
+    if .__typename == "StatusContext" then (.context | clean)
+    else ((.workflowName | clean) as $w | (.name | clean) as $n
+          | if $w != "" then "\($w) / \($n)" else $n end) end;
+
+  if type != "object" then error("not an object") else . end
+  | if ((.headRefOid | type) == "string" and (.headRefOid | test("\\A[0-9a-f]{40}\\z")))
+       and ((.number | type) == "number")
+       and ((.statusCheckRollup | type) == "array")
+    then . else error("missing fields") end
+  | [.statusCheckRollup[] | {o: outcome, k: kind, l: check_name}] as $checks
+  | ($checks | map(.o)) as $os
+  | (if ($checks | length) == 0 then "absent"
+     elif ($os | index("failed")) then "failed"
+     elif ($os | index("unrecognised")) then "unavailable"
+     elif ($os | index("pending")) then "pending"
+     else "passed" end) as $result
+  | "result: \($result)",
+    "pr: \(.number)",
+    "head: \(.headRefOid)",
+    "surface: checks reported on the head commit of PR #\(.number); required checks that never reported and statuses on the test merge commit are not evaluated",
+    ($checks[] | "check: \(.o) \(.k) \(.l)"),
+    (if $result == "passed" then "reason: reported PR checks passed (this is not release readiness)"
+     elif $result == "absent" then "reason: no checks are reported on this PR; absent is not green"
+     elif $result == "unavailable" then "reason: a reported check has a type or value this script does not recognise"
+     else empty end)
+' 2>/dev/null)" || _unavailable "the gh response was not a pull request with a head SHA and a check list"
+[ -n "$REPORT" ] || _unavailable "the gh response could not be read"
+
+printf '%s\n' "$REPORT"
+case "$(printf '%s\n' "$REPORT" | head -1)" in
+    "result: passed")      exit 0 ;;
+    "result: failed"|"result: pending") exit 1 ;;
+    "result: absent")      exit 2 ;;
+    *)                     exit 3 ;;
+esac

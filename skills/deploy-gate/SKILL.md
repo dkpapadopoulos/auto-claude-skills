@@ -29,19 +29,22 @@ Run each check. Report pass/fail with evidence. Do not block on warnings — rep
 
 ### Required Checks (must pass)
 
-1. **CI Status** (fail-closed: absent ≠ green)
+1. **CI Status: reported PR checks** (fail-closed: absent ≠ green)
    ```bash
-   _concl="$(gh pr checks --fail-fast >/dev/null 2>&1 && echo PASS \
-             || gh run list --limit 1 --json conclusion -q '.[0].conclusion')"
-   if [ -z "$_concl" ]; then
-     echo "GATE FAIL: no CI checks reported — absent ≠ green. Treating as FAIL."
-   else
-     echo "CI conclusion: $_concl"
-   fi
+   bash '<PLUGIN_ROOT>/skills/deploy-gate/scripts/reported-checks.sh' [<pr-number>]
    ```
-   Gate: distinguish three states — **green** (`$_concl` = PASS/success), **red** (any failure conclusion), **absent-or-broken** (empty `$_concl`, or a run that concluded with zero completed steps). Absent-or-broken is a **FAIL**, never a pass. Do not read an empty `statusCheckRollup` as "nothing blocking → ship". If `gh pr checks` itself reports failing checks, that is **red** regardless of what `gh run list` returns — do not let a stale prior run's `success` conclusion mask currently-red PR checks.
+   Omit the number to check the current branch's PR. The script reads the PR's head SHA and its reported checks from one `gh pr view` response and prints `result: <word>` first, then `pr:`, `head:`, `surface:` and one `check:` line per check. Act on the exit status:
 
-   **Local verification of record:** when hosted CI is absent, you MAY accept a fresh `~/.claude/.skill-project-verified-<token>` evidence file as verification performed on substrate `local` ONLY when its `failed` list is empty, its `could_not_verify` list is empty, its `passed` list names at least one check, `gate_gaming_status` is **exactly `clean`**, AND `coverage_adequacy_status` is **not `suspect`**. Any other value for `gate_gaming_status` — `suspect` (a possibly-gamed gate), `unverified` (the gate-gaming check could not run), or the field **absent** — MUST NOT be accepted: require the positive `clean` assertion, because absence is not proof (just as a non-empty `could_not_verify`, a gate that could not run, is not).
+   | Exit | `result:` | Gate |
+   |---|---|---|
+   | 0 | `passed` | PASS, reported as **"reported PR checks passed"** with the head SHA. Not "ready": required checks that never reported and statuses on the test merge commit are not evaluated yet (#462). Skipped and neutral checks do not block; name them. |
+   | 1 | `failed` or `pending` | FAIL. Name each failed, cancelled, timed-out or unfinished check. |
+   | 2 | `absent` | FAIL: no checks are reported, and absent ≠ green. Only this result may be followed by the local verification below. |
+   | 3 | `unavailable` | FAIL with the printed `reason:` (no PR for this branch, auth, network, rate limit, an unreadable or unrecognised response). This is not absence: it never opens the local path. |
+
+   Never substitute `gh run list` or any other repository-wide run, and never read `gh pr checks`' exit code as the verdict. The newest run in a repository can belong to another branch or commit, and an earlier version of this check fell back to it: a failed, pending, absent or unreadable PR result then printed `success`.
+
+   **Local verification of record:** only when the script exited 2 (`absent`), you MAY accept a fresh `~/.claude/.skill-project-verified-<token>` evidence file as verification performed on substrate `local` ONLY when its `failed` list is empty, its `could_not_verify` list is empty, its `passed` list names at least one check, `gate_gaming_status` is **exactly `clean`**, AND `coverage_adequacy_status` is **not `suspect`**. Any other value for `gate_gaming_status` — `suspect` (a possibly-gamed gate), `unverified` (the gate-gaming check could not run), or the field **absent** — MUST NOT be accepted: require the positive `clean` assertion, because absence is not proof (just as a non-empty `could_not_verify`, a gate that could not run, is not).
 
    `coverage_adequacy_status` has a deliberately different acceptance rule than `gate_gaming_status`, in parity with `project-verification`'s own tri-state contract for the field. A `suspect` value (new code shipping below the changed-line coverage floor) BLOCKS acceptance the same way `gate_gaming_status: suspect` does — both are positive evidence of a problem, not mere absence of proof. But `unverified` or an absent `coverage_adequacy_status` does NOT block acceptance, unlike an absent `gate_gaming_status`. This asymmetry is intentional: `project-verification`'s adequacy check is itself fail-open by contract — `unverified` (no coverage tooling present, or an unparseable artifact) MUST NOT block there — so treating an absent or `unverified` field as a rejection here would silently re-impose a block the upstream check explicitly disclaims, penalizing repos that simply lack coverage tooling rather than repos with a demonstrated coverage gap.
 
@@ -82,8 +85,12 @@ If `.deploy-checklist.yml` exists in the repo root, read it and use its checklis
 
 ```yaml
 required:
-  - name: CI green
-    command: gh pr checks --fail-fast
+  - name: Reported PR checks passed
+    # Plain `gh pr checks` exits non-zero on a failed check, on pending checks and
+    # when none are reported. Never add a `|| gh run list` fallback: the newest
+    # run in a repository can belong to another commit. (`--fail-fast` only
+    # applies with `--watch`.)
+    command: gh pr checks
     gate: exit_code_zero
   - name: No WIP commits
     command: git log --oneline origin/main..HEAD | grep -iE '(wip|fixup|squash)'
@@ -102,7 +109,7 @@ Report as a structured checklist:
 
 | # | Check | Status | Evidence |
 |---|-------|--------|----------|
-| 1 | CI Status | PASS | Last run: success (run 12345) |
+| 1 | CI Status | PASS | Reported PR checks passed on PR #123, head `4f2c1a9` (3 passed, 1 skipped: `CI / docs-only`); required checks not evaluated |
 | 2 | No WIP commits | PASS | 0 WIP-pattern commits found |
 | 3 | Version updated | WARN | No version change detected |
 | 4 | Design intent | PASS | `resolved` (docs-plans): docs/plans/2026-04-15-feature-design.md |
@@ -110,7 +117,7 @@ Report as a structured checklist:
 | 6 | Dependent services | HUMAN | User confirmed: no downstream impact |
 | 7 | Feature flags | SKIP | No feature flags in this change |
 
-**Result: PASS** (2 warnings, 0 failures)
+**Result: PASS** (2 warnings, 0 failures). CI evidence: reported PR checks passed; required-check completeness was not evaluated.
 ```
 
 ## Staged Rollout & Rollback Plan (advisory)
@@ -149,7 +156,7 @@ If any required check FAILS, report the failure clearly and stop. Do not proceed
 
 Before reporting GO, confirm -- with evidence, not assumption:
 
-- Every Required Check ran and its result was observed this session (CI status fetched, not presumed green).
-- No required check sits in an unknown or skipped state being treated as a pass.
+- Every Required Check ran and its result was observed this session (CI status fetched with `reported-checks.sh`, not presumed green).
+- No checklist item sits in an unknown state being treated as a pass. For CI, only `result: passed` passes; `absent` passes only through accepted local evidence, and `unavailable` never does.
 - Version and design-artifact checks reference the actual files, not memory.
 - On any required-check FAIL, the verdict is STOP -- openspec-ship is not invoked.

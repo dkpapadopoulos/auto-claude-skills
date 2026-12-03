@@ -33,8 +33,21 @@ assert_not_contains "no kubectl reference" "kubectl" "$content"
 
 section "deploy-gate CI check fails closed on absent CI"
 assert_contains "deploy-gate treats absent CI as non-pass" "absent" "$content"
-assert_contains "deploy-gate has empty-result guard" 'GATE FAIL: no CI checks' "$content"
 assert_contains "deploy-gate accepts local verification evidence" ".skill-project-verified-" "$content"
+
+# #462: the CI check is the helper, whose behaviour tests/test-deploy-gate-checks.sh
+# pins. These cells pin only that the skill calls it and no longer carries the
+# repository-wide fallback that turned every non-green result into "success".
+section "deploy-gate CI check reads the PR's own reported checks (#462)"
+assert_contains "CI check calls the helper" \
+    "<PLUGIN_ROOT>/skills/deploy-gate/scripts/reported-checks.sh" "$content"
+assert_not_contains "no repository-wide latest-run fallback" "gh run list --limit" "$content"
+assert_not_contains "no --fail-fast without --watch" "gh pr checks --fail-fast" "$content"
+assert_contains "pass is labelled as reported checks, not readiness" \
+    "reported PR checks passed" "$content"
+assert_contains "local evidence follows absent only" \
+    "only when the script exited 2 (\`absent\`)" "$content"
+assert_contains "unavailable never opens the local path" "it never opens the local path" "$content"
 
 section "deploy-gate local verification tightened acceptance"
 assert_contains "CI fail-closed retained"                  "absent ≠ green"     "$content"
