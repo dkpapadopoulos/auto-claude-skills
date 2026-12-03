@@ -8,12 +8,18 @@ Refs #462 (first slice; the issue stays open for the full readiness policy).
 
 ## What changes
 
-- `skills/deploy-gate/scripts/reported-checks.sh` reads one `gh pr view --json number,headRefOid,statusCheckRollup` response, so the head SHA and the checks describe the same moment, and classifies Check Runs and legacy commit statuses into `passed` (0), `failed`/`pending` (1), `absent` (2) and `unavailable` (3). It never consults a repository-wide run.
+- `skills/deploy-gate/scripts/reported-checks.sh` reads one `gh pr view --json number,headRefOid,statusCheckRollup` response, so the head SHA and the checks describe the same moment, and classifies Check Runs and legacy commit statuses into `passed` (0), `failed`/`pending`/`skipped` (1), `absent` (2) and `unavailable` (3). It never consults a repository-wide run.
 - `gh pr view` rather than `gh pr checks --json`: measured on gh 2.106.0, the latter exits 0 when a check has failed, and exits 1 with empty stdout both for "no checks" and for a failed query, so absence could be told from an outage only by gh's error wording.
-- Skipped and neutral checks do not block and are named. A pass is reported as "reported PR checks passed", never as readiness.
-- Local verification evidence may follow only an `absent` result, never `unavailable`: an outage or auth failure is not the absence of CI.
+- Skipped and neutral checks do not block and are named, provided at least one check succeeded. When every reported check was skipped or neutral nothing ran, and the result is `skipped`, which blocks and is not `absent`. A pass is reported as "reported PR checks passed", never as readiness.
+- Local verification evidence may follow only an `absent` result in a repository with no hosted CI configured, never `unavailable`: an outage or auth failure is not the absence of CI, and neither is configured CI that has not reported yet, which also reads as `absent`. The canonical trigger was "no hosted CI is configured"; it is kept, and the absent result is added as a necessary condition. How "no CI configured" is established stays a judgement in the skill text (workflow files plus asking the user); a deterministic test is part of the full policy.
+- Check names are stripped of control characters, Unicode line separators and bidirectional marks before printing, and a response that is not exactly one JSON document is `unavailable`.
 - The `.deploy-checklist.yml` example drops `--fail-fast` (it applies only with `--watch`), and the output example no longer shows a "last run".
+
+## Deliberate changes to canonical text
+
+- **Zero-step runs.** The canonical requirement said a run that concluded with zero completed steps MUST fail closed. The reported checks carry no step count, so the requirement now covers only what GitHub reports with a non-success conclusion (failure, startup failure), which is classified as failed. A zero-step run that GitHub reports as success cannot be told from a real success here; the requirement says so rather than claiming coverage. The scenario is kept with that GIVEN.
+- **Duplicate check names** are counted separately rather than keeping the newest per name, as #462 point 7 suggested. `gh pr checks` deduplicates by name, workflow and event, but `gh pr view`'s rollup carries no event, so merging by name and workflow could hide a failed push run behind a passing pull_request run. Counting each entry can only over-block.
 
 ## Not changed
 
-Required-check completeness, pinned check sources, test-merge-commit statuses, the candidate when there is no PR, and release eligibility of local evidence (opt-in, exact candidate SHA, clean tree including untracked files, tiers). Those are the full policy in #462. The local-evidence acceptance rules are unchanged apart from the absent-only trigger.
+Required-check completeness, pinned check sources, test-merge-commit statuses, the candidate when there is no PR, and release eligibility of local evidence (opt-in, exact candidate SHA, clean tree including untracked files, tiers). Those are the full policy in #462. The helper also does not compare the PR's head with local HEAD or check that the PR is open, so with no argument it can report on a merged or closed PR for the branch; candidate resolution is part of the full policy. The local-evidence acceptance rules are unchanged apart from the trigger.

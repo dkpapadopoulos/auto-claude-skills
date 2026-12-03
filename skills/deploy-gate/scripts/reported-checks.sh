@@ -24,10 +24,13 @@
 # Usage: reported-checks.sh [<pr-number>]   (no argument: the current branch's PR)
 #
 # Exit status (stdout always starts with `result: <word>`):
-#   0  passed       every reported check passed; skipped and neutral ones are
-#                   listed by name and do not block
+#   0  passed       at least one reported check succeeded and none blocks;
+#                   skipped and neutral ones are listed by name and do not block
 #   1  failed       at least one check failed, was cancelled or timed out
 #      pending      none failed and at least one has not finished
+#      skipped      every reported check was skipped or neutral: nothing ran.
+#                   CI is configured, so this is not `absent` and never opens
+#                   the local-evidence path
 #   2  absent       the PR has no reported checks
 #   3  unavailable  could not determine: gh or jq missing, a bad argument, the
 #                   query failed (auth, network, rate limit, no PR for this
@@ -36,9 +39,13 @@
 # Then `pr:`, `head:`, `surface:`, one `check: <outcome> <kind> <name>` line per
 # reported check, and `reason:` when there is one.
 #
-# Duplicate check names are counted separately, never merged: across 120 PRs in
-# three repositories (2026-12-03) no rollup repeated a name, and if one does,
-# counting each entry can only over-block.
+# Duplicate check names are counted separately, never merged. gh's own
+# `gh pr checks` keeps the newest entry per name, workflow and event, so the
+# rollup can repeat a name; but its JSON carries no event, so merging by name and
+# workflow here could hide a failed push run behind a passing pull_request run.
+# Counting each entry can only over-block (an old failure next to a newer
+# success), never pass a failure. Across 120 PRs in three repositories
+# (2026-12-03) no rollup repeated a name.
 #
 # Bash 3.2.
 
@@ -79,9 +86,13 @@ fi
 
 # Everything below is one jq program: validate the response, classify each entry,
 # aggregate. Check names are text anyone with a workflow file can choose, so
-# control characters are removed and length is capped before printing.
-REPORT="$(printf '%s' "$RESP" | jq -r '
-  def clean: if type == "string" then gsub("[[:cntrl:]]"; "") | .[0:120] else "" end;
+# before printing, control characters (C0, DEL, C1), Unicode line and paragraph
+# separators and bidirectional marks are removed and length is capped: none of
+# them can then forge a line or reorder one a person reads. `-s` with a length
+# check: unslurped, several concatenated documents would each print a report and
+# the first would decide the exit status.
+REPORT="$(printf '%s' "$RESP" | jq -rs '
+  def clean: if type == "string" then gsub("[[:cntrl:]\u0080-\u009f‎‏  ‪-‮⁦-⁩]"; "") | .[0:120] else "" end;
   def oneof($xs): . as $v | any($xs[]; . == $v);
   def outcome:
     if .__typename == "CheckRun" then
@@ -107,7 +118,8 @@ REPORT="$(printf '%s' "$RESP" | jq -r '
     else ((.workflowName | clean) as $w | (.name | clean) as $n
           | if $w != "" then "\($w) / \($n)" else $n end) end;
 
-  if type != "object" then error("not an object") else . end
+  if length != 1 then error("not exactly one document") else .[0] end
+  | if type != "object" then error("not an object") else . end
   | if ((.headRefOid | type) == "string" and (.headRefOid | test("\\A[0-9a-f]{40}\\z")))
        and ((.number | type) == "number")
        and ((.statusCheckRollup | type) == "array")
@@ -118,7 +130,8 @@ REPORT="$(printf '%s' "$RESP" | jq -r '
      elif ($os | index("failed")) then "failed"
      elif ($os | index("unrecognised")) then "unavailable"
      elif ($os | index("pending")) then "pending"
-     else "passed" end) as $result
+     elif ($os | index("passed")) then "passed"
+     else "skipped" end) as $result
   | "result: \($result)",
     "pr: \(.number)",
     "head: \(.headRefOid)",
@@ -126,6 +139,7 @@ REPORT="$(printf '%s' "$RESP" | jq -r '
     ($checks[] | "check: \(.o) \(.k) \(.l)"),
     (if $result == "passed" then "reason: reported PR checks passed (this is not release readiness)"
      elif $result == "absent" then "reason: no checks are reported on this PR; absent is not green"
+     elif $result == "skipped" then "reason: every reported check was skipped or neutral, so nothing ran on this PR"
      elif $result == "unavailable" then "reason: a reported check has a type or value this script does not recognise"
      else empty end)
 ' 2>/dev/null)" || _unavailable "the gh response was not a pull request with a head SHA and a check list"
@@ -134,7 +148,7 @@ REPORT="$(printf '%s' "$RESP" | jq -r '
 printf '%s\n' "$REPORT"
 case "$(printf '%s\n' "$REPORT" | head -1)" in
     "result: passed")      exit 0 ;;
-    "result: failed"|"result: pending") exit 1 ;;
+    "result: failed"|"result: pending"|"result: skipped") exit 1 ;;
     "result: absent")      exit 2 ;;
     *)                     exit 3 ;;
 esac

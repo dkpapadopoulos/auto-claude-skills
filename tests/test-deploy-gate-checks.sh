@@ -54,13 +54,18 @@ exit 99
 EOF
 chmod +x "${STUB}/gh"
 
+# The helper's contract is bash 3.2 (`#!/bin/bash` on macOS); a `bash` resolved
+# through PATH may be a newer Homebrew bash that never exercises it.
+BASH_BIN=/bin/bash
+[ -x "$BASH_BIN" ] || BASH_BIN="$(command -v bash)"
+
 # _run <fixture-or-empty> [helper args...] — sets OUT and RC.
 _run() {
     local fx="$1"; shift
     : > "$LOG"
     OUT="$(STUB_LOG="$LOG" STUB_FIXTURE="$fx" STUB_RC="${STUB_RC:-0}" STUB_ERR="${STUB_ERR:-}" \
            PATH="${STUB}:${PATH}" \
-           bash "$HELPER" "$@" < /dev/null 2>/dev/null)"
+           "$BASH_BIN" "$HELPER" "$@" < /dev/null 2>/dev/null)"
     RC=$?
 }
 _first() { printf '%s\n' "$OUT" | head -1; }
@@ -141,6 +146,50 @@ assert_equals "skipped/neutral: passed"      "result: passed" "$(_first)"
 assert_contains "skipped is listed by name"  "check: skipped CheckRun CI / docs-only" "$OUT"
 assert_contains "neutral is listed by name"  "check: neutral CheckRun CI / advisory-lint" "$OUT"
 
+# Every reported check skipped or neutral: nothing ran, so it must not read as a
+# pass. CI is configured, so it is not `absent` either (absent alone may open the
+# local-evidence path).
+_run "${FIX}/all-skipped.json" 7
+assert_equals "all skipped: exit 1"          "1" "$RC"
+assert_equals "all skipped: result line"     "result: skipped" "$(_first)"
+assert_not_contains "all skipped: not labelled as passed" "reported PR checks passed" "$OUT"
+
+# Table-driven over GitHub's enums (CheckConclusionState, CheckStatusState and
+# StatusState, as the GraphQL schema listed them on 2026-12-03): every blocking
+# value must block. Moving one into the skipped/neutral branch would otherwise go
+# unnoticed. A glob-free `for` over literal words runs in this shell, so the
+# verdicts it records are counted.
+_one_run() {  # <__typename> <status-or-state> [conclusion] — writes ${WORK}/one.json
+    if [ "$1" = "StatusContext" ]; then
+        jq -n --arg s "$2" '{headRefOid:"4f2c1a90e5b7d3c6a8f1e2d4b6c8a0e1f3d5b7c9",number:7,
+            statusCheckRollup:[{__typename:"StatusContext",context:"ci/x",startedAt:"2026-12-03T09:00:00Z",state:$s,targetUrl:null}]}'
+    else
+        jq -n --arg st "$2" --arg c "${3:-}" '{headRefOid:"4f2c1a90e5b7d3c6a8f1e2d4b6c8a0e1f3d5b7c9",number:7,
+            statusCheckRollup:[{__typename:"CheckRun",name:"tests",workflowName:"CI",status:$st,
+                                conclusion:(if $c == "" then null else $c end),startedAt:"2026-12-03T09:00:00Z"}]}'
+    fi > "${WORK}/one.json"
+}
+for _c in FAILURE CANCELLED TIMED_OUT ACTION_REQUIRED STARTUP_FAILURE STALE; do
+    _one_run CheckRun COMPLETED "$_c"; _run "${WORK}/one.json" 7
+    assert_equals "conclusion ${_c} is failed" "result: failed" "$(_first)"
+done
+for _s in REQUESTED QUEUED IN_PROGRESS WAITING PENDING; do
+    _one_run CheckRun "$_s"; _run "${WORK}/one.json" 7
+    assert_equals "status ${_s} is pending" "result: pending" "$(_first)"
+done
+for _s in FAILURE ERROR; do
+    _one_run StatusContext "$_s"; _run "${WORK}/one.json" 7
+    assert_equals "legacy state ${_s} is failed" "result: failed" "$(_first)"
+done
+for _s in PENDING EXPECTED; do
+    _one_run StatusContext "$_s"; _run "${WORK}/one.json" 7
+    assert_equals "legacy state ${_s} is pending" "result: pending" "$(_first)"
+done
+_one_run StatusContext SUCCESS; _run "${WORK}/one.json" 7
+assert_equals "legacy state SUCCESS alone passes" "result: passed" "$(_first)"
+_one_run CheckRun COMPLETED; _run "${WORK}/one.json" 7
+assert_equals "completed with no conclusion is unrecognised" "result: unavailable" "$(_first)"
+
 _run "${FIX}/unrecognised.json" 7
 assert_equals "unrecognised value: exit 3"   "3" "$RC"
 assert_equals "unrecognised value: unavailable" "result: unavailable" "$(_first)"
@@ -163,24 +212,46 @@ _run "${FIX}/control-chars.json" 7
 assert_equals "control chars: still failed"  "result: failed" "$(_first)"
 assert_equals "control chars: exactly one result line" "1" "$(printf '%s\n' "$OUT" | grep -c '^result:')"
 
+# U+2028/U+2029 can render as a line break, and bidi overrides reorder what a
+# person reads; neither is a C0 control. Asserted on the raw UTF-8 bytes.
+_run "${FIX}/unicode-separators.json" 7
+assert_equals "unicode separators: still failed" "result: failed" "$(_first)"
+assert_equals "unicode separators: U+2028 removed" "0" \
+    "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\342\200\250')")"
+assert_equals "unicode separators: U+202E removed" "0" \
+    "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\342\200\256')")"
+
+# Two concatenated documents: unslurped, the first (passing) would decide.
+_run "${FIX}/two-documents.txt" 7
+assert_equals "two documents: exit 3"        "3" "$RC"
+assert_equals "two documents: unavailable"   "result: unavailable" "$(_first)"
+
 # --- arguments -----------------------------------------------------------------
-_run "${FIX}/pr-461.json" --repo evil/repo
-assert_equals "non-numeric argument refused: exit 3" "3" "$RC"
-assert_equals "non-numeric argument: gh never called" "0" "$(grep -c . "$LOG")"
+# One argument, so the count check cannot refuse it: only the number check can.
+_run "${FIX}/pr-461.json" --repo=evil/repo
+assert_equals "flag-shaped argument refused: exit 3" "3" "$RC"
+assert_equals "flag-shaped argument: gh never called" "0" "$(grep -c . "$LOG")"
 _run "${FIX}/pr-461.json" 7 8
 assert_equals "two arguments refused: exit 3" "3" "$RC"
 _run "${FIX}/pr-461.json" 007
 assert_equals "leading-zero number refused: exit 3" "3" "$RC"
 
 # --- missing tools ------------------------------------------------------------------
-# A PATH holding only the stub-less system dirs: gh must be unresolvable there, or
-# this cell tests nothing (macOS and CI runners both ship jq in /usr/bin).
-if PATH="/usr/bin:/bin" command -v gh >/dev/null 2>&1; then
-    _record_fail "no gh: precondition" "gh resolves on /usr/bin:/bin; cell would be vacuous"
+# A PATH directory holding symlinks to exactly the tools the helper uses, gh
+# excluded. Never a system directory: on a Linux host gh may live in /usr/bin.
+# Each tool is linked alone, never its directory (a sibling would leak in).
+NOGH="${WORK}/nogh"
+mkdir -p "$NOGH"
+for _t in jq mktemp head tr cut rm; do
+    _p="$(command -v "$_t")" && ln -s "$_p" "${NOGH}/${_t}"
+done
+if PATH="$NOGH" command -v gh >/dev/null 2>&1 || ! PATH="$NOGH" command -v jq >/dev/null 2>&1; then
+    _record_fail "no gh: precondition" "the tool dir must resolve jq and not gh"
 else
-    OUT="$(PATH="/usr/bin:/bin" bash "$HELPER" 7 < /dev/null 2>/dev/null)"; RC=$?
+    OUT="$(PATH="$NOGH" "$BASH_BIN" "$HELPER" 7 < /dev/null 2>/dev/null)"; RC=$?
     assert_equals "no gh: exit 3"            "3" "$RC"
     assert_equals "no gh: unavailable"       "result: unavailable" "$(_first)"
+    assert_contains "no gh: says gh is missing, not jq" "gh is not installed" "$OUT"
 fi
 
 print_summary

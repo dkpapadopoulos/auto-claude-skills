@@ -48,6 +48,11 @@ assert_contains "pass is labelled as reported checks, not readiness" \
 assert_contains "local evidence follows absent only" \
     "only when the script exited 2 (\`absent\`)" "$content"
 assert_contains "unavailable never opens the local path" "it never opens the local path" "$content"
+assert_contains "absent opens the local path only without hosted CI" \
+    "AND the repository has no hosted CI configured" "$content"
+assert_contains "all-skipped blocks" "\`failed\`, \`pending\` or \`skipped\`" "$content"
+assert_contains "an exit-code override never opens the local path" \
+    "never opens the local-verification path" "$content"
 
 section "deploy-gate local verification tightened acceptance"
 assert_contains "CI fail-closed retained"                  "absent ≠ green"     "$content"
