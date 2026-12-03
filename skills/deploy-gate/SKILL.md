@@ -35,14 +35,14 @@ Run each check. Report pass/fail with evidence. Do not block on warnings — rep
    ```bash
    bash '<PLUGIN_ROOT>/skills/deploy-gate/scripts/reported-checks.sh' [<pr-number>]
    ```
-   Omit the number to check the current branch's PR. The script reads the PR's head SHA and its reported checks from one `gh pr view` response and prints `result: <word>` first, then `pr:`, `head:`, `surface:` and one `check:` line per check. Act on the exit status:
+   Omit the number to check the current branch's PR. The script resolves the PR once, reads every page of its head commit's checks by that commit's SHA, then checks the head has not moved. It prints `result: <word>` first, then `pr:`, `head:`, `surface:` and one `check:` line per check. Act on the exit status:
 
    | Exit | `result:` | Gate |
    |---|---|---|
    | 0 | `passed` | PARTIAL, reported as **"reported PR checks passed"** with the head SHA. Not a release pass: a required check that never reported, or a status on the test merge commit, is not evaluated yet (#462), so the overall result can be at most "release readiness unverified". At least one check succeeded; skipped and neutral ones do not block; name them. |
    | 1 | `failed`, `pending` or `skipped` | FAIL. Name each failed, cancelled, timed-out or unfinished check. `skipped` means every reported check was skipped or neutral, so nothing ran. |
    | 2 | `absent` | FAIL: no checks are reported, and absent ≠ green. Only this result may be followed by the local verification below. |
-   | 3 | `unavailable` | FAIL with the printed `reason:` (no PR for this branch, auth, network, rate limit, more than 100 checks, an unreadable or unrecognised response), and name every `check: failed` line it printed: with more than 100 checks the first 100 still belong to the printed head, so a failure among them is real. This is not absence: it never opens the local path. |
+   | 3 | `unavailable` | FAIL with the printed `reason:` (no PR for this branch, auth, network, rate limit, a commit that could not be read, inconsistent pages, a head that moved during the read, more than 2,000 checks, an unreadable or unrecognised response). If the head moved, run the script again for the new head. This is not absence: it never opens the local path. |
 
    Never substitute `gh run list` or any other repository-wide run, and never take a pass from `gh pr checks --json`'s exit code, which is 0 even when a check has failed. The newest run in a repository can belong to another branch or commit, and an earlier version of this check fell back to it: a failed, pending, absent or unreadable PR result then printed `success`.
 

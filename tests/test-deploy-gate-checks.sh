@@ -1,20 +1,28 @@
 #!/usr/bin/env bash
 # test-deploy-gate-checks.sh — behaviour of skills/deploy-gate/scripts/reported-checks.sh
-# (#462, first slice).
+# (#462: first slice #464, second slice reads checks by commit SHA).
 #
-# The defect this pins: deploy-gate's CI check fell back from `gh pr checks` to
-# `gh run list --limit 1`, the newest Actions run in the whole repository, so a
-# failed, pending, absent or unreadable PR result all printed "success" whenever
-# an unrelated run was green. The stub below answers `gh run list` with success in
-# EVERY case and logs every call, so a helper that consults it, or that lets it
-# decide, fails here.
+# Two defects this pins:
+# 1. deploy-gate's CI check fell back from `gh pr checks` to `gh run list --limit
+#    1`, the newest Actions run in the whole repository, so a failed, pending,
+#    absent or unreadable PR result printed "success" whenever an unrelated run
+#    was green. The stub answers `gh run list` with success in EVERY case and
+#    logs every call, so a helper that consults it fails here.
+# 2. `gh pr view --json statusCheckRollup` fetches pages after the first by PR ID
+#    from the newest commit of the PR (gh v2.106.0 preloadPrChecks), so a push
+#    during pagination could mix commits. The helper now reads every page by the
+#    head SHA with `gh api graphql`; the stub logs the host, owner, repository,
+#    SHA and cursor of every page request, and cells assert them.
 #
-# Fixtures: pr-461.json (all pass), pr-426.json (one failure) and pr-212.json (no
-# checks) are real `gh pr view <n> --json number,headRefOid,statusCheckRollup`
-# output from this repository, captured with gh 2.106.0. The StatusContext shape
-# was taken from real public-repo rollups. Every other fixture is SYNTHESIZED
-# (pending, legacy statuses, skipped/neutral, unrecognised values, query errors):
-# those states could not be captured on demand.
+# Fixtures under fixtures/deploy-gate/sha/{pass,fail,absent,fork} are REAL:
+# `gh pr view <n> --json number,headRefOid,url` and the first page of the query
+# in fixtures/deploy-gate/sha/QUERY.graphql, captured on 2026-12-03 with gh
+# 2.106.0 for PRs 461 (all pass), 426 (one failure), 212 (no checks) of this
+# repository, and nodejs/node#67941 (a fork PR read through the base repository:
+# 63 check runs and 27 legacy statuses). The node-level fixtures in
+# fixtures/deploy-gate/*.json are SYNTHESIZED rollups (pending, legacy statuses,
+# skipped/neutral, unrecognised values, forged names) and are converted below to
+# single GraphQL pages; multi-page and malformed responses are synthesized too.
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -23,8 +31,12 @@ echo "=== test-deploy-gate-checks.sh ==="
 
 HELPER="${PROJECT_ROOT}/skills/deploy-gate/scripts/reported-checks.sh"
 FIX="${SCRIPT_DIR}/fixtures/deploy-gate"
+REAL="${FIX}/sha"
 
 assert_file_exists "helper exists" "$HELPER"
+assert_equals "fixture query is the helper's query" \
+    "$(tr -d ' \n' < "${REAL}/QUERY.graphql")" \
+    "$(sed -n "/^QUERY='/,/^'/p" "$HELPER" | sed '1s/^QUERY=.//;$d' | tr -d ' \n')"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/acs-deploy-gate.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -32,23 +44,57 @@ STUB="${WORK}/bin"
 mkdir -p "$STUB"
 LOG="${WORK}/gh-calls.log"
 
-# The stub: `pr view` replays $STUB_FIXTURE (or fails with $STUB_RC/$STUB_ERR);
-# `run list` always claims a green run. Every invocation is logged.
+# The stub. STUB_CASE is a directory holding:
+#   prview.json      the first `gh pr view` response
+#   prview2.json     optional: the head re-check response (default prview.json)
+#   page-first.json  the first GraphQL page; page-<cursor>.json for later ones
+# STUB_PR_RC/STUB_PR_ERR fail the first `pr view`, STUB_HEAD_RC/STUB_HEAD_ERR the
+# re-check, STUB_GQL_RC/STUB_GQL_ERR every `api graphql`. `run list` always
+# claims a green run.
 cat > "${STUB}/gh" <<'EOF'
 #!/bin/bash
-printf '%s\n' "$*" >> "$STUB_LOG"
 case "$1 $2" in
     "pr view")
-        if [ "${STUB_RC:-0}" != "0" ]; then
-            printf '%s\n' "${STUB_ERR:-}" >&2
-            exit "$STUB_RC"
-        fi
-        cat "$STUB_FIXTURE"
+        case " $* " in
+            *" --repo "*)
+                printf 'pr-recheck %s\n' "$*" >> "$STUB_LOG"
+                if [ "${STUB_HEAD_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_HEAD_ERR:-}" >&2; exit "$STUB_HEAD_RC"; fi
+                if [ -f "${STUB_CASE}/prview2.json" ]; then cat "${STUB_CASE}/prview2.json"; else cat "${STUB_CASE}/prview.json"; fi
+                exit 0 ;;
+        esac
+        printf 'pr %s\n' "$*" >> "$STUB_LOG"
+        if [ "${STUB_PR_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_PR_ERR:-}" >&2; exit "$STUB_PR_RC"; fi
+        cat "${STUB_CASE}/prview.json"
+        exit 0 ;;
+    "api graphql")
+        shift 2
+        host="-"; owner="-"; name="-"; oid="-"; after="-"
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --hostname) host="$2"; shift 2 ;;
+                -f|-F)
+                    case "$2" in
+                        owner=*) owner="${2#owner=}" ;;
+                        name=*)  name="${2#name=}" ;;
+                        oid=*)   oid="${2#oid=}" ;;
+                        after=*) after="${2#after=}" ;;
+                    esac
+                    shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        printf 'gql host=%s owner=%s name=%s oid=%s after=%s\n' "$host" "$owner" "$name" "$oid" "$after" >> "$STUB_LOG"
+        if [ "${STUB_GQL_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_GQL_ERR:-}" >&2; exit "$STUB_GQL_RC"; fi
+        if [ "$after" = "-" ]; then f="${STUB_CASE}/page-first.json"; else f="${STUB_CASE}/page-${after}.json"; fi
+        [ -f "$f" ] || { echo "stub gh: no page for cursor ${after}" >&2; exit 98; }
+        cat "$f"
         exit 0 ;;
     "run list")
+        printf 'run %s\n' "$*" >> "$STUB_LOG"
         echo success
         exit 0 ;;
 esac
+printf 'unexpected %s\n' "$*" >> "$STUB_LOG"
 echo "stub gh: unexpected call: $*" >&2
 exit 99
 EOF
@@ -59,11 +105,14 @@ chmod +x "${STUB}/gh"
 BASH_BIN=/bin/bash
 [ -x "$BASH_BIN" ] || BASH_BIN="$(command -v bash)"
 
-# _run <fixture-or-empty> [helper args...] — sets OUT and RC.
+# _run <case-dir> [helper args...] — sets OUT and RC.
 _run() {
-    local fx="$1"; shift
+    local c="$1"; shift
     : > "$LOG"
-    OUT="$(STUB_LOG="$LOG" STUB_FIXTURE="$fx" STUB_RC="${STUB_RC:-0}" STUB_ERR="${STUB_ERR:-}" \
+    OUT="$(STUB_LOG="$LOG" STUB_CASE="$c" \
+           STUB_PR_RC="${STUB_PR_RC:-0}" STUB_PR_ERR="${STUB_PR_ERR:-}" \
+           STUB_HEAD_RC="${STUB_HEAD_RC:-0}" STUB_HEAD_ERR="${STUB_HEAD_ERR:-}" \
+           STUB_GQL_RC="${STUB_GQL_RC:-0}" STUB_GQL_ERR="${STUB_GQL_ERR:-}" \
            PATH="${STUB}:${PATH}" \
            "$BASH_BIN" "$HELPER" "$@" < /dev/null 2>/dev/null)"
     RC=$?
@@ -76,24 +125,78 @@ _no_run_list() {
         _record_pass "$1: never consults a repository-wide run"
     fi
 }
+_gql_lines() { grep -c '^gql ' "$LOG"; }
+
+SHA7=4f2c1a90e5b7d3c6a8f1e2d4b6c8a0e1f3d5b7c9
+
+# _case_from_rollup <synthesized-rollup.json> <dir> [host] — one GraphQL page
+# built from a synthesized node list in the old `gh pr view` shape
+# ({headRefOid, number, statusCheckRollup:[...]}). CheckRun workflowName moves to
+# checkSuite.workflowRun.workflow.name, as GraphQL returns it; every node gets a
+# unique id. An empty list becomes a null rollup, as a real no-checks commit does.
+_case_from_rollup() {
+    local src="$1" dir="$2" host="${3:-github.com}"
+    mkdir -p "$dir"
+    jq --arg host "$host" '{number, headRefOid, url:"https://\($host)/acme/widgets/pull/\(.number)"}' "$src" > "${dir}/prview.json"
+    jq '{data:{repository:{object:{__typename:"Commit", oid:.headRefOid,
+          statusCheckRollup:(if (.statusCheckRollup|length) == 0 then null else
+            {contexts:{totalCount:(.statusCheckRollup|length),
+                       pageInfo:{hasNextPage:false, endCursor:"END"},
+                       nodes:[.statusCheckRollup | to_entries[] | .key as $i | .value
+                              | if .__typename == "CheckRun" then
+                                  {__typename, id:"N\($i)", name, status, conclusion,
+                                   checkSuite:(if .workflowName then {workflowRun:{workflow:{name:.workflowName}}} else null end)}
+                                elif .__typename == "StatusContext" then
+                                  {__typename, id:"N\($i)", context, state}
+                                else . + {id:"N\($i)"} end]}} end)}}}}' "$src" > "${dir}/page-first.json"
+}
+
+# _case_paged <dir> <count> [failing-index] — <count> passing CheckRuns over pages
+# of 100 with cursors c1, c2, ...; one may be made to fail.
+_case_paged() {
+    local dir="$1" n="$2" fail="${3:--1}" p=0 start=0 cur next
+    mkdir -p "$dir"
+    printf '{"number":7,"headRefOid":"%s","url":"https://github.com/acme/widgets/pull/7"}\n' "$SHA7" > "${dir}/prview.json"
+    while [ "$start" -lt "$n" ] || [ "$p" -eq 0 ]; do
+        p=$((p + 1))
+        if [ "$p" -eq 1 ]; then cur="first"; else cur="c$((p - 1))"; fi
+        next="c${p}"
+        jq -n --argjson n "$n" --argjson s "$start" --argjson f "$fail" --arg sha "$SHA7" --arg next "$next" '
+            ([$s + 100, $n] | min) as $e
+            | {data:{repository:{object:{__typename:"Commit", oid:$sha, statusCheckRollup:{contexts:{
+                totalCount:$n,
+                pageInfo:{hasNextPage:($e < $n), endCursor:$next},
+                nodes:[range($s; $e) | {__typename:"CheckRun", id:"R\(.)", name:"job-\(.)", status:"COMPLETED",
+                        conclusion:(if . == $f then "FAILURE" else "SUCCESS" end),
+                        checkSuite:{workflowRun:{workflow:{name:"CI"}}}}]}}}}}}' > "${dir}/page-${cur}.json"
+        start=$((start + 100))
+    done
+}
 
 # --- green control (real) ----------------------------------------------------
-_run "${FIX}/pr-461.json" 461
+_run "${REAL}/pass" 461
 assert_equals "pass: exit 0"                 "0" "$RC"
 assert_equals "pass: result line"            "result: passed" "$(_first)"
-assert_contains "pass: head sha from the same response" \
-    "head: 335239fbc10b62eb697842871ebd9a14525e68c8" "$OUT"
+assert_contains "pass: head sha"             "head: 335239fbc10b62eb697842871ebd9a14525e68c8" "$OUT"
 assert_contains "pass: labelled as reported checks, not readiness" \
     "reported PR checks passed" "$OUT"
-assert_contains "pass: surface names what was not evaluated" \
-    "required checks" "$OUT"
+assert_contains "pass: surface says every page was read by the SHA" \
+    "read page by page by that commit SHA" "$OUT"
+assert_contains "pass: surface does not claim a snapshot" "not an atomic snapshot" "$OUT"
+assert_contains "pass: surface names what was not evaluated" "required checks" "$OUT"
 assert_contains "pass: lists each check" "check: passed CheckRun Done Gates / Done Gates" "$OUT"
-assert_equals "pass: queried the named PR" "pr view 461 --json number,headRefOid,statusCheckRollup" "$(head -1 "$LOG")"
+assert_equals "pass: resolved the named PR" "pr view 461 --json number,headRefOid,url" "$(grep '^pr ' "$LOG" | head -1 | cut -c4-)"
+assert_equals "pass: page read by host, repository and SHA" \
+    "gql host=github.com owner=dkpapadopoulos name=auto-claude-skills oid=335239fbc10b62eb697842871ebd9a14525e68c8 after=-" \
+    "$(grep '^gql ' "$LOG")"
+assert_equals "pass: head re-checked through the same identity" \
+    "pr-recheck pr view 461 --repo github.com/dkpapadopoulos/auto-claude-skills --json headRefOid" \
+    "$(grep '^pr-recheck ' "$LOG")"
 _no_run_list "pass"
 
 # --- the four false-green cases -----------------------------------------------
 # 1. failed (real): one failing check among green ones, while run list says success.
-_run "${FIX}/pr-426.json" 426
+_run "${REAL}/fail" 426
 assert_equals "failed: exit 1"               "1" "$RC"
 assert_equals "failed: result line"          "result: failed" "$(_first)"
 assert_contains "failed: names the failing check" \
@@ -101,21 +204,22 @@ assert_contains "failed: names the failing check" \
 _no_run_list "failed"
 
 # 2. pending (synthesized)
-_run "${FIX}/pending.json" 7
+_case_from_rollup "${FIX}/pending.json" "${WORK}/pending"
+_run "${WORK}/pending" 7
 assert_equals "pending: exit 1"              "1" "$RC"
 assert_equals "pending: result line"         "result: pending" "$(_first)"
 assert_contains "pending: names the running check" "check: pending CheckRun CI / tests" "$OUT"
 _no_run_list "pending"
 
-# 3. absent (real): no checks reported is its own result, not success.
-_run "${FIX}/pr-212.json" 212
+# 3. absent (real): a commit with no checks returns a null rollup.
+_run "${REAL}/absent" 212
 assert_equals "absent: exit 2"               "2" "$RC"
 assert_equals "absent: result line"          "result: absent" "$(_first)"
 _no_run_list "absent"
 
-# 4. unavailable: auth failure.
-STUB_RC=4 STUB_ERR="HTTP 401: Bad credentials (https://api.github.com/graphql)" \
-    _run "" 7
+# 4. unavailable: auth failure on the first call.
+STUB_PR_RC=4 STUB_PR_ERR="HTTP 401: Bad credentials (https://api.github.com/graphql)" \
+    _run "${REAL}/pass" 7
 assert_equals "auth failure: exit 3"         "3" "$RC"
 assert_equals "auth failure: result line"    "result: unavailable" "$(_first)"
 assert_contains "auth failure: keeps gh's reason" "HTTP 401: Bad credentials" "$OUT"
@@ -123,7 +227,7 @@ _no_run_list "auth failure"
 
 # gh's stderr can carry a branch name: the reason line is stripped like a check
 # name, so a bidi override in it cannot reorder what a person reads.
-STUB_RC=1 STUB_ERR="no pull requests found for branch \"a$(printf '\342\200\256')b\"" _run ""
+STUB_PR_RC=1 STUB_PR_ERR="no pull requests found for branch \"a$(printf '\342\200\256')b\"" _run "${REAL}/pass"
 assert_equals "reason: still unavailable"    "result: unavailable" "$(_first)"
 assert_contains "reason: text survives"      "no pull requests found for branch \"ab\"" "$OUT"
 assert_equals "reason: U+202E removed" "0" \
@@ -131,24 +235,200 @@ assert_equals "reason: U+202E removed" "0" \
 
 # No PR for the branch is a failed query, not absence: it must never open the
 # local-evidence path, which keys on `absent` only.
-STUB_RC=1 STUB_ERR="no pull requests found for branch \"feat\"" _run ""
+STUB_PR_RC=1 STUB_PR_ERR="no pull requests found for branch \"feat\"" _run "${REAL}/pass"
 assert_equals "no PR: exit 3"                "3" "$RC"
 assert_equals "no PR: result line"           "result: unavailable" "$(_first)"
 assert_contains "no PR: keeps gh's reason"   "no pull requests found" "$OUT"
-assert_equals "no PR: current-branch query"  "pr view --json number,headRefOid,statusCheckRollup" "$(head -1 "$LOG")"
+assert_equals "no PR: current-branch query"  "pr view --json number,headRefOid,url" "$(grep '^pr ' "$LOG" | head -1 | cut -c4-)"
+assert_equals "no PR: no page requested"     "0" "$(_gql_lines)"
+
+# --- fork PR (real): read through the base repository ----------------------------
+_run "${REAL}/fork" 67941
+assert_equals "fork: page read from the base repository" \
+    "gql host=github.com owner=nodejs name=node oid=db82f8419a284c4bec58750d227100b54c017bbc after=-" \
+    "$(grep '^gql ' "$LOG")"
+assert_equals "fork: every node classified (90 check lines)" "90" "$(printf '%s\n' "$OUT" | grep -c '^check: ')"
+assert_contains "fork: legacy statuses classified" "StatusContext" "$OUT"
+assert_not_contains "fork: nothing unrecognised" "check: unrecognised" "$OUT"
+
+# --- read by SHA: pagination ------------------------------------------------------
+# 101 checks: two pages, each requested by the same SHA, the second with the
+# first page's cursor. #464 made this unavailable; it is now readable.
+_case_paged "${WORK}/p101" 101
+_run "${WORK}/p101" 7
+assert_equals "101 checks: exit 0"           "0" "$RC"
+assert_equals "101 checks: passed"           "result: passed" "$(_first)"
+assert_equals "101 checks: 101 check lines"  "101" "$(printf '%s\n' "$OUT" | grep -c '^check: ')"
+assert_equals "101 checks: two page requests" "2" "$(_gql_lines)"
+assert_equals "101 checks: both pages by the head SHA" "2" "$(grep -c "^gql host=github.com owner=acme name=widgets oid=${SHA7} " "$LOG")"
+assert_equals "101 checks: second page uses the first cursor" "1" "$(grep -c ' after=c1$' "$LOG")"
+
+# A failure on the second page is seen (it would have been lost when gh read
+# the later page from another commit).
+_case_paged "${WORK}/p150f" 150 120
+_run "${WORK}/p150f" 7
+assert_equals "failure on page two: failed"  "result: failed" "$(_first)"
+assert_contains "failure on page two: named" "check: failed CheckRun CI / job-120" "$OUT"
+
+# Exactly 2,000 checks (20 pages) is readable; 2,001 needs a 21st page.
+_case_paged "${WORK}/p2000" 2000
+_run "${WORK}/p2000" 7
+assert_equals "2,000 checks: passed"         "result: passed" "$(_first)"
+assert_equals "2,000 checks: 20 pages"       "20" "$(_gql_lines)"
+_case_paged "${WORK}/p2001" 2001
+_run "${WORK}/p2001" 7
+assert_equals "2,001 checks: exit 3"         "3" "$RC"
+assert_equals "2,001 checks: unavailable"    "result: unavailable" "$(_first)"
+assert_contains "2,001 checks: says why"     "more than 2,000 checks" "$OUT"
+assert_equals "2,001 checks: stops at 20 pages" "20" "$(_gql_lines)"
+
+# The original bug's shape: page one advertises more, the next page is empty.
+_case_paged "${WORK}/empty2" 150
+jq '.data.repository.object.statusCheckRollup.contexts.nodes = [] | .data.repository.object.statusCheckRollup.contexts.pageInfo.hasNextPage = false' \
+    "${WORK}/empty2/page-c1.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/empty2/page-c1.json"
+_run "${WORK}/empty2" 7
+assert_equals "empty later page: exit 3"     "3" "$RC"
+assert_equals "empty later page: unavailable" "result: unavailable" "$(_first)"
+
+# Page one advertises more, the next page is empty, and totalCount agrees with
+# what was collected: only the empty-page rule catches this (the count check
+# cannot), so it is pinned on its own.
+_case_paged "${WORK}/empty100" 150
+jq '.data.repository.object.statusCheckRollup.contexts.totalCount = 100' "${WORK}/empty100/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/empty100/page-first.json"
+jq '.data.repository.object.statusCheckRollup.contexts |= (.totalCount = 100 | .nodes = [] | .pageInfo.hasNextPage = false)' \
+    "${WORK}/empty100/page-c1.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/empty100/page-c1.json"
+_run "${WORK}/empty100" 7
+assert_equals "empty later page with a matching count: unavailable" "result: unavailable" "$(_first)"
+assert_contains "empty later page: says why" "came back empty" "$OUT"
+
+# totalCount changes between pages.
+_case_paged "${WORK}/count" 150
+jq '.data.repository.object.statusCheckRollup.contexts.totalCount = 151' "${WORK}/count/page-c1.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/count/page-c1.json"
+_run "${WORK}/count" 7
+assert_equals "total count changed: unavailable" "result: unavailable" "$(_first)"
+
+# Collected count differs from totalCount on a single page.
+_case_paged "${WORK}/short" 50
+jq '.data.repository.object.statusCheckRollup.contexts.totalCount = 51' "${WORK}/short/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/short/page-first.json"
+_run "${WORK}/short" 7
+assert_equals "collected fewer than total: unavailable" "result: unavailable" "$(_first)"
+
+# A cursor seen before: the read would loop.
+_case_paged "${WORK}/loop" 250
+jq '.data.repository.object.statusCheckRollup.contexts.pageInfo.endCursor = "c1"' "${WORK}/loop/page-c1.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/loop/page-c1.json"
+_run "${WORK}/loop" 7
+assert_equals "repeated cursor: unavailable" "result: unavailable" "$(_first)"
+assert_equals "repeated cursor: stops reading" "2" "$(_gql_lines)"
+
+# A node ID on two pages.
+_case_paged "${WORK}/dup" 150
+jq '.data.repository.object.statusCheckRollup.contexts.nodes[0].id = "R0"' "${WORK}/dup/page-c1.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/dup/page-c1.json"
+_run "${WORK}/dup" 7
+assert_equals "duplicate node id: unavailable" "result: unavailable" "$(_first)"
+
+# A cursor that is not a plain token is never passed on. (A dash-led one such as
+# --hostname=x would be safe anyway: it travels inside the single argument
+# after=<cursor>, never as an argument of its own.)
+_case_paged "${WORK}/badcur" 150
+jq '.data.repository.object.statusCheckRollup.contexts.pageInfo.endCursor = "bad cursor;x"' "${WORK}/badcur/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/badcur/page-first.json"
+_run "${WORK}/badcur" 7
+assert_equals "malformed cursor: unavailable" "result: unavailable" "$(_first)"
+assert_equals "malformed cursor: no second request" "1" "$(_gql_lines)"
+
+# --- read by SHA: the commit itself ---------------------------------------------
+# An unknown SHA: gh exits 0 with {"data":null} (measured, gh 2.106.0).
+_case_paged "${WORK}/nodata" 10
+printf '{"data":null}\n' > "${WORK}/nodata/page-first.json"
+_run "${WORK}/nodata" 7
+assert_equals "data null: exit 3"            "3" "$RC"
+assert_equals "data null: unavailable, not absent" "result: unavailable" "$(_first)"
+
+# GraphQL errors next to data (exit 0 here; gh itself exits 1 on errors).
+_case_paged "${WORK}/errs" 10
+jq '. + {errors:[{message:"something partial"}]}' "${WORK}/errs/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/errs/page-first.json"
+_run "${WORK}/errs" 7
+assert_equals "errors beside data: unavailable" "result: unavailable" "$(_first)"
+
+# gh exiting non-zero on the page query.
+STUB_GQL_RC=1 STUB_GQL_ERR="gh: Something went wrong" _run "${REAL}/pass" 461
+assert_equals "page query failed: unavailable" "result: unavailable" "$(_first)"
+assert_contains "page query failed: keeps the reason" "Something went wrong" "$OUT"
+
+# The object is missing, is not a Commit, or is another commit.
+_case_paged "${WORK}/noobj" 10
+jq '.data.repository.object = null' "${WORK}/noobj/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/noobj/page-first.json"
+_run "${WORK}/noobj" 7
+assert_equals "missing object: unavailable"  "result: unavailable" "$(_first)"
+_case_paged "${WORK}/tree" 10
+jq '.data.repository.object = {__typename:"Tree"}' "${WORK}/tree/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/tree/page-first.json"
+_run "${WORK}/tree" 7
+assert_equals "object not a commit: unavailable" "result: unavailable" "$(_first)"
+_case_paged "${WORK}/other" 10
+jq '.data.repository.object.oid = "0000000000000000000000000000000000000001"' "${WORK}/other/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/other/page-first.json"
+_run "${WORK}/other" 7
+assert_equals "another commit: unavailable"  "result: unavailable" "$(_first)"
+
+# A rollup that disappears on a later page is not absence.
+_case_paged "${WORK}/gone" 150
+jq '.data.repository.object.statusCheckRollup = null' "${WORK}/gone/page-c1.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/gone/page-c1.json"
+_run "${WORK}/gone" 7
+assert_equals "rollup gone on page two: unavailable" "result: unavailable" "$(_first)"
+
+# --- read by SHA: identity and the head re-check ---------------------------------
+# A GitHub Enterprise host from the PR URL is used for every later call.
+_case_from_rollup "${FIX}/pending.json" "${WORK}/ghes" ghe.example.com
+_run "${WORK}/ghes" 7
+assert_equals "enterprise host: page request uses it" "1" "$(grep -c '^gql host=ghe.example.com owner=acme name=widgets ' "$LOG")"
+assert_equals "enterprise host: re-check uses it" "1" "$(grep -c '^pr-recheck pr view 7 --repo ghe.example.com/acme/widgets ' "$LOG")"
+
+# The head moved between resolving the PR and the end of the read.
+_case_paged "${WORK}/moved" 10
+printf '{"headRefOid":"1111111111111111111111111111111111111111"}\n' > "${WORK}/moved/prview2.json"
+_run "${WORK}/moved" 7
+assert_equals "head moved: exit 3"           "3" "$RC"
+assert_equals "head moved: unavailable"      "result: unavailable" "$(_first)"
+assert_contains "head moved: names both SHAs" "${SHA7} -> 1111111111111111111111111111111111111111" "$OUT"
+
+# The re-check itself failing.
+STUB_HEAD_RC=1 STUB_HEAD_ERR="HTTP 502" _run "${REAL}/pass" 461
+assert_equals "re-check failed: unavailable" "result: unavailable" "$(_first)"
+
+# A PR URL that does not match the PR is never used to build a request.
+_case_paged "${WORK}/badurl" 10
+printf '{"number":7,"headRefOid":"%s","url":"https://github.com/acme/widgets/pull/8"}\n' "$SHA7" > "${WORK}/badurl/prview.json"
+_run "${WORK}/badurl" 7
+assert_equals "url for another PR: unavailable" "result: unavailable" "$(_first)"
+assert_equals "url for another PR: no page requested" "0" "$(_gql_lines)"
+printf '{"number":7,"headRefOid":"%s","url":"https://github.com/acme/wid gets/pull/7"}\n' "$SHA7" > "${WORK}/badurl/prview.json"
+_run "${WORK}/badurl" 7
+assert_equals "malformed repository in url: unavailable" "result: unavailable" "$(_first)"
+printf '{"number":7,"headRefOid":"","url":"https://github.com/acme/widgets/pull/7"}\n' > "${WORK}/badurl/prview.json"
+_run "${WORK}/badurl" 7
+assert_equals "no head sha: unavailable, not absent" "result: unavailable" "$(_first)"
+printf 'not json\n' > "${WORK}/badurl/prview.json"
+_run "${WORK}/badurl" 7
+assert_equals "unparseable pr view: unavailable" "result: unavailable" "$(_first)"
+_case_paged "${WORK}/twodoc" 10
+cat "${WORK}/twodoc/page-first.json" "${REAL}/fail/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/twodoc/page-first.json"
+_run "${WORK}/twodoc" 7
+assert_equals "two documents in a page: unavailable" "result: unavailable" "$(_first)"
 
 # --- classification --------------------------------------------------------------
-_run "${FIX}/cancelled.json" 7
+_case_from_rollup "${FIX}/cancelled.json" "${WORK}/cancelled"
+_run "${WORK}/cancelled" 7
 assert_equals "cancelled blocks as failed"   "result: failed" "$(_first)"
 
-_run "${FIX}/status-context-failed.json" 7
+_case_from_rollup "${FIX}/status-context-failed.json" "${WORK}/scf"
+_run "${WORK}/scf" 7
 assert_equals "legacy status ERROR: failed"  "result: failed" "$(_first)"
 assert_contains "legacy status is listed by context" "check: failed StatusContext ci/jenkins" "$OUT"
 
-_run "${FIX}/status-context-expected.json" 7
+_case_from_rollup "${FIX}/status-context-expected.json" "${WORK}/sce"
+_run "${WORK}/sce" 7
 assert_equals "legacy status EXPECTED: pending" "result: pending" "$(_first)"
 
-_run "${FIX}/skipped-neutral.json" 7
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/skn"
+_run "${WORK}/skn" 7
 assert_equals "skipped/neutral: exit 0"      "0" "$RC"
 assert_equals "skipped/neutral: passed"      "result: passed" "$(_first)"
 assert_contains "skipped is listed by name"  "check: skipped CheckRun CI / docs-only" "$OUT"
@@ -157,99 +437,76 @@ assert_contains "neutral is listed by name"  "check: neutral CheckRun CI / advis
 # Every reported check skipped or neutral: nothing ran, so it must not read as a
 # pass. CI is configured, so it is not `absent` either (absent alone may open the
 # local-evidence path).
-_run "${FIX}/all-skipped.json" 7
+_case_from_rollup "${FIX}/all-skipped.json" "${WORK}/allsk"
+_run "${WORK}/allsk" 7
 assert_equals "all skipped: exit 1"          "1" "$RC"
 assert_equals "all skipped: result line"     "result: skipped" "$(_first)"
 assert_not_contains "all skipped: not labelled as passed" "reported PR checks passed" "$OUT"
 
+# A check run with no workflow (an external app) is readable and labelled by name.
+_case_paged "${WORK}/nowf" 1
+jq '.data.repository.object.statusCheckRollup.contexts.nodes[0].checkSuite = null' "${WORK}/nowf/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/nowf/page-first.json"
+_run "${WORK}/nowf" 7
+assert_equals "no workflow: passed"          "result: passed" "$(_first)"
+assert_contains "no workflow: labelled by check name" "check: passed CheckRun job-0" "$OUT"
+
 # Table-driven over GitHub's enums (CheckConclusionState, CheckStatusState and
 # StatusState, as the GraphQL schema listed them on 2026-12-03): every blocking
-# value must block. Moving one into the skipped/neutral branch would otherwise go
-# unnoticed. A glob-free `for` over literal words runs in this shell, so the
-# verdicts it records are counted.
-_one_run() {  # <__typename> <status-or-state> [conclusion] — writes ${WORK}/one.json
+# value must block. A glob-free `for` over literal words runs in this shell, so
+# the verdicts it records are counted.
+_one_run() {  # <__typename> <status-or-state> [conclusion] — writes ${WORK}/one/
     if [ "$1" = "StatusContext" ]; then
-        jq -n --arg s "$2" '{headRefOid:"4f2c1a90e5b7d3c6a8f1e2d4b6c8a0e1f3d5b7c9",number:7,
-            statusCheckRollup:[{__typename:"StatusContext",context:"ci/x",startedAt:"2026-12-03T09:00:00Z",state:$s,targetUrl:null}]}'
+        jq -n --arg s "$2" --arg sha "$SHA7" '{headRefOid:$sha,number:7,
+            statusCheckRollup:[{__typename:"StatusContext",context:"ci/x",state:$s}]}'
     else
-        jq -n --arg st "$2" --arg c "${3:-}" '{headRefOid:"4f2c1a90e5b7d3c6a8f1e2d4b6c8a0e1f3d5b7c9",number:7,
+        jq -n --arg st "$2" --arg c "${3:-}" --arg sha "$SHA7" '{headRefOid:$sha,number:7,
             statusCheckRollup:[{__typename:"CheckRun",name:"tests",workflowName:"CI",status:$st,
-                                conclusion:(if $c == "" then null else $c end),startedAt:"2026-12-03T09:00:00Z"}]}'
+                                conclusion:(if $c == "" then null else $c end)}]}'
     fi > "${WORK}/one.json"
+    rm -rf "${WORK}/one"; _case_from_rollup "${WORK}/one.json" "${WORK}/one"
 }
 for _c in FAILURE CANCELLED TIMED_OUT ACTION_REQUIRED STARTUP_FAILURE STALE; do
-    _one_run CheckRun COMPLETED "$_c"; _run "${WORK}/one.json" 7
+    _one_run CheckRun COMPLETED "$_c"; _run "${WORK}/one" 7
     assert_equals "conclusion ${_c} is failed" "result: failed" "$(_first)"
 done
 for _s in REQUESTED QUEUED IN_PROGRESS WAITING PENDING; do
-    _one_run CheckRun "$_s"; _run "${WORK}/one.json" 7
+    _one_run CheckRun "$_s"; _run "${WORK}/one" 7
     assert_equals "status ${_s} is pending" "result: pending" "$(_first)"
 done
 for _s in FAILURE ERROR; do
-    _one_run StatusContext "$_s"; _run "${WORK}/one.json" 7
+    _one_run StatusContext "$_s"; _run "${WORK}/one" 7
     assert_equals "legacy state ${_s} is failed" "result: failed" "$(_first)"
 done
 for _s in PENDING EXPECTED; do
-    _one_run StatusContext "$_s"; _run "${WORK}/one.json" 7
+    _one_run StatusContext "$_s"; _run "${WORK}/one" 7
     assert_equals "legacy state ${_s} is pending" "result: pending" "$(_first)"
 done
-_one_run StatusContext SUCCESS; _run "${WORK}/one.json" 7
+_one_run StatusContext SUCCESS; _run "${WORK}/one" 7
 assert_equals "legacy state SUCCESS alone passes" "result: passed" "$(_first)"
-_one_run CheckRun COMPLETED; _run "${WORK}/one.json" 7
+_one_run CheckRun COMPLETED; _run "${WORK}/one" 7
 assert_equals "completed with no conclusion is unrecognised" "result: unavailable" "$(_first)"
 
-# Pagination: gh fetches the first 100 checks with the head SHA and every later
-# page by PR ID from the newest commit of the PR (gh v2.106.0 preloadPrChecks),
-# so past 100 the checks may not all belong to the printed head.
-_many() {  # <count> — <count> passing CheckRuns, written to ${WORK}/many.json
-    jq -n --argjson n "$1" '{headRefOid:"4f2c1a90e5b7d3c6a8f1e2d4b6c8a0e1f3d5b7c9",number:7,
-        statusCheckRollup:[range($n) | {__typename:"CheckRun",name:"job-\(.)",workflowName:"CI",
-                                        status:"COMPLETED",conclusion:"SUCCESS",startedAt:"2026-12-03T09:00:00Z"}]}' \
-        > "${WORK}/many.json"
-}
-_many 101; _run "${WORK}/many.json" 7
-assert_equals "101 checks: exit 3"           "3" "$RC"
-assert_equals "101 checks: unavailable"      "result: unavailable" "$(_first)"
-assert_contains "101 checks: says why"       "more than 100 checks" "$OUT"
-_many 100; _run "${WORK}/many.json" 7
-assert_equals "100 checks (one page): exit 0" "0" "$RC"
-assert_equals "100 checks (one page): passed" "result: passed" "$(_first)"
-# Past 100 with a failure on the first page: unavailable (both block), and the
-# failure is still printed so the skill can name it.
-_many 102
-jq '.statusCheckRollup[0].conclusion = "FAILURE" | .statusCheckRollup[0].name = "broken"' \
-    "${WORK}/many.json" > "${WORK}/many-failed.json"
-_run "${WORK}/many-failed.json" 7
-assert_equals "102 checks with a failure: exit 3" "3" "$RC"
-assert_equals "102 checks with a failure: unavailable" "result: unavailable" "$(_first)"
-assert_contains "102 checks with a failure: failure still printed" \
-    "check: failed CheckRun CI / broken" "$OUT"
-
-_run "${FIX}/unrecognised.json" 7
+_case_from_rollup "${FIX}/unrecognised.json" "${WORK}/unrec"
+_run "${WORK}/unrec" 7
 assert_equals "unrecognised value: exit 3"   "3" "$RC"
 assert_equals "unrecognised value: unavailable" "result: unavailable" "$(_first)"
 assert_contains "unrecognised value is named" "check: unrecognised CheckRun CI / new-thing" "$OUT"
 
-_run "${FIX}/failed-and-unrecognised.json" 7
+_case_from_rollup "${FIX}/failed-and-unrecognised.json" "${WORK}/fandu"
+_run "${WORK}/fandu" 7
 assert_equals "a definite failure outranks an unrecognised entry" "result: failed" "$(_first)"
-
-_run "${FIX}/not-json.txt" 7
-assert_equals "unparseable response: exit 3" "3" "$RC"
-assert_equals "unparseable response: unavailable" "result: unavailable" "$(_first)"
-
-_run "${FIX}/no-head.json" 7
-assert_equals "no head sha: exit 3"          "3" "$RC"
-assert_equals "no head sha: unavailable, not absent" "result: unavailable" "$(_first)"
 
 # A check name is text anyone with a workflow file can choose; a newline in it
 # must not forge a second line.
-_run "${FIX}/control-chars.json" 7
+_case_from_rollup "${FIX}/control-chars.json" "${WORK}/ctl"
+_run "${WORK}/ctl" 7
 assert_equals "control chars: still failed"  "result: failed" "$(_first)"
 assert_equals "control chars: exactly one result line" "1" "$(printf '%s\n' "$OUT" | grep -c '^result:')"
 
 # U+2028/U+2029 can render as a line break, and bidi overrides reorder what a
 # person reads; neither is a C0 control. Asserted on the raw UTF-8 bytes.
-_run "${FIX}/unicode-separators.json" 7
+_case_from_rollup "${FIX}/unicode-separators.json" "${WORK}/uni"
+_run "${WORK}/uni" 7
 assert_equals "unicode separators: still failed" "result: failed" "$(_first)"
 assert_equals "unicode separators: U+2028 removed" "0" \
     "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\342\200\250')")"
@@ -283,19 +540,14 @@ assert_equals "helper source holds no raw invisible characters" "0" \
                         -e "$(printf '\357\273\277')" \
                         -e "$(printf '\330\234')" "$HELPER")"
 
-# Two concatenated documents: unslurped, the first (passing) would decide.
-_run "${FIX}/two-documents.txt" 7
-assert_equals "two documents: exit 3"        "3" "$RC"
-assert_equals "two documents: unavailable"   "result: unavailable" "$(_first)"
-
 # --- arguments -----------------------------------------------------------------
 # One argument, so the count check cannot refuse it: only the number check can.
-_run "${FIX}/pr-461.json" --repo=evil/repo
+_run "${REAL}/pass" --repo=evil/repo
 assert_equals "flag-shaped argument refused: exit 3" "3" "$RC"
 assert_equals "flag-shaped argument: gh never called" "0" "$(grep -c . "$LOG")"
-_run "${FIX}/pr-461.json" 7 8
+_run "${REAL}/pass" 7 8
 assert_equals "two arguments refused: exit 3" "3" "$RC"
-_run "${FIX}/pr-461.json" 007
+_run "${REAL}/pass" 007
 assert_equals "leading-zero number refused: exit 3" "3" "$RC"
 
 # --- missing tools ------------------------------------------------------------------
