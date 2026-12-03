@@ -198,6 +198,22 @@ assert_equals "legacy state SUCCESS alone passes" "result: passed" "$(_first)"
 _one_run CheckRun COMPLETED; _run "${WORK}/one.json" 7
 assert_equals "completed with no conclusion is unrecognised" "result: unavailable" "$(_first)"
 
+# Pagination: gh fetches the first 100 checks with the head SHA and every later
+# page by PR ID from the newest commit of the PR (gh v2.106.0 preloadPrChecks),
+# so past 100 the checks may not all belong to the printed head.
+_many() {  # <count> — <count> passing CheckRuns, written to ${WORK}/many.json
+    jq -n --argjson n "$1" '{headRefOid:"4f2c1a90e5b7d3c6a8f1e2d4b6c8a0e1f3d5b7c9",number:7,
+        statusCheckRollup:[range($n) | {__typename:"CheckRun",name:"job-\(.)",workflowName:"CI",
+                                        status:"COMPLETED",conclusion:"SUCCESS",startedAt:"2026-12-03T09:00:00Z"}]}' \
+        > "${WORK}/many.json"
+}
+_many 101; _run "${WORK}/many.json" 7
+assert_equals "101 checks: exit 3"           "3" "$RC"
+assert_equals "101 checks: unavailable"      "result: unavailable" "$(_first)"
+assert_contains "101 checks: says why"       "more than 100 checks" "$OUT"
+_many 100; _run "${WORK}/many.json" 7
+assert_equals "100 checks (one page): passed" "result: passed" "$(_first)"
+
 _run "${FIX}/unrecognised.json" 7
 assert_equals "unrecognised value: exit 3"   "3" "$RC"
 assert_equals "unrecognised value: unavailable" "result: unavailable" "$(_first)"

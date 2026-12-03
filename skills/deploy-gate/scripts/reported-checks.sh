@@ -39,6 +39,12 @@
 # Then `pr:`, `head:`, `surface:`, one `check: <outcome> <kind> <name>` line per
 # reported check, and `reason:` when there is one.
 #
+# More than 100 checks is `unavailable`. gh reads the first 100 in the same
+# request as the head SHA, but fetches each further page by PR ID from the
+# PR's NEWEST commit (`commits(last: 1)` in gh v2.106.0 preloadPrChecks), so
+# a push during pagination can mix checks from two commits under one head.
+# Reading the rollup by commit SHA is part of the full policy (#462).
+#
 # Duplicate check names are counted separately, never merged. gh's own
 # `gh pr checks` keeps the newest entry per name, workflow and event, so the
 # rollup can repeat a name; but its JSON carries no event, so merging by name and
@@ -133,7 +139,9 @@ REPORT="$(printf '%s' "$RESP" | jq -rs "${JQ_STRIP}"'
     then . else error("missing fields") end
   | [.statusCheckRollup[] | {o: outcome, k: kind, l: check_name}] as $checks
   | ($checks | map(.o)) as $os
+  | (($checks | length) > 100) as $paged
   | (if ($checks | length) == 0 then "absent"
+     elif $paged then "unavailable"
      elif ($os | index("failed")) then "failed"
      elif ($os | index("unrecognised")) then "unavailable"
      elif ($os | index("pending")) then "pending"
@@ -147,6 +155,7 @@ REPORT="$(printf '%s' "$RESP" | jq -rs "${JQ_STRIP}"'
     (if $result == "passed" then "reason: reported PR checks passed (this is not release readiness)"
      elif $result == "absent" then "reason: no checks are reported on this PR; absent is not green"
      elif $result == "skipped" then "reason: every reported check was skipped or neutral, so nothing ran on this PR"
+     elif $paged then "reason: more than 100 checks are reported; gh reads every page after the first from the newest commit of the PR, so they may not belong to the head above"
      elif $result == "unavailable" then "reason: a reported check has a type or value this script does not recognise"
      else empty end)
 ' 2>/dev/null)" || _unavailable "the gh response was not a pull request with a head SHA and a check list"

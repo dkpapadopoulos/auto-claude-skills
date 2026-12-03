@@ -2,7 +2,7 @@
 
 ### Requirement: deploy-gate fails closed on absent or broken CI
 
-The `deploy-gate` CI check MUST classify the checks GitHub reports on the pull request's head commit, read together with the PR's head SHA from a single response, as passed, failed, pending, skipped, absent or unavailable, and MUST treat every result other than passed as a FAILURE. It MUST NOT consult a repository-wide run list (such as `gh run list`) or any run not reported on that pull request, and MUST NOT take a pass from an exit code that can be zero while a check has failed. Absent (no checks reported) MUST NOT be read as "nothing blocking → ship". Unavailable (the query failed, or the response was unreadable or held a value the check does not recognise) MUST be reported with its reason and MUST NOT be treated as absent. Skipped and neutral checks MUST NOT block when at least one check succeeded, and MUST be named; when every reported check was skipped or neutral, nothing ran, and the result MUST be skipped, which blocks and is not absent. A run that reports success having executed zero steps cannot be told from a real success through the reported checks, and this check does not detect it. A pass MUST be reported as "reported PR checks passed" and MUST NOT be presented as release readiness, because required checks that never reported and statuses on the test merge commit are not evaluated. This is the design's only model-independent hard signal and MUST key on the external CI result rather than on any artifact the gated agent can write.
+The `deploy-gate` CI check MUST classify the checks GitHub reports on the pull request's head commit, read together with the PR's head SHA from a single response, as passed, failed, pending, skipped, absent or unavailable, and MUST treat every result other than passed as a FAILURE. It MUST NOT consult a repository-wide run list (such as `gh run list`) or any run not reported on that pull request, and MUST NOT take a pass from an exit code that can be zero while a check has failed. Absent (no checks reported) MUST NOT be read as "nothing blocking → ship". Unavailable (the query failed, there was no pull request, more than 100 checks were reported, or the response was unreadable or held a value the check does not recognise) MUST be reported with its reason and MUST NOT be treated as absent. More than 100 checks is unavailable because the GitHub CLI reads every page after the first from the newest commit of the pull request, so those checks may not belong to the head SHA read with the first page. Skipped and neutral checks MUST NOT block when at least one check succeeded, and MUST be named; when every reported check was skipped or neutral, nothing ran, and the result MUST be skipped, which blocks and is not absent. A run that reports success having executed zero steps cannot be told from a real success through the reported checks, and this check does not detect it. A pass MUST be reported as "reported PR checks passed" and MUST NOT be presented as release readiness, because required checks that never reported and statuses on the test merge commit are not evaluated: while they are not evaluated, the overall deploy-gate result MUST be at most "release readiness unverified" and MUST NOT be GO. This is the design's only model-independent hard signal and MUST key on the external CI result rather than on any artifact the gated agent can write.
 
 #### Scenario: Zero CI checks fails the gate
 - **GIVEN** a pull request on which GitHub reports no checks
@@ -38,6 +38,12 @@ The `deploy-gate` CI check MUST classify the checks GitHub reports on the pull r
 - **WHEN** the deploy-gate CI check runs
 - **THEN** the check MUST report "reported PR checks passed" with the head SHA and name the skipped and neutral checks
 - **AND** it MUST NOT present the result as release readiness
+- **AND** the overall deploy-gate result MUST be "release readiness unverified", never GO
+
+#### Scenario: More than 100 checks is unavailable
+- **GIVEN** a pull request with more than 100 reported checks, all passing
+- **WHEN** the deploy-gate CI check runs
+- **THEN** the check MUST report FAIL as unavailable, saying the later pages may belong to a newer commit
 
 #### Scenario: Every check skipped is not a pass
 - **GIVEN** a pull request whose every reported check was skipped or neutral

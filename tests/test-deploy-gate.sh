@@ -53,6 +53,17 @@ assert_contains "absent opens the local path only without hosted CI" \
 assert_contains "all-skipped blocks" "\`failed\`, \`pending\` or \`skipped\`" "$content"
 assert_contains "an exit-code override never opens the local path" \
     "never opens the local-verification path" "$content"
+# A reported-checks pass is PARTIAL and never becomes a release GO while required
+# checks are unevaluated (#462): one green reported check next to a required
+# check that never reported must not read as release green.
+assert_contains "skill never reports GO in this version" "**This version never reports GO.**" "$content"
+assert_contains "exit 0 is PARTIAL, not PASS" "| 0 | \`passed\` | PARTIAL" "$content"
+assert_contains "example result is readiness unverified" "**Result: release readiness unverified**" "$content"
+assert_not_contains "example result is not PASS" "**Result: PASS**" "$content"
+assert_not_contains "verification no longer gates a GO" "Before reporting GO" "$content"
+assert_contains "no-PR behaviour is stated" \
+    "Without a pull request the script reports \`unavailable\`" "$content"
+
 # The override example gates on gh's buckets: plain `gh pr checks` exits 0 with a
 # cancelled check or with every check skipped (gh 2.106.0).
 assert_contains "override example gates on buckets" \
