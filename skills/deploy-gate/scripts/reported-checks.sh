@@ -70,6 +70,13 @@ esac
 command -v gh >/dev/null 2>&1 || _unavailable "gh is not installed or not on PATH"
 command -v jq >/dev/null 2>&1 || _unavailable "jq is not installed or not on PATH"
 
+# One definition of what is stripped before anything gh returned is printed:
+# control characters (C0, DEL, C1), Unicode line and paragraph separators,
+# bidirectional marks and isolates, zero-width characters and the BOM. None can
+# then forge a line or reorder one a person reads. Written as \u escapes:
+# literal invisible characters would not survive an editor or a formatter.
+JQ_STRIP='def strip: gsub("[[:cntrl:]\u0080-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]"; "");'
+
 ERRF="$(mktemp "${TMPDIR:-/tmp}/reported-checks.XXXXXX")" || _unavailable "could not create a temporary file"
 trap 'rm -f "$ERRF"' EXIT
 
@@ -80,20 +87,19 @@ else
 fi
 GH_RC=$?
 if [ "$GH_RC" -ne 0 ]; then
-    MSG="$(head -1 "$ERRF" | tr -d '\000-\037\177' | cut -c1-200)"
+    # gh's stderr can carry a branch name or server text: strip it like a check name.
+    MSG="$(head -1 "$ERRF" | jq -Rr "${JQ_STRIP} strip | .[0:200]" 2>/dev/null)"
     _unavailable "gh pr view exited ${GH_RC}: ${MSG:-no message}"
 fi
 
 # Everything below is one jq program: validate the response, classify each entry,
 # aggregate. Check names are text anyone with a workflow file can choose, so
-# before printing, control characters (C0, DEL, C1), Unicode line and paragraph
-# separators, bidirectional marks, zero-width characters and the BOM are removed
-# (written as \u escapes: literal invisible characters would not survive an editor) and length is capped: none of
-# them can then forge a line or reorder one a person reads. `-s` with a length
-# check: unslurped, several concatenated documents would each print a report and
-# the first would decide the exit status.
-REPORT="$(printf '%s' "$RESP" | jq -rs '
-  def clean: if type == "string" then gsub("[[:cntrl:]\u0080-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]"; "") | .[0:120] else "" end;
+# before printing, `strip` (defined above, shared with the `reason:` line)
+# removes them and `clean` caps their length. `-s` with a length check:
+# unslurped, several concatenated documents would each print a report and the
+# first would decide the exit status.
+REPORT="$(printf '%s' "$RESP" | jq -rs "${JQ_STRIP}"'
+  def clean: if type == "string" then strip | .[0:120] else "" end;
   def oneof($xs): . as $v | any($xs[]; . == $v);
   def outcome:
     if .__typename == "CheckRun" then

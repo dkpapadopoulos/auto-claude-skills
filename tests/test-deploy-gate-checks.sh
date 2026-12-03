@@ -121,6 +121,14 @@ assert_equals "auth failure: result line"    "result: unavailable" "$(_first)"
 assert_contains "auth failure: keeps gh's reason" "HTTP 401: Bad credentials" "$OUT"
 _no_run_list "auth failure"
 
+# gh's stderr can carry a branch name: the reason line is stripped like a check
+# name, so a bidi override in it cannot reorder what a person reads.
+STUB_RC=1 STUB_ERR="no pull requests found for branch \"a$(printf '\342\200\256')b\"" _run ""
+assert_equals "reason: still unavailable"    "result: unavailable" "$(_first)"
+assert_contains "reason: text survives"      "no pull requests found for branch \"ab\"" "$OUT"
+assert_equals "reason: U+202E removed" "0" \
+    "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\342\200\256')")"
+
 # No PR for the branch is a failed query, not absence: it must never open the
 # local-evidence path, which keys on `absent` only.
 STUB_RC=1 STUB_ERR="no pull requests found for branch \"feat\"" _run ""
@@ -228,15 +236,22 @@ assert_equals "unicode separators: U+061C removed" "0" \
     "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\330\234')")"
 assert_equals "unicode separators: U+FEFF removed" "0" \
     "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\357\273\277')")"
+assert_equals "unicode separators: U+2066 removed" "0" \
+    "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\342\201\246')")"
+assert_equals "unicode separators: U+202A removed" "0" \
+    "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\342\200\252')")"
+assert_equals "unicode separators: U+0085 removed" "0" \
+    "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\302\205')")"
 assert_contains "unicode separators: the name's text survives" \
     "check: failed CheckRun CI / testsresult: passed" "$OUT"
 # The class must be written as \u escapes: raw invisible characters in the
 # source are dropped silently by an editor or formatter that normalises them.
-# Byte patterns for exactly the stripped invisible ranges (U+200B-200F,
-# U+2028-202E, U+2066-2069, U+FEFF, U+061C); a prefix such as e2 80 alone would
-# also match the em dashes in the comments.
+# Byte patterns for exactly the stripped ranges (C1, U+200B-200F, U+2028-202E,
+# U+2066-2069, U+FEFF, U+061C); a prefix such as e2 80 alone would also match
+# the em dashes in the comments.
 assert_equals "helper source holds no raw invisible characters" "0" \
-    "$(LC_ALL=C grep -c -e "$(printf '\342\200[\213-\217\250-\256]')" \
+    "$(LC_ALL=C grep -c -e "$(printf '\302[\200-\237]')" \
+                        -e "$(printf '\342\200[\213-\217\250-\256]')" \
                         -e "$(printf '\342\201[\246-\251]')" \
                         -e "$(printf '\357\273\277')" \
                         -e "$(printf '\330\234')" "$HELPER")"
