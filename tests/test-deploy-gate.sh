@@ -53,6 +53,12 @@ assert_contains "absent opens the local path only without hosted CI" \
 assert_contains "all-skipped blocks" "\`failed\`, \`pending\` or \`skipped\`" "$content"
 assert_contains "an exit-code override never opens the local path" \
     "never opens the local-verification path" "$content"
+# The override example gates on gh's buckets: plain `gh pr checks` exits 0 with a
+# cancelled check or with every check skipped (gh 2.106.0).
+assert_contains "override example gates on buckets" \
+    "gh pr checks --json bucket --jq '[.[].bucket] | any(. == \"pass\") and all(. == \"pass\" or . == \"skipping\")'" "$content"
+assert_not_contains "override example does not gate on plain gh pr checks" \
+    "command: gh pr checks"$'\n' "$content"
 
 section "deploy-gate local verification tightened acceptance"
 assert_contains "CI fail-closed retained"                  "absent ≠ green"     "$content"

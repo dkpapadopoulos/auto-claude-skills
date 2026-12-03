@@ -86,11 +86,13 @@ If `.deploy-checklist.yml` exists in the repo root, read it and use its checklis
 ```yaml
 required:
   - name: Reported PR checks passed
-    # Plain `gh pr checks` exits non-zero on a failed check, on pending checks and
-    # when none are reported. Never add a `|| gh run list` fallback: the newest
-    # run in a repository can belong to another commit. (`--fail-fast` only
-    # applies with `--watch`.)
-    command: gh pr checks
+    # Gate on the buckets, not on gh's exit code: plain `gh pr checks` exits 0
+    # with a cancelled check or with every check skipped. This prints `true` only
+    # when at least one check passed and every other one passed or was skipped;
+    # a failed query and "no checks" both print nothing. Never add a
+    # `|| gh run list` fallback: the newest run in a repository can belong to
+    # another commit.
+    command: test "$(gh pr checks --json bucket --jq '[.[].bucket] | any(. == "pass") and all(. == "pass" or . == "skipping")')" = true
     gate: exit_code_zero
   - name: No WIP commits
     command: git log --oneline origin/main..HEAD | grep -iE '(wip|fixup|squash)'

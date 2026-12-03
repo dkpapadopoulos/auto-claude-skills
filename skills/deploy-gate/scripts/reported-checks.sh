@@ -87,12 +87,13 @@ fi
 # Everything below is one jq program: validate the response, classify each entry,
 # aggregate. Check names are text anyone with a workflow file can choose, so
 # before printing, control characters (C0, DEL, C1), Unicode line and paragraph
-# separators and bidirectional marks are removed and length is capped: none of
+# separators, bidirectional marks, zero-width characters and the BOM are removed
+# (written as \u escapes: literal invisible characters would not survive an editor) and length is capped: none of
 # them can then forge a line or reorder one a person reads. `-s` with a length
 # check: unslurped, several concatenated documents would each print a report and
 # the first would decide the exit status.
 REPORT="$(printf '%s' "$RESP" | jq -rs '
-  def clean: if type == "string" then gsub("[[:cntrl:]\u0080-\u009f‎‏  ‪-‮⁦-⁩]"; "") | .[0:120] else "" end;
+  def clean: if type == "string" then gsub("[[:cntrl:]\u0080-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]"; "") | .[0:120] else "" end;
   def oneof($xs): . as $v | any($xs[]; . == $v);
   def outcome:
     if .__typename == "CheckRun" then

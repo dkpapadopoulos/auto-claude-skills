@@ -220,6 +220,26 @@ assert_equals "unicode separators: U+2028 removed" "0" \
     "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\342\200\250')")"
 assert_equals "unicode separators: U+202E removed" "0" \
     "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\342\200\256')")"
+assert_equals "unicode separators: U+2029 removed" "0" \
+    "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\342\200\251')")"
+assert_equals "unicode separators: U+200B removed" "0" \
+    "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\342\200\213')")"
+assert_equals "unicode separators: U+061C removed" "0" \
+    "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\330\234')")"
+assert_equals "unicode separators: U+FEFF removed" "0" \
+    "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\357\273\277')")"
+assert_contains "unicode separators: the name's text survives" \
+    "check: failed CheckRun CI / testsresult: passed" "$OUT"
+# The class must be written as \u escapes: raw invisible characters in the
+# source are dropped silently by an editor or formatter that normalises them.
+# Byte patterns for exactly the stripped invisible ranges (U+200B-200F,
+# U+2028-202E, U+2066-2069, U+FEFF, U+061C); a prefix such as e2 80 alone would
+# also match the em dashes in the comments.
+assert_equals "helper source holds no raw invisible characters" "0" \
+    "$(LC_ALL=C grep -c -e "$(printf '\342\200[\213-\217\250-\256]')" \
+                        -e "$(printf '\342\201[\246-\251]')" \
+                        -e "$(printf '\357\273\277')" \
+                        -e "$(printf '\330\234')" "$HELPER")"
 
 # Two concatenated documents: unslurped, the first (passing) would decide.
 _run "${FIX}/two-documents.txt" 7
