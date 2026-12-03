@@ -1,6 +1,6 @@
 ---
 name: deploy-gate
-description: Use when preparing to ship or release — before pushing to production, promoting a build, or finalizing a branch — to confirm CI is green, no WIP commits remain, and version and design artifacts are in order
+description: Use when preparing to ship or release — before pushing to production, promoting a build, or finalizing a branch — to check the PR's reported CI checks, WIP commits, and version and design artifacts, and report what is still unverified
 role: domain
 phase: SHIP
 priority: 19
@@ -14,7 +14,7 @@ requires:
 
 # Deploy Gate v0.1
 
-A thin checklist-runner that verifies deployment readiness before shipping. This skill checks preconditions — it does NOT execute deployments, manage rollbacks, or monitor rollouts.
+A thin checklist-runner that checks deployment preconditions before shipping and reports what it could not verify. This skill checks preconditions — it does NOT execute deployments, manage rollbacks, or monitor rollouts.
 
 ## When This Activates
 
@@ -42,7 +42,7 @@ Run each check. Report pass/fail with evidence. Do not block on warnings — rep
    | 0 | `passed` | PARTIAL, reported as **"reported PR checks passed"** with the head SHA. Not a release pass: a required check that never reported, or a status on the test merge commit, is not evaluated yet (#462), so the overall result can be at most "release readiness unverified". At least one check succeeded; skipped and neutral ones do not block; name them. |
    | 1 | `failed`, `pending` or `skipped` | FAIL. Name each failed, cancelled, timed-out or unfinished check. `skipped` means every reported check was skipped or neutral, so nothing ran. |
    | 2 | `absent` | FAIL: no checks are reported, and absent ≠ green. Only this result may be followed by the local verification below. |
-   | 3 | `unavailable` | FAIL with the printed `reason:` (no PR for this branch, auth, network, rate limit, more than 100 checks, an unreadable or unrecognised response). This is not absence: it never opens the local path. |
+   | 3 | `unavailable` | FAIL with the printed `reason:` (no PR for this branch, auth, network, rate limit, more than 100 checks, an unreadable or unrecognised response), and name every `check: failed` line it printed: with more than 100 checks the first 100 still belong to the printed head, so a failure among them is real. This is not absence: it never opens the local path. |
 
    Never substitute `gh run list` or any other repository-wide run, and never take a pass from `gh pr checks --json`'s exit code, which is 0 even when a check has failed. The newest run in a repository can belong to another branch or commit, and an earlier version of this check fell back to it: a failed, pending, absent or unreadable PR result then printed `success`.
 
@@ -126,9 +126,10 @@ Report as a structured checklist:
 
 ## Staged Rollout & Rollback Plan (advisory)
 
-This gate checks readiness; it does not execute the rollout. But a "go" is only
-meaningful against a **pre-agreed** rollout and rollback plan. Before promoting,
-confirm the human has these defined (surface them; do not enforce):
+This gate checks preconditions; it does not execute the rollout. The human's
+release decision is only meaningful against a **pre-agreed** rollout and rollback
+plan. Before the human promotes, confirm they have these defined (surface them;
+do not enforce):
 
 **Progressive canary stages.** Ship to a small slice first, bake, then widen.
 A typical ladder — adjust to traffic and risk:
@@ -161,6 +162,6 @@ If any required check FAILS, report the failure clearly and stop. Do not proceed
 Before reporting "release readiness unverified", confirm -- with evidence, not assumption. Never report GO: required checks are not evaluated in this version (#462).
 
 - Every Required Check ran and its result was observed this session (CI status fetched with `reported-checks.sh`, not presumed green).
-- No checklist item sits in an unknown state being treated as a pass. For CI, only `result: passed` passes; `absent` passes only through accepted local evidence, and `unavailable` never does.
+- No checklist item sits in an unknown state being treated as a pass. For CI, only `result: passed` clears the check, and only as PARTIAL; `absent` passes only through accepted local evidence, and `unavailable` never does.
 - Version and design-artifact checks reference the actual files, not memory.
 - On any required-check FAIL, the verdict is STOP -- openspec-ship is not invoked.

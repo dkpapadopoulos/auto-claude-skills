@@ -212,7 +212,18 @@ assert_equals "101 checks: exit 3"           "3" "$RC"
 assert_equals "101 checks: unavailable"      "result: unavailable" "$(_first)"
 assert_contains "101 checks: says why"       "more than 100 checks" "$OUT"
 _many 100; _run "${WORK}/many.json" 7
+assert_equals "100 checks (one page): exit 0" "0" "$RC"
 assert_equals "100 checks (one page): passed" "result: passed" "$(_first)"
+# Past 100 with a failure on the first page: unavailable (both block), and the
+# failure is still printed so the skill can name it.
+_many 102
+jq '.statusCheckRollup[0].conclusion = "FAILURE" | .statusCheckRollup[0].name = "broken"' \
+    "${WORK}/many.json" > "${WORK}/many-failed.json"
+_run "${WORK}/many-failed.json" 7
+assert_equals "102 checks with a failure: exit 3" "3" "$RC"
+assert_equals "102 checks with a failure: unavailable" "result: unavailable" "$(_first)"
+assert_contains "102 checks with a failure: failure still printed" \
+    "check: failed CheckRun CI / broken" "$OUT"
 
 _run "${FIX}/unrecognised.json" 7
 assert_equals "unrecognised value: exit 3"   "3" "$RC"

@@ -61,6 +61,13 @@ assert_contains "exit 0 is PARTIAL, not PASS" "| 0 | \`passed\` | PARTIAL" "$con
 assert_contains "example result is readiness unverified" "**Result: release readiness unverified**" "$content"
 assert_not_contains "example result is not PASS" "**Result: PASS**" "$content"
 assert_not_contains "verification no longer gates a GO" "Before reporting GO" "$content"
+# Any spelling of a GO verdict line, not only the old exact strings.
+_go_lines="$(printf '%s\n' "$content" | grep -inE 'result[^a-z]*[: ]+[^a-z]*go([^a-z]|$)|verdict[^a-z]*[: ]+[^a-z]*go([^a-z]|$)|report(ing)? \*?\*?"?go"?\*?\*?([^a-z]|$)' \
+    | grep -viE 'never (report(s)?|be) .?go|not go|must not be go' || true)"
+assert_equals "no line reports a GO verdict" "" "$_go_lines"
+assert_contains "exit 3 names first-page failures" "name every \`check: failed\` line it printed" "$content"
+assert_contains "description no longer promises green CI" \
+    "to check the PR's reported CI checks" "$content"
 assert_contains "no-PR behaviour is stated" \
     "Without a pull request the script reports \`unavailable\`" "$content"
 
