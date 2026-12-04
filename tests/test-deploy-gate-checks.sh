@@ -1057,8 +1057,17 @@ unknown key|version: 1\nreleases: []\n|line 2: unknown key releases
 version 2|version: 2\n|line 1: unsupported version 2
 quoted version|version: "1"\n|line 1: version must be the number 1
 no version|checks:\n  additional: []\n|line 1: version is required
-local mode|version: 1\nverification:\n  mode: local\n|line 3: verification.mode: local is not supported
-other mode|version: 1\nverification:\n  mode: cloud\n|line 3: verification.mode must be hosted
+other mode|version: 1\nverification:\n  mode: cloud\n|line 3: verification.mode must be hosted or local
+capital mode|version: 1\nverification:\n  mode: Local\n|line 3: verification.mode must be hosted or local
+no mode|version: 1\nverification:\n  max_age_minutes: 60\n|line 2: verification needs mode: hosted or local
+unknown verification key|version: 1\nverification:\n  mode: local\n  foo: 1\n|line 4: unknown key foo in verification
+age with hosted|version: 1\nverification:\n  mode: hosted\n  max_age_minutes: 60\n|line 4: max_age_minutes applies only to mode: local
+age 0|version: 1\nverification:\n  mode: local\n  max_age_minutes: 0\n|line 4: max_age_minutes must be a whole number of minutes from 1 to 1440
+age 1441|version: 1\nverification:\n  mode: local\n  max_age_minutes: 1441\n|line 4: max_age_minutes must be a whole number of minutes from 1 to 1440
+age quoted|version: 1\nverification:\n  mode: local\n  max_age_minutes: '60'\n|line 4: max_age_minutes must be a whole number of minutes from 1 to 1440
+age null|version: 1\nverification:\n  mode: local\n  max_age_minutes: null\n|line 4: max_age_minutes must be a whole number of minutes from 1 to 1440
+age fraction|version: 1\nverification:\n  mode: local\n  max_age_minutes: 60.5\n|line 4: quote this value: it starts like a number
+age negative|version: 1\nverification:\n  mode: local\n  max_age_minutes: -1\n|line 4: quote this value: it starts like a number
 app id 0|version: 1\nchecks:\n  additional:\n    - context: a\n      app_id: 0\n|line 5: app_id must be a positive whole number
 app id text|version: 1\nchecks:\n  additional:\n    - context: a\n      app_id: x\n|line 5: app_id must be a positive whole number
 no app id|version: 1\nchecks:\n  additional:\n    - context: a\n|line 4: a checks.additional entry needs app_id
@@ -1098,6 +1107,31 @@ while [ "$_n" -lt 101 ]; do _txt="${_txt}    - context: c${_n}
 _relpol "${WORK}/rp-bad" "$_txt"
 _run "${WORK}/rp-bad" 7
 assert_contains "policy with 101 entries: refused" "checks.additional lists more than 100 checks" "$OUT"
+
+# Local mode (fifth slice): accepted, with a maximum age that defaults to 60 minutes.
+# _rpout <dir> — the parser's own output for <dir>/file.json, with the helper's strip.
+RPJQ="${PROJECT_ROOT}/skills/deploy-gate/scripts/release-policy.jq"
+_rpout() {
+    jq -cs --arg tip "$TIP0" "$(sed -n "s/^JQ_STRIP='\(.*\)'\$/\1/p" "$HELPER") $(cat "$RPJQ")" "$1/file.json" 2>&1
+}
+_relpol "${WORK}/rp-local" "$(printf 'version: 1\nverification:\n  mode: local\n')"
+assert_equals "local mode: accepted, default age 60" '{"mode":"local","max_age_minutes":60}' \
+    "$(_rpout "${WORK}/rp-local" | jq -c '{mode, max_age_minutes}')"
+_relpol "${WORK}/rp-local" "$(printf 'version: 1\nverification:\n  mode: local\n  max_age_minutes: 1440\n')"
+assert_equals "local mode: max_age_minutes 1440" '{"mode":"local","max_age_minutes":1440}' \
+    "$(_rpout "${WORK}/rp-local" | jq -c '{mode, max_age_minutes}')"
+_relpol "${WORK}/rp-local" "$(printf 'version: 1\nverification:\n  mode: local\n  max_age_minutes: 1\n')"
+assert_equals "local mode: max_age_minutes 1" '1' "$(_rpout "${WORK}/rp-local" | jq -c '.max_age_minutes')"
+_relpol "${WORK}/rp-local" "$(printf 'version: 1\nverification:\n  mode: hosted\n')"
+assert_equals "hosted mode: no age" '{"mode":"hosted","max_age_minutes":null}' \
+    "$(_rpout "${WORK}/rp-local" | jq -c '{mode, max_age_minutes}')"
+_relpol "${WORK}/rp-local" "$(printf 'version: 1\n')"
+assert_equals "no verification key: hosted, no age" '{"mode":"hosted","max_age_minutes":null}' \
+    "$(_rpout "${WORK}/rp-local" | jq -c '{mode, max_age_minutes}')"
+rm -f "${WORK}/rp-local/file.json"; mkdir -p "${WORK}/rp-local"
+jq -n --arg o "$TIP0" '{data:{repository:{commit:{__typename:"Commit", oid:$o}, base:null, head:null}}}' > "${WORK}/rp-local/file.json"
+assert_equals "no policy file: hosted, no age" '{"mode":"hosted","max_age_minutes":null}' \
+    "$(_rpout "${WORK}/rp-local" | jq -c '{mode, max_age_minutes}')"
 
 # Trailing spaces are ignored, as YAML ignores them.
 _case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-trail"

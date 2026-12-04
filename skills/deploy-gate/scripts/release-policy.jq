@@ -5,7 +5,8 @@
 # JSON object: {"bad": "<why>"} when the response could not be read,
 # {"bad": "<why>", "invalid": true} when the file itself is not a valid policy, or
 #   {"present": bool, "blob": oid|null, "head": "same"|"changed"|"added"|"removed",
-#    "mode": "hosted", "additional": [{"context": s, "app_id": n|null}]}
+#    "mode": "hosted"|"local", "max_age_minutes": n|null,
+#    "additional": [{"context": s, "app_id": n|null}]}
 # reported-checks.sh prepends its `strip` definition; nothing else is shared.
 #
 # The file is YAML, but no YAML library is available to a Bash 3.2 + jq helper,
@@ -27,8 +28,10 @@
 # Schema, version 1 (unknown keys are errors):
 #   version: 1                       required
 #   verification:                    optional
-#     mode: hosted                   required inside it; `local` is refused until
-#                                    local release evidence is supported (slice 5)
+#     mode: hosted | local           required inside it; `local` adds the local
+#                                    gate requirement (slice 5)
+#     max_age_minutes: <1-1440>      optional, local only (default 60): how old
+#                                    a release record may be
 #   checks:                          optional
 #     additional:                    required inside it; a list, or []
 #       - context: <exact name>      required, 1-200 characters
@@ -146,14 +149,17 @@ def policy:
      elif $root.version.t == "int" and $root.version.v == 1 then .
      elif $root.version.t == "int" then perr($root.version.ln; "unsupported version \($root.version.v); this deploy-gate reads version 1")
      else perr($root.version.ln; "version must be the number 1") end)
-  | (if ($root | has("verification") | not) then "hosted"
+  | (if ($root | has("verification") | not) then {mode: "hosted", age: null}
      elif $root.verification.t != "map" then perr($root.verification.ln; "verification must be a mapping holding mode:")
-     else $root.verification | only(["mode"]; " in verification")
-       | if (.v | has("mode") | not) then perr(.ln; "verification needs mode: hosted")
-         elif .v.mode.t == "str" and .v.mode.v == "hosted" then "hosted"
-         elif .v.mode.t == "str" and .v.mode.v == "local" then perr(.v.mode.ln; "verification.mode: local is not supported by this version of deploy-gate (local release evidence is not evaluated yet); remove it or set hosted")
-         else perr(.v.mode.ln; "verification.mode must be hosted") end
-     end) as $mode
+     else $root.verification | only(["mode", "max_age_minutes"]; " in verification")
+       | (if (.v | has("mode") | not) then perr(.ln; "verification needs mode: hosted or local")
+          elif .v.mode.t == "str" and (.v.mode.v == "hosted" or .v.mode.v == "local") then .v.mode.v
+          else perr(.v.mode.ln; "verification.mode must be hosted or local") end) as $m
+       | if (.v | has("max_age_minutes") | not) then {mode: $m, age: (if $m == "local" then 60 else null end)}
+         elif $m != "local" then perr(.v.max_age_minutes.ln; "max_age_minutes applies only to mode: local")
+         elif .v.max_age_minutes.t == "int" and .v.max_age_minutes.v >= 1 and .v.max_age_minutes.v <= 1440 then {mode: $m, age: .v.max_age_minutes.v}
+         else perr(.v.max_age_minutes.ln; "max_age_minutes must be a whole number of minutes from 1 to 1440") end
+     end) as $ver
   | (if ($root | has("checks") | not) then []
      elif $root.checks.t != "map" then perr($root.checks.ln; "checks must be a mapping holding additional:")
      else $root.checks | only(["additional"]; " in checks")
@@ -177,7 +183,7 @@ def policy:
   | ([$add | group_by(.context)[] | select(length > 1) | sort_by(.ln)] | sort_by(.[1].ln) | first) as $dup
   | if $dup != null then
       perr($dup[1].ln; "context \($dup[0].context | show) is listed twice\(if ($dup | map(.app_id) | unique | length) > 1 then " with different app_id values" else "" end); list it once")
-    else {mode: $mode, additional: [$add[] | {context, app_id}]} end;
+    else {mode: $ver.mode, max_age_minutes: $ver.age, additional: [$add[] | {context, app_id}]} end;
 
 # --- the response ----------------------------------------------------------------------
 def intish: type == "number" and . >= 0 and . == floor;
@@ -191,7 +197,7 @@ def intish: type == "number" and . >= 0 and . == floor;
     else .data.repository as $r
       | ($r.head | if . == null then null elif type == "object" then (.oid // .__typename) else "?" end) as $h
       | if $r.base == null then
-          {present: false, blob: null, mode: "hosted", additional: [],
+          {present: false, blob: null, mode: "hosted", max_age_minutes: null, additional: [],
            head: (if $h == null then "same" else "added" end)}
         elif ($r.base | type) != "object" or $r.base.__typename != "Blob" then {bad: "the release policy path is not a file", invalid: true}
         elif ($r.base.oid | type) != "string" or ($r.base.oid | test("\\A[0-9a-f]{40}\\z") | not) then {bad: "the release policy file has no readable id", invalid: true}
