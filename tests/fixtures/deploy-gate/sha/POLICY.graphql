@@ -2,6 +2,7 @@ query($owner:String!,$name:String!,$ref:String!){
   repository(owner:$owner,name:$name){
     ref(qualifiedName:$ref){
       name
+      target{__typename oid}
       refUpdateRule{requiredStatusCheckContexts}
       branchProtectionRule{requiresStatusChecks requiredStatusChecks{context app{databaseId}}}
     }

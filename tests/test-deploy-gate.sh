@@ -50,7 +50,7 @@ assert_contains "local evidence follows absent only" \
 assert_contains "unavailable never opens the local path" "it never opens the local path" "$content"
 assert_contains "absent opens the local path only without hosted CI" \
     "AND the repository has no hosted CI configured" "$content"
-assert_contains "all-skipped blocks" "\`failed\`, \`missing\`, \`pending\` or \`skipped\`" "$content"
+assert_contains "all-skipped blocks" "\`failed\`, \`missing\`, \`unconfigured\`, \`pending\` or \`skipped\`" "$content"
 assert_contains "an exit-code override never opens the local path" \
     "never opens the local-verification path" "$content"
 # A reported-checks pass is PARTIAL and never becomes a release GO while required
@@ -68,7 +68,17 @@ assert_equals "no line reports a GO verdict" "" "$_go_lines"
 assert_contains "checks are read by commit SHA" "reads every page of its head commit's checks by that commit's SHA" "$content"
 assert_contains "a moved head or base means run again" "If the head or base moved, run the script again." "$content"
 assert_not_contains "the 100-check limit is gone" "more than 100 checks" "$content"
-assert_contains "missing is a blocking result" "| 1 | \`failed\`, \`missing\`, \`pending\` or \`skipped\` |" "$content"
+assert_contains "missing is a blocking result" "| 1 | \`failed\`, \`missing\`, \`unconfigured\`, \`pending\` or \`skipped\` |" "$content"
+# Fourth slice (#462): the release policy, and no vacuous pass.
+assert_contains "nothing required is not a pass" "**no release-check policy configured** that this viewer can see" "$content"
+assert_contains "unconfigured is never reported as a pass" "never report it as a pass" "$content"
+assert_contains "policy read from the base branch tip" "The script reads it from the **base branch tip**" "$content"
+assert_contains "a PR copy of the policy is not applied" "the base copy still applies" "$content"
+assert_contains "declared checks never replace GitHub's" "never in place of them" "$content"
+assert_contains "local mode is refused for now" "\`local\` is refused until local release evidence is evaluated" "$content"
+assert_contains "the policy file never opens the local path" "the file never opens the local path below" "$content"
+assert_contains "no PR is pr_required" "reports \`unavailable\` with the reason \`pr_required\`" "$content"
+assert_contains "failed discovery is not no policy" "Discovery that could not complete is never \"no policy\"." "$content"
 assert_contains "required lines are head evidence" "Read the \`required:\` lines as **head evidence**" "$content"
 assert_contains "source unknown is not any source" "it is not \"any source\"" "$content"
 assert_contains "none discovered is not proof" "it does not prove that no checks are required" "$content"

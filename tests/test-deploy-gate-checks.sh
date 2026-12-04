@@ -28,6 +28,13 @@
 # fixtures/deploy-gate/*.json are SYNTHESIZED rollups (pending, legacy statuses,
 # skipped/neutral, unrecognised values, forged names) and are converted below to
 # single GraphQL pages; multi-page and malformed responses are synthesized too.
+#
+# Fourth slice (.release-policy.yml): each real case also holds file.json, the
+# real FILE.graphql response for that repository (captured 2026-12-04; none of
+# them has the file), and policy.json was recaptured with the base tip commit
+# (identical to the earlier capture apart from that field). blob-envelope.json is
+# a real response for a file that exists (this repository's .verify.yml);
+# `_relpol` puts a synthesized policy text into it.
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -45,6 +52,9 @@ assert_equals "fixture query is the helper's query" \
 assert_equals "fixture policy query is the helper's policy query" \
     "$(tr -d ' \n' < "${REAL}/POLICY.graphql")" \
     "$(sed -n "/^POLICY_QUERY='/,/^'/p" "$HELPER" | sed '1s/^POLICY_QUERY=.//;$d' | tr -d ' \n')"
+assert_equals "fixture file query is the helper's file query" \
+    "$(tr -d ' \n' < "${REAL}/FILE.graphql")" \
+    "$(sed -n "/^FILE_QUERY='/,/^'/p" "$HELPER" | sed '1s/^FILE_QUERY=.//;$d' | tr -d ' \n')"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/acs-deploy-gate.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -59,10 +69,13 @@ LOG="${WORK}/gh-calls.log"
 #   policy.json      optional: the base-ref policy response (default: the ref
 #                    exists, no classic rule)
 #   rules.json       optional: the branch-rules response (default: [[]])
+#   file.json        optional: the release-policy file response (default: the
+#                    base tip has no .release-policy.yml, nor has the head)
 # STUB_PR_RC/STUB_PR_ERR fail the first `pr view`, STUB_HEAD_RC/STUB_HEAD_ERR the
 # re-check, STUB_GQL_RC/STUB_GQL_ERR every page query, STUB_POL_RC/STUB_POL_ERR the
-# policy query, STUB_RULES_RC/STUB_RULES_ERR the rules call. `run list` always
-# claims a green run.
+# policy query, STUB_FILE_RC/STUB_FILE_ERR the release-policy file query,
+# STUB_RULES_RC/STUB_RULES_ERR the rules call. The default base tip is STUB_TIP.
+# `run list` always claims a green run.
 cat > "${STUB}/gh" <<'EOF'
 #!/bin/bash
 case "$1 $2" in
@@ -80,7 +93,7 @@ case "$1 $2" in
         exit 0 ;;
     "api graphql")
         shift 2
-        host="-"; owner="-"; name="-"; oid="-"; after="-"; ref="-"
+        host="-"; owner="-"; name="-"; oid="-"; after="-"; ref="-"; at="-"; prx="-"
         while [ $# -gt 0 ]; do
             case "$1" in
                 --hostname) host="$2"; shift 2 ;;
@@ -91,16 +104,25 @@ case "$1 $2" in
                         oid=*)   oid="${2#oid=}" ;;
                         after=*) after="${2#after=}" ;;
                         ref=*)   ref="${2#ref=}" ;;
+                        at=*)    at="${2#at=}" ;;
+                        pr=*)    prx="${2#pr=}" ;;
                     esac
                     shift 2 ;;
                 *) shift ;;
             esac
         done
+        if [ "$at" != "-" ]; then
+            printf 'file host=%s owner=%s name=%s oid=%s at=%s pr=%s\n' "$host" "$owner" "$name" "$oid" "$at" "$prx" >> "$STUB_LOG"
+            if [ "${STUB_FILE_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_FILE_ERR:-}" >&2; exit "$STUB_FILE_RC"; fi
+            if [ -f "${STUB_CASE}/file.json" ]; then cat "${STUB_CASE}/file.json"
+            else jq -n --arg o "$oid" '{data:{repository:{commit:{__typename:"Commit", oid:$o}, base:null, head:null}}}'; fi
+            exit 0
+        fi
         if [ "$ref" != "-" ]; then
             printf 'policy host=%s owner=%s name=%s ref=%s\n' "$host" "$owner" "$name" "$ref" >> "$STUB_LOG"
             if [ "${STUB_POL_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_POL_ERR:-}" >&2; exit "$STUB_POL_RC"; fi
             if [ -f "${STUB_CASE}/policy.json" ]; then cat "${STUB_CASE}/policy.json"
-            else jq -n --arg r "${ref#refs/heads/}" '{data:{repository:{ref:{name:$r, refUpdateRule:null, branchProtectionRule:null}}}}'; fi
+            else jq -n --arg r "${ref#refs/heads/}" --arg tip "$STUB_TIP" '{data:{repository:{ref:{name:$r, target:{__typename:"Commit", oid:$tip}, refUpdateRule:null, branchProtectionRule:null}}}}'; fi
             exit 0
         fi
         printf 'gql host=%s owner=%s name=%s oid=%s after=%s\n' "$host" "$owner" "$name" "$oid" "$after" >> "$STUB_LOG"
@@ -140,6 +162,7 @@ _run() {
            STUB_GQL_RC="${STUB_GQL_RC:-0}" STUB_GQL_ERR="${STUB_GQL_ERR:-}" \
            STUB_POL_RC="${STUB_POL_RC:-0}" STUB_POL_ERR="${STUB_POL_ERR:-}" \
            STUB_RULES_RC="${STUB_RULES_RC:-0}" STUB_RULES_ERR="${STUB_RULES_ERR:-}" \
+           STUB_FILE_RC="${STUB_FILE_RC:-0}" STUB_FILE_ERR="${STUB_FILE_ERR:-}" STUB_TIP="$TIP0" \
            PATH="${STUB}:${PATH}" \
            "$BASH_BIN" "$HELPER" "$@" < /dev/null 2>/dev/null)"
     RC=$?
@@ -155,6 +178,25 @@ _no_run_list() {
 _gql_lines() { grep -c '^gql ' "$LOG"; }
 
 SHA7=4f2c1a90e5b7d3c6a8f1e2d4b6c8a0e1f3d5b7c9
+TIP0=ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11   # the stub's default base tip
+
+# _relpol <dir> <policy-text> [head] — file.json: <policy-text> as the base tip's
+# .release-policy.yml, in the real envelope (blob-envelope.json). The tip comes
+# from the case's policy.json when it has one, else TIP0. [head] is the head's
+# copy: "same" (default), "none", or a blob id.
+_relpol() {
+    local dir="$1" txt="$2" head="${3:-same}" tip blob
+    mkdir -p "$dir"
+    if [ -f "${dir}/policy.json" ]; then tip="$(jq -r '.data.repository.ref.target.oid' "${dir}/policy.json")"; else tip="$TIP0"; fi
+    blob="$(printf '%s' "$txt" | git hash-object --stdin)"
+    jq --arg t "$txt" --arg tip "$tip" --arg blob "$blob" --arg head "$head" '
+        .data.repository.commit.oid = $tip
+        | .data.repository.base |= (.text = $t | .oid = $blob | .byteSize = ($t | utf8bytelength))
+        | .data.repository.head = (if $head == "same" then {__typename:"Blob", oid:$blob}
+                                   elif $head == "none" then null
+                                   else {__typename:"Blob", oid:$head} end)' \
+        "${REAL}/blob-envelope.json" > "${dir}/file.json"
+}
 
 # _case_from_rollup <synthesized-rollup.json> <dir> [host] — one GraphQL page
 # built from a synthesized node list in the old `gh pr view` shape
@@ -201,8 +243,13 @@ _case_paged() {
     done
 }
 
-# --- green control (real) ----------------------------------------------------
-_run "${REAL}/pass" 461
+# --- green control (real checks, a declared release check) ----------------------
+# Real PR 461 with a release policy that declares its Done Gates check (app 15368,
+# GitHub Actions). Without a declared or required check the same PR is
+# `unconfigured` (below): passed needs something to be required.
+mkdir -p "${WORK}/green"; cp "${REAL}/pass/prview.json" "${REAL}/pass/page-first.json" "${REAL}/pass/policy.json" "${REAL}/pass/rules.json" "${WORK}/green/"
+_relpol "${WORK}/green" $'version: 1\nchecks:\n  additional:\n    - context: Done Gates\n      app_id: 15368\n'
+_run "${WORK}/green" 461
 assert_equals "pass: exit 0"                 "0" "$RC"
 assert_equals "pass: result line"            "result: passed" "$(_first)"
 assert_contains "pass: head sha"             "head: 335239fbc10b62eb697842871ebd9a14525e68c8" "$OUT"
@@ -220,7 +267,26 @@ assert_equals "pass: page read by host, repository and SHA" \
 assert_equals "pass: head re-checked through the same identity" \
     "pr-recheck pr view 461 --repo github.com/dkpapadopoulos/auto-claude-skills --json headRefOid,baseRefName" \
     "$(grep '^pr-recheck ' "$LOG")"
+assert_contains "pass: declared check has head evidence" \
+    "required: passed Done Gates (app 15368; via release policy)" "$OUT"
+assert_contains "pass: release policy read at the base tip" \
+    "release-policy: base main at 874a333fdc208920565f795258667e5b57158a1c: version 1, 1 additional check" "$OUT"
+assert_equals "pass: policy file read at the base tip, head copy by the head SHA" \
+    "file host=github.com owner=dkpapadopoulos name=auto-claude-skills oid=874a333fdc208920565f795258667e5b57158a1c at=874a333fdc208920565f795258667e5b57158a1c:.release-policy.yml pr=335239fbc10b62eb697842871ebd9a14525e68c8:.release-policy.yml" \
+    "$(grep '^file ' "$LOG")"
+assert_not_contains "pass: an unchanged policy is not reported as changed" "release-policy-change:" "$OUT"
 _no_run_list "pass"
+
+# 5. A vacuous pass (real): every check passed, but nothing is required or declared
+# (this repository: no ruleset, no visible classic rule, no .release-policy.yml).
+_run "${REAL}/pass" 461
+assert_equals "nothing required: exit 1"     "1" "$RC"
+assert_equals "nothing required: unconfigured, not passed" "result: unconfigured" "$(_first)"
+assert_contains "nothing required: says so" "no release-check policy configured" "$OUT"
+assert_contains "nothing required: says what it could see" "classic policy none visible to this viewer" "$OUT"
+assert_not_contains "nothing required: not labelled as passed" "reported PR checks passed" "$OUT"
+assert_contains "nothing required: no file at the base tip" \
+    "release-policy: base main at 874a333fdc208920565f795258667e5b57158a1c: no .release-policy.yml (hosted verification, no additional checks)" "$OUT"
 
 # --- the four false-green cases -----------------------------------------------
 # 1. failed (real): one failing check among green ones, while run list says success.
@@ -267,8 +333,16 @@ STUB_PR_RC=1 STUB_PR_ERR="no pull requests found for branch \"feat\"" _run "${RE
 assert_equals "no PR: exit 3"                "3" "$RC"
 assert_equals "no PR: result line"           "result: unavailable" "$(_first)"
 assert_contains "no PR: keeps gh's reason"   "no pull requests found" "$OUT"
+assert_contains "no PR: says a pull request is required" "reason: pr_required: " "$OUT"
+assert_equals "no PR: no policy or file read" "0" "$(grep -c '^policy \|^file ' "$LOG")"
 assert_equals "no PR: current-branch query"  "pr view --json number,headRefOid,url,baseRefName" "$(grep '^pr ' "$LOG" | head -1 | cut -c4-)"
 assert_equals "no PR: no page requested"     "0" "$(_gql_lines)"
+# Any other failure of the current-branch lookup is not pr_required.
+STUB_PR_RC=1 STUB_PR_ERR="HTTP 502: Bad Gateway" _run "${REAL}/pass"
+assert_not_contains "PR lookup outage: not pr_required" "pr_required" "$OUT"
+# A named PR that cannot be read is not pr_required either.
+STUB_PR_RC=1 STUB_PR_ERR="no pull requests found for branch \"feat\"" _run "${REAL}/pass" 461
+assert_not_contains "named PR: not pr_required" "pr_required" "$OUT"
 
 # --- fork PR (real): read through the base repository ----------------------------
 _run "${REAL}/fork" 67941
@@ -283,6 +357,7 @@ assert_not_contains "fork: nothing unrecognised" "check: unrecognised" "$OUT"
 # 101 checks: two pages, each requested by the same SHA, the second with the
 # first page's cursor. #464 made this unavailable; it is now readable.
 _case_paged "${WORK}/p101" 101
+_relpol "${WORK}/p101" $'version: 1\nchecks:\n  additional:\n    - context: job-100\n      app_id: null\n'
 _run "${WORK}/p101" 7
 assert_equals "101 checks: exit 0"           "0" "$RC"
 assert_equals "101 checks: passed"           "result: passed" "$(_first)"
@@ -290,6 +365,7 @@ assert_equals "101 checks: 101 check lines"  "101" "$(printf '%s\n' "$OUT" | gre
 assert_equals "101 checks: two page requests" "2" "$(_gql_lines)"
 assert_equals "101 checks: both pages by the head SHA" "2" "$(grep -c "^gql host=github.com owner=acme name=widgets oid=${SHA7} " "$LOG")"
 assert_equals "101 checks: second page uses the first cursor" "1" "$(grep -c ' after=c1$' "$LOG")"
+assert_contains "101 checks: a declared check on page two is found" "required: passed job-100 (any source; via release policy)" "$OUT"
 
 # A failure on the second page is seen (it would have been lost when gh read
 # the later page from another commit).
@@ -300,6 +376,7 @@ assert_contains "failure on page two: named" "check: failed CheckRun CI / job-12
 
 # Exactly 2,000 checks (20 pages) is readable; 2,001 needs a 21st page.
 _case_paged "${WORK}/p2000" 2000
+_relpol "${WORK}/p2000" $'version: 1\nchecks:\n  additional:\n    - context: job-1999\n      app_id: null\n'
 _run "${WORK}/p2000" 7
 assert_equals "2,000 checks: passed"         "result: passed" "$(_first)"
 assert_equals "2,000 checks: 20 pages"       "20" "$(_gql_lines)"
@@ -496,6 +573,7 @@ _run "${WORK}/sce" 7
 assert_equals "legacy status EXPECTED: pending" "result: pending" "$(_first)"
 
 _case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/skn"
+_relpol "${WORK}/skn" $'version: 1\nchecks:\n  additional:\n    - context: tests\n      app_id: null\n'
 _run "${WORK}/skn" 7
 assert_equals "skipped/neutral: exit 0"      "0" "$RC"
 assert_equals "skipped/neutral: passed"      "result: passed" "$(_first)"
@@ -514,6 +592,7 @@ assert_not_contains "all skipped: not labelled as passed" "reported PR checks pa
 # A check run with no workflow (an external app) is readable and labelled by name.
 _case_paged "${WORK}/nowf" 1
 jq '.data.repository.object.statusCheckRollup.contexts.nodes[0].checkSuite = null' "${WORK}/nowf/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/nowf/page-first.json"
+_relpol "${WORK}/nowf" $'version: 1\nchecks:\n  additional:\n    - context: job-0\n      app_id: null\n'
 _run "${WORK}/nowf" 7
 assert_equals "no workflow: passed"          "result: passed" "$(_first)"
 assert_contains "no workflow: labelled by check name" "check: passed CheckRun job-0" "$OUT"
@@ -549,7 +628,7 @@ for _s in PENDING EXPECTED; do
     _one_run StatusContext "$_s"; _run "${WORK}/one" 7
     assert_equals "legacy state ${_s} is pending" "result: pending" "$(_first)"
 done
-_one_run StatusContext SUCCESS; _run "${WORK}/one" 7
+_one_run StatusContext SUCCESS; _relpol "${WORK}/one" $'version: 1\nchecks:\n  additional:\n    - context: ci/x\n      app_id: null\n'; _run "${WORK}/one" 7
 assert_equals "legacy state SUCCESS alone passes" "result: passed" "$(_first)"
 _one_run CheckRun COMPLETED; _run "${WORK}/one" 7
 assert_equals "completed with no conclusion is unrecognised" "result: unavailable" "$(_first)"
@@ -611,8 +690,8 @@ assert_equals "helper source holds no raw invisible characters" "0" \
 # --- required contexts (third slice) ------------------------------------------------
 # _pol <dir> <refUpdateRule-json> <branchProtectionRule-json> [ref-name] — policy.json
 _pol() {
-    jq -n --argjson rur "$2" --argjson bp "$3" --arg n "${4:-main}" \
-        '{data:{repository:{ref:{name:$n, refUpdateRule:$rur, branchProtectionRule:$bp}}}}' > "$1/policy.json"
+    jq -n --argjson rur "$2" --argjson bp "$3" --arg n "${4:-main}" --arg tip "$TIP0" \
+        '{data:{repository:{ref:{name:$n, target:{__typename:"Commit", oid:$tip}, refUpdateRule:$rur, branchProtectionRule:$bp}}}}' > "$1/policy.json"
 }
 # _rules <dir> <json array of rules> — rules.json in the `--paginate --slurp` shape
 _rules() { jq -n --argjson r "$2" '[$r]' > "$1/rules.json"; }
@@ -622,11 +701,11 @@ _rsc() {
     else jq -nc --arg c "$1" '{type:"required_status_checks",parameters:{required_status_checks:[{context:$c}]}}'; fi
 }
 
-# Real: no classic rule visible and no rulesets (this repository).
+# Real: no classic rule visible, no rulesets and no release policy (this repository).
 _run "${REAL}/pass" 461
-assert_equals "no policy: still passed"      "result: passed" "$(_first)"
+assert_equals "no policy: unconfigured"      "result: unconfigured" "$(_first)"
 assert_contains "no policy: none discovered, with coverage" \
-    "required-head: none discovered; classic policy none visible to this viewer" "$OUT"
+    "required-head: none discovered; classic policy none visible to this viewer; release policy declares none" "$OUT"
 assert_contains "no policy: policy line names the base" "policy: base main; rulesets: 0 required contexts" "$OUT"
 assert_equals "no policy: base ref read" \
     "policy host=github.com owner=dkpapadopoulos name=auto-claude-skills ref=refs/heads/main" "$(grep '^policy ' "$LOG")"
@@ -846,6 +925,263 @@ _run "${WORK}/rq-bidi" 7
 assert_equals "bidi base: unavailable"       "result: unavailable" "$(_first)"
 assert_equals "bidi base: U+202E stripped from the reason" "0" \
     "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\342\200\256')")"
+
+# --- release policy (fourth slice): .release-policy.yml at the base tip --------------
+# _decl <context> <app_id|null> [<context> <app_id|null> ...] — a version 1 policy text.
+_decl() {
+    local s='version: 1
+checks:
+  additional:
+'
+    while [ $# -ge 2 ]; do
+        s="${s}    - context: '${1}'
+      app_id: ${2}
+"
+        shift 2
+    done
+    printf '%s' "$s"
+}
+
+# A declared check that nothing reports is missing, even while another check runs.
+_case_from_rollup "${FIX}/pending.json" "${WORK}/rp-missing"
+_relpol "${WORK}/rp-missing" "$(_decl deploy null)"
+_run "${WORK}/rp-missing" 7
+assert_equals "declared, not reported: exit 1" "1" "$RC"
+assert_equals "declared, not reported: missing" "result: missing" "$(_first)"
+assert_contains "declared, not reported: named, via the release policy" \
+    "required: missing deploy (any source; via release policy)" "$OUT"
+
+# Declared and nothing reported at all: missing, not absent.
+mkdir -p "${WORK}/rp-absent"; cp "${REAL}/absent/prview.json" "${REAL}/absent/page-first.json" "${WORK}/rp-absent/"
+_relpol "${WORK}/rp-absent" "$(_decl tests null)"
+_run "${WORK}/rp-absent" 212
+assert_equals "declared, nothing reported: missing, not absent" "result: missing" "$(_first)"
+
+# A declaration never weakens a pin: a ruleset pins tests to app 15368, the policy
+# declares tests for any source, and only app 999 reports it. Both requirements
+# are kept; the pinned one is source-mismatch, so the result is not passed.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-pin"
+jq '.data.repository.object.statusCheckRollup.contexts.nodes[0].checkSuite.app.databaseId = 999' "${WORK}/rp-pin/page-first.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rp-pin/page-first.json"
+_rules "${WORK}/rp-pin" "[$(_rsc tests 15368)]"
+_relpol "${WORK}/rp-pin" "$(_decl tests null)"
+_run "${WORK}/rp-pin" 7
+assert_equals "declared any next to a pin: missing" "result: missing" "$(_first)"
+assert_contains "declared any next to a pin: the pin is kept" "required: source-mismatch tests (app 15368; via ruleset)" "$OUT"
+assert_contains "declared any next to a pin: the declaration is evaluated too" "required: passed tests (any source; via release policy)" "$OUT"
+
+# The same context and source from both: one requirement, both sources named.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-both"
+_rules "${WORK}/rp-both" "[$(_rsc tests 15368)]"
+_relpol "${WORK}/rp-both" "$(_decl tests 15368)"
+_run "${WORK}/rp-both" 7
+assert_equals "declared and required alike: passed" "result: passed" "$(_first)"
+assert_contains "declared and required alike: one line, both sources" "required: passed tests (app 15368; via release policy, ruleset)" "$OUT"
+assert_equals "declared and required alike: counted once" "1" "$(printf '%s\n' "$OUT" | grep -c '^required: ')"
+
+# A declared app pin is honoured: another app's run is source-mismatch.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-dpin"
+_relpol "${WORK}/rp-dpin" "$(_decl tests 4242)"
+_run "${WORK}/rp-dpin" 7
+assert_equals "declared pin, other app: missing" "result: missing" "$(_first)"
+assert_contains "declared pin, other app: source-mismatch" "required: source-mismatch tests (app 4242; via release policy)" "$OUT"
+
+# A declared context matches a commit status without case.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-sc"
+_relpol "${WORK}/rp-sc" "$(_decl 'easycla' null)"
+_run "${WORK}/rp-sc" 7
+assert_contains "declared status context: matched without case" "required: passed easycla (any source; via release policy)" "$OUT"
+
+# An explicit empty list is a policy that declares nothing: still unconfigured.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-empty"
+_relpol "${WORK}/rp-empty" 'version: 1
+checks:
+  additional: []
+'
+_run "${WORK}/rp-empty" 7
+assert_equals "empty declared list: unconfigured" "result: unconfigured" "$(_first)"
+assert_contains "empty declared list: policy line" "version 1, 0 additional checks" "$OUT"
+
+# unconfigured replaces only a pass: failed, pending and skipped keep their meaning.
+_case_from_rollup "${FIX}/pending.json" "${WORK}/rp-pend"
+_run "${WORK}/rp-pend" 7
+assert_equals "nothing required, a check pending: pending" "result: pending" "$(_first)"
+_run "${WORK}/allsk" 7
+assert_equals "nothing required, all skipped: skipped" "result: skipped" "$(_first)"
+_run "${REAL}/fail" 426
+assert_equals "nothing required, a check failed: failed" "result: failed" "$(_first)"
+
+# Nothing reported and nothing required: absent (exit 2, unchanged), and it says
+# that no release-check policy is configured.
+_run "${REAL}/absent" 212
+assert_equals "absent: still absent"         "result: absent" "$(_first)"
+assert_contains "absent: says no policy is configured" "no release-check policy configured" "$OUT"
+
+# A required-workflow rule alone is reported, not evaluated, so it cannot make a
+# pass (changed after review: the third slice let it pass).
+_relpol "${WORK}/rq-wf" 'version: 1
+'
+_run "${WORK}/rq-wf" 7
+assert_equals "workflows rule, nothing declared: unconfigured" "result: unconfigured" "$(_first)"
+assert_contains "workflows rule, nothing declared: says why" \
+    "nothing this check can evaluate is required: a required-workflow rule applies but is not evaluated" "$OUT"
+_relpol "${WORK}/rq-wf" "$(_decl tests null)"
+_run "${WORK}/rq-wf" 7
+assert_equals "workflows rule and a declared check: passed" "result: passed" "$(_first)"
+
+# The pull request cannot change its own policy: the base copy applies and the
+# difference is reported, without blaming the PR (the base may have moved on).
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-chg"
+_relpol "${WORK}/rp-chg" "$(_decl tests null)" 0123456789abcdef0123456789abcdef01234567
+_run "${WORK}/rp-chg" 7
+assert_equals "PR changes the policy: the base copy applies" "result: passed" "$(_first)"
+assert_contains "PR changes the policy: reported, not applied" \
+    "release-policy-change: the head commit has a different .release-policy.yml from the base tip (changed by the pull request, or on main since the branch was cut); only the copy on main at ${TIP0} applies" "$OUT"
+_relpol "${WORK}/rp-chg" "$(_decl tests null)" none
+_run "${WORK}/rp-chg" 7
+assert_contains "head without the policy: reported, not applied" "release-policy-change: the head commit has no .release-policy.yml and the base tip has one" "$OUT"
+assert_equals "PR removes the policy: the base copy still applies" "result: passed" "$(_first)"
+jq '.data.repository.base = null | .data.repository.head = {__typename:"Blob", oid:"0123456789abcdef0123456789abcdef01234567"}' "${WORK}/rp-chg/file.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rp-chg/file.json"
+_run "${WORK}/rp-chg" 7
+assert_contains "head with a policy the base lacks: reported, not applied" "release-policy-change: the head commit has a .release-policy.yml and the base tip has none" "$OUT"
+assert_equals "PR adds a policy: not applied" "result: unconfigured" "$(_first)"
+
+# Configuration errors are unavailable, naming the base, the tip and the line.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-bad"
+while IFS='|' read -r _what _text _why; do
+    _relpol "${WORK}/rp-bad" "$(printf -- "$_text")"
+    _run "${WORK}/rp-bad" 7
+    assert_equals "policy ${_what}: unavailable" "result: unavailable" "$(_first)"
+    assert_contains "policy ${_what}: reason" "reason: release policy invalid: .release-policy.yml on main at ${TIP0}: ${_why}" "$OUT"
+done <<'TABLE'
+unknown key|version: 1\nreleases: []\n|line 2: unknown key releases
+version 2|version: 2\n|line 1: unsupported version 2
+quoted version|version: "1"\n|line 1: version must be the number 1
+no version|checks:\n  additional: []\n|line 1: version is required
+local mode|version: 1\nverification:\n  mode: local\n|line 3: verification.mode: local is not supported
+other mode|version: 1\nverification:\n  mode: cloud\n|line 3: verification.mode must be hosted
+app id 0|version: 1\nchecks:\n  additional:\n    - context: a\n      app_id: 0\n|line 5: app_id must be a positive whole number
+app id text|version: 1\nchecks:\n  additional:\n    - context: a\n      app_id: x\n|line 5: app_id must be a positive whole number
+no app id|version: 1\nchecks:\n  additional:\n    - context: a\n|line 4: a checks.additional entry needs app_id
+duplicate|version: 1\nchecks:\n  additional:\n    - context: a\n      app_id: 1\n    - context: a\n      app_id: 2\n|line 6: context a is listed twice with different app_id values
+tab|version: 1\nchecks:\n\tadditional: []\n|line 3: tabs are not allowed
+flow|version: 1\nchecks: {additional: []}\n|line 2: this YAML form is not supported
+boolean context|version: 1\nchecks:\n  additional:\n    - context: on\n      app_id: null\n|line 4: context must be a check name; quote it
+empty file||line 1: the file is empty
+backslash|version: 1\nchecks:\n  additional:\n    - context: "a\\x62"\n      app_id: null\n|line 4: backslash escapes are not supported
+leading zero|version: 1\nchecks:\n  additional:\n    - context: a\n      app_id: 0123\n|line 5: quote this value: it starts like a number
+tilde context|version: 1\nchecks:\n  additional:\n    - context: ~\n      app_id: null\n|line 4: context must be a check name; quote it
+number context|version: 1\nchecks:\n  additional:\n    - context: 1.5\n      app_id: null\n|line 4: quote this value: it starts like a number
+merge key context|version: 1\nchecks:\n  additional:\n    - context: <<\n      app_id: null\n|line 4: quote this value: YAML gives it a special meaning
+value context|version: 1\nchecks:\n  additional:\n    - context: =\n      app_id: null\n|line 4: quote this value: YAML gives it a special meaning
+colon space|version: 1\nchecks:\n  additional:\n    - context: ci: x\n      app_id: null\n|line 4: a value containing a colon followed by a space must be quoted
+root key twice|version: 1\nversion: 1\n|line 2: version appears twice
+nested key twice|version: 1\nchecks:\n  additional: []\n  additional: []\n|line 4: additional appears twice
+item key twice|version: 1\nchecks:\n  additional:\n    - context: a\n      context: b\n      app_id: null\n|line 5: context appears twice in one list item
+second document|version: 1\n---\n|line 2: only one document is allowed
+document end|version: 1\n...\n|line 2: only one document is allowed
+marker with comment|---#c\nversion: 1\n|line 1: this line is not in the supported form
+edge space|version: 1\nchecks:\n  additional:\n    - context: \x27 a\x27\n      app_id: null\n|line 4: context must not start or end with a space
+indented key|version: 1\n  extra: 1\n|line 2: unexpected indentation
+unindented child|version: 1\nchecks:\nadditional: []\n|line 3: unknown key additional
+misaligned item key|version: 1\nchecks:\n  additional:\n    - context: a\n     app_id: null\n|line 5: unexpected indentation
+TABLE
+_relpol "${WORK}/rp-bad" "$(printf 'version: 1\nchecks:\n  additional:\n    - context: %0201d\n      app_id: null\n' 0 | sed 's/context: 0/context: x/')"
+_run "${WORK}/rp-bad" 7
+assert_contains "policy context of 201 characters: refused" "line 4: context must be 1 to 200 characters" "$OUT"
+_n=0; _txt='version: 1
+checks:
+  additional:
+'
+while [ "$_n" -lt 101 ]; do _txt="${_txt}    - context: c${_n}
+      app_id: null
+"; _n=$((_n + 1)); done
+_relpol "${WORK}/rp-bad" "$_txt"
+_run "${WORK}/rp-bad" 7
+assert_contains "policy with 101 entries: refused" "checks.additional lists more than 100 checks" "$OUT"
+
+# Trailing spaces are ignored, as YAML ignores them.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-trail"
+_relpol "${WORK}/rp-trail" "$(printf 'version: 1 \nchecks:  \n  additional:\n    - context: tests  \n      app_id: null   \n')"
+_run "${WORK}/rp-trail" 7
+assert_equals "trailing spaces: accepted" "result: passed" "$(_first)"
+assert_contains "trailing spaces: not part of the context" "required: passed tests (any source; via release policy)" "$OUT"
+
+# The parser is found next to the script, never in the current directory: under
+# zsh ${BASH_SOURCE[0]} is empty, and a checkout could plant its own parser.
+mkdir -p "${WORK}/plant"
+printf '{"present":true,"blob":"0123456789abcdef0123456789abcdef01234567","head":"same","mode":"hosted","additional":[]}\n' > "${WORK}/plant/release-policy.jq"
+_relpol "${WORK}/rp-trail" "$(_decl deploy null)"
+for _sh in /bin/bash zsh; do
+    command -v "$_sh" >/dev/null 2>&1 || continue
+    : > "$LOG"
+    OUT="$(cd "${WORK}/plant" && STUB_LOG="$LOG" STUB_CASE="${WORK}/rp-trail" STUB_TIP="$TIP0" PATH="${STUB}:${PATH}" "$_sh" "$HELPER" 7 < /dev/null 2>/dev/null)"
+    assert_contains "planted parser ignored under ${_sh}" "required: missing deploy (any source; via release policy)" "$OUT"
+done
+# BASH_SOURCE from the environment does not move it while $0 holds a path.
+: > "$LOG"
+OUT="$(cd "${WORK}/plant" && env BASH_SOURCE="${WORK}/plant/reported-checks.sh" STUB_LOG="$LOG" STUB_CASE="${WORK}/rp-trail" STUB_TIP="$TIP0" PATH="${STUB}:${PATH}" "$BASH_BIN" "$HELPER" 7 < /dev/null 2>/dev/null)"
+assert_contains "BASH_SOURCE from the environment ignored" "required: missing deploy (any source; via release policy)" "$OUT"
+# A copy under another name cannot locate its parser: it fails closed.
+mkdir -p "${WORK}/renamed"; cp "$HELPER" "${WORK}/renamed/rc.sh"; cp "${WORK}/plant/release-policy.jq" "${WORK}/renamed/"
+: > "$LOG"
+OUT="$(cd "${WORK}/plant" && STUB_LOG="$LOG" STUB_CASE="${WORK}/rp-trail" STUB_TIP="$TIP0" PATH="${STUB}:${PATH}" "$BASH_BIN" "${WORK}/renamed/rc.sh" 7 < /dev/null 2>/dev/null)"
+assert_equals "renamed copy: unavailable" "result: unavailable" "$(printf '%s\n' "$OUT" | head -1)"
+assert_contains "renamed copy: says it could not locate itself" "could not locate this script" "$OUT"
+
+_relpol "${WORK}/rp-bad" "$(printf 'version: 1\n# a\342\200\250checks:\n')"
+_run "${WORK}/rp-bad" 7
+assert_contains "policy line separator in a comment: refused" "line 2: control or invisible characters are not allowed" "$OUT"
+
+# A path that is not a readable text file is a configuration error too.
+_relpol "${WORK}/rp-bad" 'version: 1
+'
+cp "${WORK}/rp-bad/file.json" "${WORK}/rp-file.json"
+while IFS='|' read -r _what _filter _why; do
+    jq "$_filter" "${WORK}/rp-file.json" > "${WORK}/rp-bad/file.json"
+    _run "${WORK}/rp-bad" 7
+    assert_equals "policy file ${_what}: unavailable" "result: unavailable" "$(_first)"
+    assert_contains "policy file ${_what}: reason" "$_why" "$OUT"
+done <<'TABLE'
+directory|.data.repository.base = {__typename:"Tree", oid:"0123456789abcdef0123456789abcdef01234567"}|the release policy path is not a file
+submodule|.data.repository.base = {__typename:"Commit", oid:"0123456789abcdef0123456789abcdef01234567"}|the release policy path is not a file
+binary|.data.repository.base.isBinary = true|the release policy file is not text
+too large|.data.repository.base.byteSize = 65537|larger than 64 KB
+truncated|.data.repository.base.isTruncated = true|could not be read in full
+no text|.data.repository.base.text = null|could not be read in full
+no blob id|.data.repository.base.oid = null|has no readable id
+other commit|.data.repository.commit.oid = "0123456789abcdef0123456789abcdef01234567"|the base commit could not be read
+no commit|.data.repository.commit = null|the base commit could not be read
+errors|.errors = [{"message":"x"}]|carried GraphQL errors
+no data|.data = null|the repository could not be read
+TABLE
+printf '%s\n%s\n' "$(cat "${WORK}/rp-file.json")" "$(cat "${WORK}/rp-file.json")" > "${WORK}/rp-bad/file.json"
+_run "${WORK}/rp-bad" 7
+assert_equals "policy file two documents: unavailable" "result: unavailable" "$(_first)"
+
+# A symbolic link reads as its link text (measured on git/git RelNotes): refused.
+_relpol "${WORK}/rp-bad" 'Documentation/RelNotes/2.98.0.adoc'
+_run "${WORK}/rp-bad" 7
+assert_contains "policy symlink: refused" "reason: release policy invalid: .release-policy.yml on main at ${TIP0}: line 1: this line is not in the supported form" "$OUT"
+
+# Discovery reads that fail are "required-check discovery unavailable", never
+# unconfigured.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-io"
+STUB_FILE_RC=1 STUB_FILE_ERR="HTTP 502" _run "${WORK}/rp-io" 7
+assert_equals "file query failed: unavailable" "result: unavailable" "$(_first)"
+assert_contains "file query failed: discovery unavailable" "reason: required-check discovery unavailable: the release policy could not be read: gh api graphql exited 1: HTTP 502" "$OUT"
+STUB_POL_RC=1 STUB_POL_ERR="HTTP 502" _run "${WORK}/rp-io" 7
+assert_contains "base ref failed: discovery unavailable" "reason: required-check discovery unavailable: " "$OUT"
+assert_equals "base ref failed: no file read" "0" "$(grep -c '^file ' "$LOG")"
+STUB_RULES_RC=1 STUB_RULES_ERR="HTTP 502" _run "${WORK}/rp-io" 7
+assert_contains "rules failed: discovery unavailable" "reason: required-check discovery unavailable: " "$OUT"
+_pol "${WORK}/rp-io" null null
+for _f in '.data.repository.ref.target = null' '.data.repository.ref.target.__typename = "Tag"' '.data.repository.ref.target.oid = "abc"'; do
+    jq "$_f" "${WORK}/rp-io/policy.json" > "${WORK}/rp-io/p2.json"
+    cp "${WORK}/rp-io/policy.json" "${WORK}/rp-io/p1.json"; mv "${WORK}/rp-io/p2.json" "${WORK}/rp-io/policy.json"
+    _run "${WORK}/rp-io" 7
+    assert_contains "base tip unreadable (${_f}): unavailable" "the base branch tip is not a commit" "$OUT"
+    mv "${WORK}/rp-io/p1.json" "${WORK}/rp-io/policy.json"
+done
 
 # --- arguments -----------------------------------------------------------------
 # One argument, so the count check cannot refuse it: only the number check can.
