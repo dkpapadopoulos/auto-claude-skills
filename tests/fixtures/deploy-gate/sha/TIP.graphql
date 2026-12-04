@@ -1,0 +1,5 @@
+query($owner:String!,$name:String!,$tipref:String!){
+  repository(owner:$owner,name:$name){
+    ref(qualifiedName:$tipref){name target{__typename oid}}
+  }
+}

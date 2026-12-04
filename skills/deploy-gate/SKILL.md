@@ -114,22 +114,16 @@ Run each check. Report pass/fail with evidence. Do not block on warnings — rep
 
 ## Project-Local Override
 
-If `.deploy-checklist.yml` exists in the repo root, read it and use its checklist instead of the defaults above. A command gated on its exit code is pass/no-pass only: a non-zero exit is a FAIL, it cannot tell missing CI from a failed query, and it never evaluates local release evidence, which only the helper does. Format:
+If `.deploy-checklist.yml` exists in the repo root, read it and run its checks in addition to the defaults above. It never replaces check 1: the CI status always comes from `reported-checks.sh`, because only it reads the base-pinned release policy, reports required or declared contexts that are missing, and judges local release evidence. Do not put a CI check in the project checklist; `gh pr checks` and `gh run list` evaluate none of those. A command gated on its exit code is pass/no-pass only: a non-zero exit is a FAIL. Format:
 
 ```yaml
 required:
-  - name: Reported PR checks passed
-    # Gate on the buckets, not on gh's exit code: plain `gh pr checks` exits 0
-    # with a cancelled check or with every check skipped. This prints `true` only
-    # when at least one check passed and every other one passed or was skipped;
-    # a failed query and "no checks" both print nothing. Never add a
-    # `|| gh run list` fallback: the newest run in a repository can belong to
-    # another commit.
-    command: test "$(gh pr checks --json bucket --jq '[.[].bucket] | any(. == "pass") and all(. == "pass" or . == "skipping")')" = true
-    gate: exit_code_zero
   - name: No WIP commits
     command: git log --oneline origin/main..HEAD | grep -iE '(wip|fixup|squash)'
     gate: exit_code_nonzero  # grep returns 1 when no match = good
+  - name: Migrations apply cleanly
+    command: make migrate-check
+    gate: exit_code_zero
 advisory:
   - name: Migration reviewed
     prompt: "Have database migrations been reviewed by the DBA?"

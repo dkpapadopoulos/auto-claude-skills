@@ -52,8 +52,8 @@ assert_not_contains "no local path keyed on exit 2" "only when the script exited
 assert_contains "unavailable is never improved by local evidence" "Local evidence never improves it." "$content"
 assert_not_contains "no agent judgment about hosted CI" "no hosted CI configured, you MAY accept" "$content"
 assert_contains "all-skipped blocks" "\`failed\`, \`missing\`, \`unconfigured\`, \`pending\` or \`skipped\`" "$content"
-assert_contains "an exit-code override never judges local evidence" \
-    "it never evaluates local release evidence, which only the helper does" "$content"
+assert_contains "only the helper judges policy, missing contexts and local evidence" \
+    "only it reads the base-pinned release policy, reports required or declared contexts that are missing, and judges local release evidence" "$content"
 # A reported-checks pass is PARTIAL and never becomes a release GO while required
 # checks are unevaluated (#462): one green reported check next to a required
 # check that never reported must not read as release green.
@@ -92,12 +92,19 @@ assert_contains "description no longer promises green CI" \
 assert_contains "no-PR behaviour is stated" \
     "Without a pull request the script reports \`unavailable\`" "$content"
 
-# The override example gates on gh's buckets: plain `gh pr checks` exits 0 with a
-# cancelled check or with every check skipped (gh 2.106.0).
-assert_contains "override example gates on buckets" \
-    "gh pr checks --json bucket --jq '[.[].bucket] | any(. == \"pass\") and all(. == \"pass\" or . == \"skipping\")'" "$content"
-assert_not_contains "override example does not gate on plain gh pr checks" \
-    "command: gh pr checks"$'\n' "$content"
+# A project checklist adds checks; it never replaces the CI check (review of #470:
+# `gh pr checks` in the override evaluated neither the release policy nor missing
+# contexts, and replaced the helper).
+override="$(printf '%s\n' "$content" | sed -n '/^## Project-Local Override/,/^## Output/p')"
+assert_contains "override section found" "## Project-Local Override" "$override"
+assert_contains "a project checklist adds checks" "read it and run its checks in addition to the defaults above" "$override"
+assert_contains "it never replaces the CI check" "It never replaces check 1" "$override"
+assert_not_contains "no instead-of wording" "instead of the defaults" "$override"
+override_yaml="$(printf '%s\n' "$override" | sed -n '/^```yaml/,/^```$/p')"
+assert_contains "override example found" "required:" "$override_yaml"
+assert_not_contains "no CI command in the override example" "gh pr checks" "$override_yaml"
+assert_not_contains "no run list in the override example" "gh run list" "$override_yaml"
+assert_not_contains "no gh call at all in the override example" "gh " "$override_yaml"
 
 section "deploy-gate local release evidence (#462 slice 5)"
 assert_contains "the writer flag is named" "verify-and-record.sh --release --policy-base" "$content"

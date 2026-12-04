@@ -185,6 +185,14 @@ QUERY='query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){
 }
 '
 
+# The final base-tip re-read, also kept in tests/fixtures/deploy-gate/sha/TIP.graphql.
+TIP_QUERY='query($owner:String!,$name:String!,$tipref:String!){
+  repository(owner:$owner,name:$name){
+    ref(qualifiedName:$tipref){name target{__typename oid}}
+  }
+}
+'
+
 # The base-ref policy query, also kept in tests/fixtures/deploy-gate/sha/POLICY.graphql.
 POLICY_QUERY='query($owner:String!,$name:String!,$ref:String!){
   repository(owner:$owner,name:$name){
@@ -472,6 +480,32 @@ case "$NOW_REST" in
     same) ;;
     moved\ *) _unavailable "the PR base changed during the read: ${NOW_REST#moved }; read the checks again" ;;
     *) _unavailable "the PR head could not be read again" ;;
+esac
+# The base branch's tip, read again (review of #470): the policy and the local
+# record are bound to the tip read in step 3, and the head re-check above sees a
+# retarget but not the same branch advancing. A moved tip means read again, so a
+# result is never reported under a policy the base has since replaced.
+gh api graphql --hostname "$HOST" -f owner="$OWNER" -f name="$NAME" -f tipref="refs/heads/${BASE}" \
+    -f query="$TIP_QUERY" < /dev/null > "${TMPD}/tip.json" 2>"$ERRF"
+GH_RC=$?
+if [ "$GH_RC" -ne 0 ]; then
+    MSG="$(_gh_reason)"
+    _unavailable "the base branch tip could not be read again: gh api graphql exited ${GH_RC}: ${MSG:-no message}"
+fi
+V="$(jq -rs --arg base "$BASE" --arg tip "$TIP" "${JQ_STRIP}"'
+  if length == 1 and (.[0] | type) == "object" and ((.[0].errors // []) | length) == 0
+     and (.[0].data | type) == "object" and (.[0].data.repository | type) == "object"
+     and (.[0].data.repository.ref | type) == "object" and .[0].data.repository.ref.name == $base
+     and (.[0].data.repository.ref.target | type) == "object" and .[0].data.repository.ref.target.__typename == "Commit"
+     and (.[0].data.repository.ref.target.oid | type) == "string"
+     and (.[0].data.repository.ref.target.oid | test("\\A[0-9a-f]{40}\\z"))
+  then .[0].data.repository.ref.target.oid as $now
+    | if $now == $tip then "same" else "moved the base branch \($base | strip | .[0:255]) moved during the read: \($tip) -> \($now); read the checks again" end
+  else empty end' "${TMPD}/tip.json" 2>/dev/null)"
+case "$V" in
+    same) ;;
+    "moved "*) _unavailable "${V#moved }" ;;
+    *) _unavailable "the base branch tip could not be read again" ;;
 esac
 
 # --- 5b. the local gate (fifth slice), only when the base declares mode: local ------

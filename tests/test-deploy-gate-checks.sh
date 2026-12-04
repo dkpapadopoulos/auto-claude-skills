@@ -55,6 +55,9 @@ assert_equals "fixture query is the helper's query" \
 assert_equals "fixture policy query is the helper's policy query" \
     "$(tr -d ' \n' < "${REAL}/POLICY.graphql")" \
     "$(sed -n "/^POLICY_QUERY='/,/^'/p" "$HELPER" | sed '1s/^POLICY_QUERY=.//;$d' | tr -d ' \n')"
+assert_equals "fixture tip query is the helper's tip query" \
+    "$(tr -d ' \n' < "${REAL}/TIP.graphql")" \
+    "$(sed -n "/^TIP_QUERY='/,/^'/p" "$HELPER" | sed '1s/^TIP_QUERY=.//;$d' | tr -d ' \n')"
 assert_equals "fixture file query is the helper's file query" \
     "$(tr -d ' \n' < "${REAL}/FILE.graphql")" \
     "$(sed -n "/^FILE_QUERY='/,/^'/p" "$HELPER" | sed '1s/^FILE_QUERY=.//;$d' | tr -d ' \n')"
@@ -74,6 +77,9 @@ LOG="${WORK}/gh-calls.log"
 #   rules.json       optional: the branch-rules response (default: [[]])
 #   file.json        optional: the release-policy file response (default: the
 #                    base tip has no .release-policy.yml, nor has the head)
+#   tip.json         optional: the final base-tip re-read (default: the tip of
+#                    policy.json, else STUB_TIP, in the shape of the real
+#                    tip-envelope.json, which a cell pins)
 # STUB_PR_RC/STUB_PR_ERR fail the first `pr view`, STUB_HEAD_RC/STUB_HEAD_ERR the
 # re-check, STUB_GQL_RC/STUB_GQL_ERR every page query, STUB_POL_RC/STUB_POL_ERR the
 # policy query, STUB_FILE_RC/STUB_FILE_ERR the release-policy file query,
@@ -96,7 +102,7 @@ case "$1 $2" in
         exit 0 ;;
     "api graphql")
         shift 2
-        host="-"; owner="-"; name="-"; oid="-"; after="-"; ref="-"; at="-"; prx="-"; vy="-"
+        host="-"; owner="-"; name="-"; oid="-"; after="-"; ref="-"; at="-"; prx="-"; vy="-"; tipref="-"
         while [ $# -gt 0 ]; do
             case "$1" in
                 --hostname) host="$2"; shift 2 ;;
@@ -110,11 +116,20 @@ case "$1 $2" in
                         at=*)    at="${2#at=}" ;;
                         pr=*)    prx="${2#pr=}" ;;
                         vy=*)    vy="${2#vy=}" ;;
+                        tipref=*) tipref="${2#tipref=}" ;;
                     esac
                     shift 2 ;;
                 *) shift ;;
             esac
         done
+        if [ "$tipref" != "-" ]; then
+            printf 'tip host=%s owner=%s name=%s ref=%s\n' "$host" "$owner" "$name" "$tipref" >> "$STUB_LOG"
+            if [ "${STUB_TIPQ_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_TIPQ_ERR:-}" >&2; exit "$STUB_TIPQ_RC"; fi
+            if [ -f "${STUB_CASE}/tip.json" ]; then cat "${STUB_CASE}/tip.json"; exit 0; fi
+            if [ -f "${STUB_CASE}/policy.json" ]; then t="$(jq -r '.data.repository.ref.target.oid' "${STUB_CASE}/policy.json")"; else t="$STUB_TIP"; fi
+            jq -n --arg t "$t" --arg n "${tipref#refs/heads/}" '{data:{repository:{ref:{name:$n, target:{__typename:"Commit", oid:$t}}}}}'
+            exit 0
+        fi
         if [ "$at" != "-" ]; then
             printf 'file host=%s owner=%s name=%s oid=%s at=%s pr=%s vy=%s\n' "$host" "$owner" "$name" "$oid" "$at" "$prx" "$vy" >> "$STUB_LOG"
             if [ "${STUB_FILE_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_FILE_ERR:-}" >&2; exit "$STUB_FILE_RC"; fi
@@ -168,6 +183,7 @@ _run() {
            STUB_POL_RC="${STUB_POL_RC:-0}" STUB_POL_ERR="${STUB_POL_ERR:-}" \
            STUB_RULES_RC="${STUB_RULES_RC:-0}" STUB_RULES_ERR="${STUB_RULES_ERR:-}" \
            STUB_FILE_RC="${STUB_FILE_RC:-0}" STUB_FILE_ERR="${STUB_FILE_ERR:-}" STUB_TIP="$TIP0" \
+           STUB_TIPQ_RC="${STUB_TIPQ_RC:-0}" STUB_TIPQ_ERR="${STUB_TIPQ_ERR:-}" \
            PATH="${STUB}:${PATH}" \
            "$BASH_BIN" "$HELPER" "$@" < /dev/null 2>/dev/null)"
     RC=$?
@@ -349,7 +365,7 @@ assert_equals "no PR: exit 3"                "3" "$RC"
 assert_equals "no PR: result line"           "result: unavailable" "$(_first)"
 assert_contains "no PR: keeps gh's reason"   "no pull requests found" "$OUT"
 assert_contains "no PR: says a pull request is required" "reason: pr_required: " "$OUT"
-assert_equals "no PR: no policy or file read" "0" "$(grep -c '^policy \|^file ' "$LOG")"
+assert_equals "no PR: no policy or file read" "0" "$(grep -c '^policy \|^file \|^tip ' "$LOG")"
 assert_equals "no PR: current-branch query"  "pr view --json number,headRefOid,url,baseRefName" "$(grep '^pr ' "$LOG" | head -1 | cut -c4-)"
 assert_equals "no PR: no page requested"     "0" "$(_gql_lines)"
 # Any other failure of the current-branch lookup is not pr_required.
@@ -848,7 +864,8 @@ _case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-base"
 jq '.baseRefName = "release/1.0"' "${WORK}/rq-base/prview.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rq-base/prview.json"
 _run "${WORK}/rq-base" 7
 assert_equals "base with a slash: rules path encoded" "1" "$(grep -c '^rules host=github.com path=repos/acme/widgets/rules/branches/release%2F1.0?per_page=100 ' "$LOG")"
-assert_equals "base with a slash: ref qualified" "1" "$(grep -c 'ref=refs/heads/release/1.0$' "$LOG")"
+assert_equals "base with a slash: ref qualified" "1" "$(grep -c '^policy .*ref=refs/heads/release/1.0$' "$LOG")"
+assert_equals "base with a slash: tip re-read qualified" "1" "$(grep -c '^tip .*ref=refs/heads/release/1.0$' "$LOG")"
 _pol "${WORK}/rq-base" null null "release/1.0"
 jq '.data.repository.ref = null' "${WORK}/rq-base/policy.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rq-base/policy.json"
 _run "${WORK}/rq-base" 7
@@ -1147,6 +1164,36 @@ rm -f "${WORK}/rp-local/file.json"; mkdir -p "${WORK}/rp-local"
 jq -n --arg o "$TIP0" '{data:{repository:{commit:{__typename:"Commit", oid:$o}, base:null, head:null}}}' > "${WORK}/rp-local/file.json"
 assert_equals "no policy file: hosted, no age" '{"mode":"hosted","max_age_minutes":null}' \
     "$(_rpout "${WORK}/rp-local" | jq -c '{mode, max_age_minutes}')"
+
+# The base tip is read again at the end (review of #470): a base branch that
+# advanced during the read could otherwise report evidence under a replaced policy.
+_run "${REAL}/pass" 461
+assert_equals "stub tip answer has the real response's shape (tip-envelope.json, captured 2026-12-04)" \
+    "$(jq -c '[paths]' "${REAL}/tip-envelope.json")" \
+    "$(STUB_LOG=/dev/null STUB_CASE="${REAL}/pass" PATH="${STUB}:${PATH}" gh api graphql -f tipref=refs/heads/main | jq -c '[paths]')"
+assert_equals "tip re-read: once, for the base ref" \
+    "tip host=github.com owner=dkpapadopoulos name=auto-claude-skills ref=refs/heads/main" "$(grep '^tip ' "$LOG")"
+assert_equals "tip re-read: after the head re-check" "pr-recheck tip" "$(grep -oE '^(pr-recheck|tip) ' "$LOG" | tr -d ' ' | tr '\n' ' ' | sed 's/ $//')"
+mkdir -p "${WORK}/tipmoved"; cp "${REAL}/pass/"*.json "${WORK}/tipmoved/"
+_relpol "${WORK}/tipmoved" $'version: 1\nchecks:\n  additional:\n    - context: Done Gates\n      app_id: 15368\n'
+jq '.data.repository.ref.target.oid = "0123456789abcdef0123456789abcdef01234567"' "${REAL}/tip-envelope.json" > "${WORK}/tipmoved/tip.json"
+_run "${WORK}/tipmoved" 461
+assert_equals "tip moved: unavailable" "result: unavailable" "$(_first)"
+assert_contains "tip moved: says to read again" \
+    "reason: the base branch main moved during the read: 874a333fdc208920565f795258667e5b57158a1c -> 0123456789abcdef0123456789abcdef01234567; read the checks again" "$OUT"
+rm -f "${WORK}/tipmoved/tip.json"
+_run "${WORK}/tipmoved" 461
+assert_equals "tip unchanged: the same case passes" "result: passed" "$(_first)"
+STUB_TIPQ_RC=1 STUB_TIPQ_ERR="HTTP 502" _run "${WORK}/tipmoved" 461
+assert_equals "tip re-read failed: unavailable" "result: unavailable" "$(_first)"
+assert_contains "tip re-read failed: reason" "reason: the base branch tip could not be read again: gh api graphql exited 1: HTTP 502" "$OUT"
+for _tj in '{"data":{"repository":{"ref":null}}}' '{"errors":[{"message":"x"}],"data":null}' '{"data":{"repository":{"ref":{"name":"main","target":{"__typename":"Tree","oid":"0123456789abcdef0123456789abcdef01234567"}}}}}' '{"data":{"repository":{"ref":{"name":"other","target":{"__typename":"Commit","oid":"874a333fdc208920565f795258667e5b57158a1c"}}}}}' '[]'; do
+    printf '%s\n' "$_tj" > "${WORK}/tipmoved/tip.json"
+    _run "${WORK}/tipmoved" 461
+    assert_equals "tip re-read unreadable (${_tj}): unavailable" "result: unavailable" "$(_first)"
+    assert_contains "tip re-read unreadable (${_tj}): reason" "reason: the base branch tip could not be read again" "$OUT"
+done
+rm -f "${WORK}/tipmoved/tip.json"
 
 # The base tip's .verify.yml blob id is read in the same query (fifth slice), and
 # the parser passes it on: an id for a Blob, null for nothing, a Tree or a Commit.
