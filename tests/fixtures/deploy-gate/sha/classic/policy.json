@@ -1,1 +1,1 @@
-{"data":{"repository":{"ref":{"name":"trunk","refUpdateRule":{"requiredStatusCheckContexts":["build (macos-latest)","build (ubuntu-latest)","build (windows-latest)"]},"branchProtectionRule":null}}}}
+{"data":{"repository":{"ref":{"name":"trunk","target":{"__typename":"Commit","oid":"9171e63e7e6028db976bd064d9f65ce62c93d2ff"},"refUpdateRule":{"requiredStatusCheckContexts":["build (macos-latest)","build (ubuntu-latest)","build (windows-latest)"]},"branchProtectionRule":null}}}}

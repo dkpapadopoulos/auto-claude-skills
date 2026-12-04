@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`deploy-gate` reads a repository release policy from the base branch tip and no longer passes vacuously** (#462, fourth slice; `skills/deploy-gate/scripts/reported-checks.sh`, new `skills/deploy-gate/scripts/release-policy.jq`, `skills/deploy-gate/SKILL.md`; openspec `deploy-gate-release-policy`). Before this, a head whose checks all passed with nothing required read as `passed`, and a repository could not declare the checks a release needs.
+  - **`.release-policy.yml`:** `version: 1` with `checks.additional: [{context, app_id}]`. An `app_id` of null accepts any source and must be stated explicitly.
+    - The file is read from the base branch tip, pinned to the commit the base ref returned, and that SHA is printed. It is never read from the PR head or the merge base.
+    - If the PR's copy differs, the output says so and the copy is not applied.
+    - A missing file means hosted verification with no additional checks.
+  - **Strict parsing** in a documented YAML subset; a Bash 3.2 + jq helper has no YAML library. Anything outside the subset is a configuration error naming the line:
+    - tabs, flow collections, anchors and multi-line values;
+    - any control or invisible character (YAML 1.1 reads U+2028 as a line break, so a comment could otherwise hide a key);
+    - unquoted values YAML would not read as text, such as `on` or `07`;
+    - unknown keys, other versions, invalid app ids and duplicate contexts.
+    - `verification.mode: local` is refused until local release evidence is evaluated.
+  - **Union:** declared checks join the discovered ones, one requirement per distinct (context, source) pair. A declaration never relaxes an app pin GitHub imposes.
+  - **New result `unconfigured` (exit 1, "no release-check policy configured"):** it replaces a pass when nothing is required (no context discovered or declared, and no required-workflow or code-scanning rule). Failed, pending and skipped results are unchanged. `absent` keeps exit 2 and now says that no policy is configured.
+  - **Clearer failure reasons:**
+    - A failed read of the base ref, the rules or the policy file reads "required-check discovery unavailable", never "no policy".
+    - A branch without a PR gets the reason `pr_required`.
+  - The verdict ceiling stays "release readiness unverified". Local release evidence (slice 5) and test-merge-commit statuses are still open.
 - **`deploy-gate` reports the required contexts of the base branch and the head's evidence for each** (#462, third slice; `skills/deploy-gate/scripts/reported-checks.sh`, `skills/deploy-gate/SKILL.md`; openspec `deploy-gate-required-contexts`). Until now a required check that never reported was invisible, so "reported PR checks passed" could sit next to a missing required check.
   - **Where the required contexts come from:**
     - **Rulesets** from `repos/O/R/rules/branches/<base>`, every page. This covers all applicable active rules, including organization rules, each with an optional pinned app.

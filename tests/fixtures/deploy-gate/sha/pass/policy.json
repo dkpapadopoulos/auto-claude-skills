@@ -1,1 +1,1 @@
-{"data":{"repository":{"ref":{"name":"main","refUpdateRule":null,"branchProtectionRule":null}}}}
+{"data":{"repository":{"ref":{"name":"main","target":{"__typename":"Commit","oid":"874a333fdc208920565f795258667e5b57158a1c"},"refUpdateRule":null,"branchProtectionRule":null}}}}

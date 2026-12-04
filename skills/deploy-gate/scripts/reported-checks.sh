@@ -29,8 +29,23 @@
 #      next.js, docs, TypeScript and uv), so both are read. The rules endpoint
 #      returns no rules, not an error, for a branch that does not exist, so the
 #      GraphQL ref also confirms the base exists.
-#   5. The PR head and base are read again through the same identity; if either
+#   5. The repository release policy (fourth slice): `.release-policy.yml` at the
+#      base branch TIP, pinned to the tip commit the base ref returned in step 4,
+#      read with FILE_QUERY together with the head's copy (by blob id only). It is
+#      never read from the PR head or the merge base, so a PR cannot change the
+#      policy it is judged by; a head copy that differs is reported, not applied.
+#      A missing file means hosted verification and no additional checks. The
+#      file is parsed by release-policy.jq (next to this script) in a strict,
+#      documented YAML subset; anything else is a configuration error.
+#   6. The PR head and base are read again through the same identity; if either
 #      moved, the result is `unavailable`.
+#
+# The requirements are the union of the contexts discovered in step 4 and those
+# the release policy declares, one per distinct (context, source) pair, so a
+# declaration never weakens or replaces a pin GitHub imposes. When nothing is
+# required (no context discovered or declared, and no required-workflow or
+# code-scanning rule), a result that would otherwise be `passed` is
+# `unconfigured`: an empty set never passes.
 #
 # Each required context keeps its source constraint: any source, one app, or
 # unknown (a classic context known only by name, which is NOT any source). Check
@@ -72,7 +87,9 @@
 #
 # Exit status (stdout always starts with `result: <word>`):
 #   0  passed       at least one reported check succeeded and none blocks, and
-#                   every required context has passing head evidence; skipped and
+#                   something is required (a context discovered or declared, or a
+#                   required-workflow or code-scanning rule), and every required
+#                   context has passing head evidence; skipped and
 #                   neutral ones are listed by name and do not block. A context
 #                   known only by name (source unknown) passes as
 #                   `passed-by-name`: its source is not checked
@@ -84,20 +101,28 @@
 #      missing      a required context has no eligible evidence on the head
 #                   commit (also: only another app reported it); a missing
 #                   context is not hidden by unrelated running checks
-#   2  absent       the head commit has no reported checks and no required
-#                   context was discovered
+#      unconfigured the result would be passed, but nothing is required: no
+#                   release-check policy is configured that this viewer can see
+#   2  absent       the head commit has no reported checks and nothing is
+#                   required (so no release-check policy is configured either)
 #   3  unavailable  could not determine: gh or jq missing, a bad argument, a
-#                   failed query (auth, network, rate limit, no PR for this
-#                   branch), a commit that could not be read, inconsistent pages,
-#                   a head or base that moved during the read, more than 2,000
-#                   checks, a base branch or rules that could not be read, a
-#                   required context that cannot be attributed to its app, or a
-#                   value this script does not recognise
+#                   failed query (auth, network, rate limit), no PR for this
+#                   branch (reason `pr_required`), a commit that could not be
+#                   read, inconsistent pages, a head or base that moved during
+#                   the read, more than 2,000 checks, a base branch, rules or
+#                   release policy that could not be read ("required-check
+#                   discovery unavailable"), an invalid release policy ("release
+#                   policy invalid"), a required context that cannot be
+#                   attributed to its app, or a value this script does not
+#                   recognise
 # Then `pr:`, `head:`, `base:`, `surface:`, one `check: <outcome> <kind> <name>`
-# line per reported check, `policy:` (sources read and how much was visible), one
+# line per reported check, `policy:` (sources read and how much was visible),
+# `release-policy:` (the base tip SHA and what the file declares), a
+# `release-policy-change:` line when the PR's copy differs, one
 # `required: <evidence> <context> (<source>; via <sources>)` line per required
 # context, `required-head:` (a summary), and `reason:` when there is one.
-# Headline order: failed, unavailable, missing, pending, skipped, absent, passed.
+# Headline order: failed, unavailable, missing, then (when nothing is required)
+# absent or unconfigured, then pending, skipped, passed.
 #
 # Check NAMES may repeat and are counted separately, never merged: a check run
 # and a commit status with the same name are both required when that name is
@@ -165,6 +190,7 @@ POLICY_QUERY='query($owner:String!,$name:String!,$ref:String!){
   repository(owner:$owner,name:$name){
     ref(qualifiedName:$ref){
       name
+      target{__typename oid}
       refUpdateRule{requiredStatusCheckContexts}
       branchProtectionRule{requiresStatusChecks requiredStatusChecks{context app{databaseId}}}
     }
@@ -172,7 +198,25 @@ POLICY_QUERY='query($owner:String!,$name:String!,$ref:String!){
 }
 '
 
+# The release-policy file query, also kept in tests/fixtures/deploy-gate/sha/FILE.graphql.
+# `commit` confirms the tip; `base` is the file at the tip; `head` is the PR copy
+# (its blob id only, for the change report). Repository.object(expression:) is
+# used rather than Commit.file(path:), which older GitHub Enterprise Servers may
+# not serve; a symbolic link therefore reads as its link text and is refused by
+# the parser.
+FILE_QUERY='query($owner:String!,$name:String!,$oid:GitObjectID!,$at:String!,$pr:String!){
+  repository(owner:$owner,name:$name){
+    commit:object(oid:$oid){__typename oid}
+    base:object(expression:$at){__typename ... on Blob{oid byteSize isBinary isTruncated text}}
+    head:object(expression:$pr){__typename oid}
+  }
+}
+'
+
 MAX_PAGES=20
+
+RP_JQ="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/release-policy.jq"
+[ -r "$RP_JQ" ] || _unavailable "release-policy.jq is missing next to this script; reinstall the plugin"
 
 TMPD="$(mktemp -d "${TMPDIR:-/tmp}/reported-checks.XXXXXX")" || _unavailable "could not create a temporary directory"
 trap 'rm -rf "$TMPD"' EXIT
@@ -192,6 +236,11 @@ fi
 GH_RC=$?
 if [ "$GH_RC" -ne 0 ]; then
     MSG="$(_gh_reason)"
+    # Only gh's own "no pull requests found" for the current branch is pr_required;
+    # an outage, or a named PR that cannot be read, keeps the plain reason.
+    if [ -z "$PR" ] && grep -q 'no pull requests found' "$ERRF" 2>/dev/null; then
+        _unavailable "pr_required: this branch has no pull request; release evidence is read through a pull request, and repositories that release without one are not served yet (gh: ${MSG:-no message})"
+    fi
     _unavailable "gh pr view exited ${GH_RC}: ${MSG:-no message}"
 fi
 
@@ -298,13 +347,14 @@ EOF
     CURSOR="$PCURSOR"
 done
 
-# --- 3. the base branch: classic protection, through its ref ---------------------
+# --- 3. the base branch: classic protection and its tip, through its ref ----------
+DISC="required-check discovery unavailable"
 gh api graphql --hostname "$HOST" -f owner="$OWNER" -f name="$NAME" -f ref="refs/heads/${BASE}" \
     -f query="$POLICY_QUERY" < /dev/null > "${TMPD}/policy.json" 2>"$ERRF"
 GH_RC=$?
 if [ "$GH_RC" -ne 0 ]; then
     MSG="$(_gh_reason)"
-    _unavailable "the base branch policy could not be read: gh api graphql exited ${GH_RC}: ${MSG:-no message}"
+    _unavailable "${DISC}: the base branch policy could not be read: gh api graphql exited ${GH_RC}: ${MSG:-no message}"
 fi
 V="$(jq -rs --arg base "$BASE" "${JQ_STRIP}"'
   def ctxs: type == "array" and all(.[]; type == "string");
@@ -316,19 +366,44 @@ V="$(jq -rs --arg base "$BASE" "${JQ_STRIP}"'
       elif .data.repository.ref == null then "bad the base branch \($base | strip | .[0:255]) was not found"
       else .data.repository.ref as $r
         | if $r.name != $base then "bad the base branch returned is not \($base | strip | .[0:255])"
+          elif ($r.target | type) != "object" or $r.target.__typename != "Commit" or ($r.target.oid | type) != "string"
+               or ($r.target.oid | test("\\A[0-9a-f]{40}\\z") | not) then "bad the base branch tip is not a commit"
           elif $r.refUpdateRule != null and ($r.refUpdateRule.requiredStatusCheckContexts | ctxs | not) then "bad the classic rule names are unreadable"
           elif $r.branchProtectionRule != null and (($r.branchProtectionRule.requiresStatusChecks | type) != "boolean"
                or ($r.branchProtectionRule.requiredStatusChecks | type) != "array"
                or ($r.branchProtectionRule.requiredStatusChecks | all(.[]; (.context | type) == "string"
                     and (.app == null or ((.app | type) == "object" and (.app.databaseId | type) == "number"))) | not)) then "bad the classic rule is unreadable"
-          else "ok" end
+          else "ok \($r.target.oid)" end
       end
     end
 ' "${TMPD}/policy.json" 2>/dev/null)"
 case "$V" in
+    "ok "*) TIP="${V#ok }" ;;
+    "bad "*) _unavailable "${DISC}: base branch policy: ${V#bad }" ;;
+    *) _unavailable "${DISC}: the base branch policy could not be read" ;;
+esac
+
+# --- 3b. the release policy, at the tip just read -----------------------------------
+gh api graphql --hostname "$HOST" -f owner="$OWNER" -f name="$NAME" -f oid="$TIP" \
+    -f at="${TIP}:.release-policy.yml" -f pr="${SHA}:.release-policy.yml" \
+    -f query="$FILE_QUERY" < /dev/null > "${TMPD}/file.json" 2>"$ERRF"
+GH_RC=$?
+if [ "$GH_RC" -ne 0 ]; then
+    MSG="$(_gh_reason)"
+    _unavailable "${DISC}: the release policy could not be read: gh api graphql exited ${GH_RC}: ${MSG:-no message}"
+fi
+jq -s --arg tip "$TIP" "${JQ_STRIP} $(cat "$RP_JQ")" "${TMPD}/file.json" > "${TMPD}/relpol.json" 2>/dev/null \
+    || _unavailable "${DISC}: the release policy could not be read"
+V="$(jq -r --arg base "$BASE" --arg tip "$TIP" --arg disc "$DISC" "${JQ_STRIP}"'
+  if (type == "object") and (.bad | type) == "string" then
+    if .invalid then "bad release policy invalid: .release-policy.yml on \($base | strip | .[0:255]) at \($tip): \(.bad | strip | .[0:300])"
+    else "bad \($disc): the release policy could not be read: \(.bad | strip | .[0:300])" end
+  elif (type == "object") and (.present | type) == "boolean" and .mode == "hosted" and (.additional | type) == "array" then "ok"
+  else "bad \($disc): the release policy could not be read" end' "${TMPD}/relpol.json" 2>/dev/null)"
+case "$V" in
     ok) ;;
-    "bad "*) _unavailable "base branch policy: ${V#bad }" ;;
-    *) _unavailable "the base branch policy could not be read" ;;
+    "bad "*) _unavailable "${V#bad }" ;;
+    *) _unavailable "${DISC}: the release policy could not be read" ;;
 esac
 
 # --- 4. the base branch: rulesets, every page --------------------------------------
@@ -338,7 +413,7 @@ gh api --hostname "$HOST" "repos/${OWNER}/${NAME}/rules/branches/${ENC_BASE}?per
 GH_RC=$?
 if [ "$GH_RC" -ne 0 ]; then
     MSG="$(_gh_reason)"
-    _unavailable "the branch rules could not be read: gh api exited ${GH_RC}: ${MSG:-no message}"
+    _unavailable "${DISC}: the branch rules could not be read: gh api exited ${GH_RC}: ${MSG:-no message}"
 fi
 V="$(jq -rs '
   (if length != 1 then {bad: "the rules response was not exactly one JSON document"} else {doc: .[0]} end)
@@ -354,8 +429,8 @@ V="$(jq -rs '
 ' "${TMPD}/rules.json" 2>/dev/null)"
 case "$V" in
     ok) ;;
-    "bad "*) _unavailable "branch rules: ${V#bad }" ;;
-    *) _unavailable "the branch rules could not be read" ;;
+    "bad "*) _unavailable "${DISC}: branch rules: ${V#bad }" ;;
+    *) _unavailable "${DISC}: the branch rules could not be read" ;;
 esac
 
 # --- 5. the head and base, read again through the same identity ---------------------
@@ -387,6 +462,7 @@ esac
 # `strip` (defined above, shared with the `reason:` line) removes them and `clean`
 # caps their length.
 REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg base "$BASE" --arg pages "$PAGE" --arg absent "$ABSENT" --arg total "${TOTAL:-0}" \
+    --arg tip "$TIP" --slurpfile relpol "${TMPD}/relpol.json" \
     --slurpfile policy "${TMPD}/policy.json" --slurpfile rules "${TMPD}/rules.json" "${JQ_STRIP}"'
   def clean: if type == "string" then strip | .[0:120] else "" end;
   def oneof($xs): . as $v | any($xs[]; . == $v);
@@ -473,20 +549,29 @@ REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg base "$BASE" --arg page
        {reqs: [$ref.refUpdateRule.requiredStatusCheckContexts[] | {context: ., src: "unknown", via: "classic-names"}],
         cov: "names only (\(plural($ref.refUpdateRule.requiredStatusCheckContexts | length; "context")), as shown to this viewer)"}
      else {reqs: [], cov: "none visible to this viewer"} end) as $classic
-  | [($rsreq + $classic.reqs) | group_by([.context, .src])[]
+  # Declared in the release policy at the base tip: added, never merged into a
+  # different source, so a declared any never relaxes a discovered pin.
+  | ($relpol[0]) as $rp
+  | [$rp.additional[] | {context, src: (if .app_id == null then "any" else "app:\(.app_id)" end), via: "release policy"}] as $dreq
+  | [($rsreq + $classic.reqs + $dreq) | group_by([.context, .src])[]
      | {context: .[0].context, src: .[0].src, via: (map(.via) | unique | join(", "))}] as $reqs
   | [$reqs[] | . + {state: evidence($nodes)}] as $ev
   | ($ev | map(.state)) as $rs
   | ([$rl[] | select(.type == "merge_queue")] | length > 0) as $mq
   | ([$rl[] | select(.type == "workflows")] | length > 0) as $wf
   | ([$rl[] | select(.type == "code_scanning")] | length > 0) as $cs
+  | (($reqs | length) == 0 and ($wf | not) and ($cs | not)) as $nothing
   | (if $inconsistent != "" then "unavailable"
      elif $reported == "failed" or ($rs | index("failed")) then "failed"
      elif $reported == "unavailable" or ($rs | index("source-unverified")) or ($rs | index("unknown")) then "unavailable"
      elif ($rs | index("missing")) or ($rs | index("source-mismatch")) then "missing"
      elif $reported == "absent" and ($wf or $cs) then "missing"
      elif $reported == "pending" or ($rs | index("pending")) then "pending"
+     elif $reported == "passed" and $nothing then "unconfigured"
      else $reported end) as $result
+  | (if $rp.present then "version 1, \(plural($rp.additional | length; "additional check"))"
+     else "no .release-policy.yml (hosted verification, no additional checks)" end) as $rptext
+  | "no release-check policy configured that this viewer can see: no ruleset or classic context is required (classic policy \($classic.cov)), no required-workflow or code-scanning rule applies, and the release policy on \($base | clean) at \($tip) declares no check" as $nopolicy
   | ([["missing","source-mismatch","source-unverified","unknown","failed","pending"][] as $k
       | ($rs | map(select(. == $k)) | length) as $n | select($n > 0) | "\($n) \($k)"] | join(", ")) as $gaps
   | "result: \($result)",
@@ -496,13 +581,17 @@ REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg base "$BASE" --arg page
     "surface: checks reported for commit \($sha) of PR #\($num), read page by page by that commit SHA (\($pages) page(s)); not an atomic snapshot; how GitHub itself evaluates required checks (event eligibility, the latest suite per workflow) and statuses on the test merge commit are not evaluated",
     (if $inconsistent != "" then empty else ($checks[] | "check: \(.o) \(.k) \(.l)") end),
     "policy: base \($base | clean); rulesets: \(plural($rsreq | length; "required context")); classic: \($classic.cov); merge queue: \(if $mq then "present, not evaluated" else "none" end); required workflows: \(if $wf then "present, not evaluated" else "none" end); code scanning: \(if $cs then "present, not evaluated" else "none" end)",
+    "release-policy: base \($base | clean) at \($tip): \($rptext)",
+    (if $rp.head == "same" then empty
+     else "release-policy-change: the pull request \(if $rp.head == "added" then "adds" elif $rp.head == "removed" then "removes" else "changes" end) .release-policy.yml; only the copy on \($base | clean) at \($tip) applies, until the change lands there" end),
     ($ev[] | "required: \(.state) \(.context | clean) (\(.src | srctext); via \(.via))"),
-    (if ($ev | length) == 0 then "required-head: none discovered; classic policy \($classic.cov)"
+    (if ($ev | length) == 0 then "required-head: none discovered; classic policy \($classic.cov); release policy declares none"
      elif ($rs | all(. == "passed" or . == "passed-by-name")) then "required-head: all passed (\($ev | length) of \($ev | length)\(([$rs[] | select(. == "passed-by-name")] | length) as $k | if $k > 0 then "; \($k) by name only, source not checked" else "" end))"
      else "required-head: incomplete (\($gaps))" end),
     (if $inconsistent != "" then "reason: the pages were inconsistent: \($inconsistent)"
      elif $result == "passed" then "reason: reported PR checks passed (this is not release readiness); \(if ($ev | length) == 0 then "no required context discovered" else "every required context has passing head evidence\(if ($rs | index("passed-by-name")) then " (some by name only; their source is not checked)" else "" end)" end)"
-     elif $result == "absent" then "reason: no checks are reported on this commit and no required context was discovered; absent is not green"
+     elif $result == "unconfigured" then "reason: \($nopolicy); every reported check passed or was skipped, but with nothing required that is not a pass"
+     elif $result == "absent" then "reason: no checks are reported on this commit, and \($nopolicy); absent is not green"
      elif $result == "skipped" then "reason: every reported check was skipped or neutral, so nothing ran on this commit"
      elif $result == "missing" and (($rs | index("missing")) or ($rs | index("source-mismatch"))) then "reason: a required context has no eligible evidence on the head commit"
      elif $result == "missing" then "reason: a required-workflow or code-scanning rule applies to the base branch, but nothing reported on the head commit"
@@ -516,7 +605,7 @@ REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg base "$BASE" --arg page
 printf '%s\n' "$REPORT"
 case "$(printf '%s\n' "$REPORT" | head -1)" in
     "result: passed")      exit 0 ;;
-    "result: failed"|"result: pending"|"result: skipped"|"result: missing") exit 1 ;;
+    "result: failed"|"result: pending"|"result: skipped"|"result: missing"|"result: unconfigured") exit 1 ;;
     "result: absent")      exit 2 ;;
     *)                     exit 3 ;;
 esac
