@@ -101,7 +101,7 @@ assert_not_contains "override example does not gate on plain gh pr checks" \
 
 section "deploy-gate local release evidence (#462 slice 5)"
 assert_contains "the writer flag is named" "verify-and-record.sh --release --policy-base" "$content"
-assert_contains "wait on the file"                "wait for the record file, not the process" "$content"
+assert_contains "wait on the rewritten file"      "wait until the record file is rewritten (its \`finished_at\` changes), not for the process" "$content"
 assert_contains "consistency, not authenticity"   "evidence consistency, not authenticity" "$content"
 assert_contains "untracked artifacts remedy"      "add them to .gitignore" "$content"
 assert_contains "report local lines verbatim"     "Report the \`local-gate:\` and \`local-gate-reason:\` lines verbatim" "$content"

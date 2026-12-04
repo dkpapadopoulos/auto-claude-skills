@@ -9,6 +9,8 @@
 #   --arg vy    the base tip's .verify.yml blob id, or ""
 #   --arg rpb   the base tip's .release-policy.yml blob id
 #   --arg tip   the base tip SHA;  --arg base  the base branch name
+#   --arg baserel  how the record's policy base relates to the tip in this clone:
+#               same | ancestor | not | unknown | "" (no readable base in the record)
 #   --argjson max  max_age_minutes;  --argjson now  the clock, epoch seconds
 # Output: {state: passed|failed|missing|unavailable, reason: string|null,
 #          base_moved: bool, finished_at: string|null, policy_base: string|null,
@@ -18,7 +20,9 @@
 # fails (openspec/changes/deploy-gate-local-evidence/design.md, section 3):
 #   1. one JSON object: schema 2, purpose release, full declared gate, verify-yml
 #   2. candidate == PR head == local HEAD == HEAD at the end of the run
-#   3. .verify.yml and .release-policy.yml blob ids == those at today's base tip
+#   3. the record's base is today's tip or an ancestor of it (else a policy base at
+#      the PR head would have made the gate-gaming diff empty), and the .verify.yml
+#      and .release-policy.yml blob ids equal those at today's base tip
 #   4. the tree was clean at the start and at the end
 #   5. valid UTC times, start <= finish <= now, age <= max_age_minutes
 #   6. declared non-empty, every declared command passed, none failed or unverified
@@ -44,6 +48,7 @@ def minus($b): [.[] | select(. as $x | ($b | any(.[]; . == $x)) | not)];
   elif $kind == "notfile" then r("unavailable"; "the release record is not a regular file")
   elif $kind == "big" then r("unavailable"; "the release record is larger than 64 KB")
   elif $where != null then $where
+  elif $vy == "" then r("missing"; "\($base | txt) at \($tip) has no .verify.yml, so no declared gate can be matched") + {show_run: false}
   elif $kind == "none" then r("missing"; "no release record for \($head)") + {show_run: true}
   elif length != 1 or (.[0] | type) != "object" then r("unavailable"; "the release record could not be read: it is not exactly one JSON object")
   else .[0] as $rec
@@ -58,10 +63,13 @@ def minus($b): [.[] | select(. as $x | ($b | any(.[]; . == $x)) | not)];
     | if ($bad | length) > 0 then r("unavailable"; "the release record could not be read: \($bad[0]) has the wrong type")
       else
         ($rec.policy_base_sha != $tip) as $moved
-      | {base_moved: $moved, finished_at: ($rec.finished_at | txt), policy_base: $rec.policy_base_sha, show_run: false} as $meta
+      | {base_moved: ($moved and $baserel == "ancestor"), finished_at: ($rec.finished_at | txt), policy_base: $rec.policy_base_sha} as $meta
       | (if $rec.candidate_sha != $head then r("missing"; "the release record is for \($rec.candidate_sha), not the PR head \($head)")
          elif $rec.head_after != $rec.candidate_sha then r("missing"; "HEAD moved during the release run (\($rec.candidate_sha) -> \($rec.head_after)); run it again on a settled HEAD")
-         elif $vy == "" then r("missing"; "\($base | txt) at \($tip) has no .verify.yml, so no declared gate can be matched")
+         elif $moved and $baserel == "unknown" then
+           r("missing"; "\($base | txt) is at \($tip), not the release run's base \($rec.policy_base_sha), and this clone cannot show that the run's base is an ancestor of it; fetch the base branch, then run deploy-gate again") + {show_run: false}
+         elif $moved and $baserel != "ancestor" then
+           r("missing"; "the release record's base \($rec.policy_base_sha) is not an ancestor of \($base | txt) at \($tip); run the release with --policy-base \($tip)")
          elif $rec.verify_yml_blob != $vy then r("missing"; ".verify.yml on \($base | txt) at \($tip) is not the one the release run used (it ran against \($rec.policy_base_sha)); run the release again")
          elif $rec.release_policy_blob != $rpb then r("missing"; ".release-policy.yml on \($base | txt) at \($tip) is not the one the release run used (it ran against \($rec.policy_base_sha)); run the release again")
          elif $rec.tree_clean_start != true then r("missing"; "the release run did not start from a clean tree")
@@ -83,5 +91,8 @@ def minus($b): [.[] | select(. as $x | ($b | any(.[]; . == $x)) | not)];
       end
     end
   end
+# The writer command is offered for every missing state it can fix: not for a wrong
+# checkout, a tip with no .verify.yml, or a base this clone has not fetched.
 | {state, reason: (.reason // null), base_moved: (.base_moved // false), finished_at: (.finished_at // null),
-   policy_base: (.policy_base // null), show_run: (.show_run // false)}
+   policy_base: (.policy_base // null),
+   show_run: (if has("show_run") then .show_run else .state == "missing" end)}

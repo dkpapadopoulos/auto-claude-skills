@@ -1379,10 +1379,13 @@ mv "${WORK}/rec.saved" "$(LGREC)"
 cp "$(LGREC)" "${WORK}/rec.good"
 _restore() { cp "${WORK}/rec.good" "$(LGREC)"; }
 
-# Configuration binding: the blobs at today's tip must match the run's.
-NEWTIP=fedcba9876543210fedcba9876543210fedcba98
-jq --arg t "$NEWTIP" '.data.repository.ref.target.oid = $t' "${WORK}/lgc-none/policy.json" > "${WORK}/x"
-mkdir -p "${WORK}/lgc-moved"; cp "${WORK}/lgc-none/"*.json "${WORK}/lgc-moved/"; mv "${WORK}/x" "${WORK}/lgc-moved/policy.json"
+# Configuration binding: the blobs at today's tip must match the run's, and the
+# run's base must be today's tip or an ancestor of it (review fix: a policy base
+# at the PR head made the gate-gaming diff empty and read as "base moved").
+( cd "$LGR" && git checkout -q main && echo later > later.txt && git add later.txt && git commit -qm later && git checkout -q feat ) >/dev/null 2>&1
+NEWTIP="$(git -C "$LGR" rev-parse main)"
+mkdir -p "${WORK}/lgc-moved"; cp "${WORK}/lgc-none/"*.json "${WORK}/lgc-moved/"
+jq --arg t "$NEWTIP" '.data.repository.ref.target.oid = $t' "${WORK}/lgc-none/policy.json" > "${WORK}/lgc-moved/policy.json"
 _relpol "${WORK}/lgc-moved" "$LGPOL" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
 _lrun "${WORK}/lgc-moved" 7
 assert_equals "LG-base-moved: same blobs pass" "result: passed" "$(_first)"
@@ -1392,18 +1395,45 @@ _relpol "${WORK}/lgc-moved" "$LGPOL" same 0123456789abcdef0123456789abcdef012345
 _lrun "${WORK}/lgc-moved" 7
 assert_equals "LG-blob-verify: missing" "result: missing" "$(_first)"
 assert_contains "LG-blob-verify: names .verify.yml" "local-gate-reason: .verify.yml on main at ${NEWTIP} is not the one the release run used" "$OUT"
+assert_equals "LG-blob-verify: prints the run line for today's tip" \
+    "local-gate-run: bash '${PROJECT_ROOT}/scripts/verify-and-record.sh' --release --policy-base ${NEWTIP}" "$(_lgline 'local-gate-run:')"
 _relpol "${WORK}/lgc-moved" "$LGPOL" same none
 _lrun "${WORK}/lgc-moved" 7
 assert_contains "LG-blob-verify: no .verify.yml at the tip" "local-gate-reason: main at ${NEWTIP} has no .verify.yml" "$OUT"
+assert_equals "LG-blob-verify: no .verify.yml, no run line (the writer would refuse)" "" "$(_lgline 'local-gate-run:')"
+mv "$(LGREC)" "${WORK}/rec.saved"
+_lrun "${WORK}/lgc-moved" 7
+assert_contains "LG-no-verify-no-record: the real blocker is named first" "local-gate-reason: main at ${NEWTIP} has no .verify.yml" "$OUT"
+assert_equals "LG-no-verify-no-record: no run line" "" "$(_lgline 'local-gate-run:')"
+mv "${WORK}/rec.saved" "$(LGREC)"
 _relpol "${WORK}/lgc-moved" "$(printf '%s  max_age_minutes: 60\n' "$LGPOL")" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
 _lrun "${WORK}/lgc-moved" 7
 assert_equals "LG-blob-policy: missing" "result: missing" "$(_first)"
 assert_contains "LG-blob-policy: names .release-policy.yml" "local-gate-reason: .release-policy.yml on main at ${NEWTIP} is not the one the release run used" "$OUT"
+# A tip this clone does not have cannot be shown to descend from the run's base.
+FAKETIP=fedcba9876543210fedcba9876543210fedcba98
+mkdir -p "${WORK}/lgc-fake"; cp "${WORK}/lgc-none/"*.json "${WORK}/lgc-fake/"
+jq --arg t "$FAKETIP" '.data.repository.ref.target.oid = $t' "${WORK}/lgc-none/policy.json" > "${WORK}/lgc-fake/policy.json"
+_relpol "${WORK}/lgc-fake" "$LGPOL" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
+_lrun "${WORK}/lgc-fake" 7
+assert_equals "LG-base-unknown: missing" "result: missing" "$(_first)"
+assert_contains "LG-base-unknown: fetch the base" "local-gate-reason: main is at ${FAKETIP}, not the release run's base ${LGB}, and this clone cannot show that the run's base is an ancestor of it; fetch the base branch, then run deploy-gate again" "$OUT"
+assert_equals "LG-base-unknown: no run line" "" "$(_lgline 'local-gate-run:')"
+assert_equals "LG-base-unknown: no base-moved line" "" "$(_lgline 'local-gate-base-moved:')"
+# A record whose base is the PR head (or any commit that is not an ancestor of the tip).
+_tamper ".policy_base_sha = \"${LGH}\""
+_lrun "${WORK}/lgc-none" 7
+assert_equals "LG-base-not-ancestor: missing" "result: missing" "$(_first)"
+assert_contains "LG-base-not-ancestor: names the rule" "local-gate-reason: the release record's base ${LGH} is not an ancestor of main at ${LGB}; run the release with --policy-base ${LGB}" "$OUT"
+assert_equals "LG-base-not-ancestor: no base-moved line" "" "$(_lgline 'local-gate-base-moved:')"
+assert_contains "LG-base-not-ancestor: prints the run line" "local-gate-run: bash '" "$OUT"
+_restore
 
 # Tree cleanliness at the end of the run.
 _tamper '.tree_clean_end = false | .dirty_end_paths = ["build/out.bin", "cov.xml"]'
 _lrun "${WORK}/lgc-none" 7
 assert_equals "LG-dirty-end: missing" "result: missing" "$(_first)"
+assert_contains "LG-dirty-end: gets the run line" "local-gate-run: bash '" "$OUT"
 assert_contains "LG-dirty-end: lists paths and the remedy" \
     "local-gate-reason: the release run left the tree dirty: build/out.bin cov.xml; add them to .gitignore (or stop the gate leaving them), then run the release again" "$OUT"
 _restore; _tamper '.tree_clean_start = false'
@@ -1418,6 +1448,8 @@ assert_equals "LG-ts-age: exactly 60 minutes passes" "result: passed" "$(_first)
 RUN_NOW=$((FIN + 3601)) _lrun "${WORK}/lgc-none" 7
 assert_equals "LG-ts-age: 60 minutes and a second is missing" "result: missing" "$(_first)"
 assert_contains "LG-ts-age: names the limit" "local-gate-reason: the release record is older than 60 minutes" "$OUT"
+assert_equals "LG-ts-age: a stale record gets the run line" \
+    "local-gate-run: bash '${PROJECT_ROOT}/scripts/verify-and-record.sh' --release --policy-base ${LGB}" "$(_lgline 'local-gate-run:')"
 mkdir -p "${WORK}/lgc-age"; cp "${WORK}/lgc-none/"*.json "${WORK}/lgc-age/"
 _relpol "${WORK}/lgc-age" "$(printf '%s  max_age_minutes: 120\n' "$LGPOL")" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
 _tamper --arg x x '.'

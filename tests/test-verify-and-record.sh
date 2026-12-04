@@ -651,6 +651,14 @@ RH="$(git -C "$R42g" rev-parse HEAD)"; rm -f "$(_rec "$RH")"
 ( cd "$R42g" && /bin/bash "${VAR}" --release --policy-base "$RB" ) >/dev/null 2>&1 < /dev/null
 assert_file_exists "T42 an ignored file at start is not a refusal" "$(_rec "$RH")"
 
+# T46 (review): a policy base at or after HEAD would make the gate-gaming diff empty
+# (merge-base == HEAD reads clean), so the writer refuses it.
+R46="${TEST_HOME}/r46"; _relrepo "$R46" "$_TWO"
+_relrefuses "$R46" "T46 policy base is HEAD" --release --policy-base "$RH"
+assert_contains "T46 says it must be the base tip" "must be the base branch tip" "$_rr_err"
+( cd "$R46" && git checkout -q -b later && git commit -q --allow-empty -m later && git checkout -q feat ) >/dev/null 2>&1
+_relrefuses "$R46" "T46 policy base descends from HEAD" --release --policy-base "$(git -C "$R46" rev-parse later)"
+
 # T43: a gate that leaves an untracked file is recorded as not clean at the end.
 R43="${TEST_HOME}/r43"; _relrepo "$R43" 'substrate: local
 commands:

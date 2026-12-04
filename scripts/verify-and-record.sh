@@ -179,6 +179,10 @@ if [ "$RELEASE" = "true" ] || [ -n "$POLICY_BASE" ]; then
     REL_VY_BLOB="$(git -C "$ROOT" rev-parse --verify --quiet "${POLICY_BASE}:.verify.yml" 2>/dev/null)" || _rel_fail "could not read .verify.yml at the base ${POLICY_BASE}"
     REL_RP_BLOB="$(git -C "$ROOT" rev-parse --verify --quiet "${POLICY_BASE}:.release-policy.yml" 2>/dev/null)" || _rel_fail "could not read .release-policy.yml at the base ${POLICY_BASE}"
     git -C "$ROOT" rev-parse --verify --quiet HEAD >/dev/null 2>&1 || _rel_fail "HEAD does not resolve to a commit"
+    # A base at or after HEAD makes the gate-gaming diff (merge base ... HEAD) empty,
+    # which would read as clean whatever the branch did to its tests.
+    git -C "$ROOT" merge-base --is-ancestor HEAD "$POLICY_BASE" 2>/dev/null \
+        && _rel_fail "--policy-base ${POLICY_BASE} is HEAD or contains it; it must be the base branch tip that deploy-gate printed (its release-policy: line)"
     REL_VY="$(mktemp "${TMPDIR:-/tmp}/verify-and-record-base.XXXXXX")" || _rel_fail "could not create a temporary file"
     trap 'rm -f "${REL_VY:-}"' EXIT
     git -C "$ROOT" show "${POLICY_BASE}:.verify.yml" > "$REL_VY" 2>/dev/null || _rel_fail "could not read .verify.yml at the base ${POLICY_BASE}"

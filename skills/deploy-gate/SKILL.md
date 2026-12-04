@@ -77,7 +77,7 @@ Run each check. Report pass/fail with evidence. Do not block on warnings — rep
    - `local-gate-reason:`, the first rule that failed;
    - `local-gate-base-moved:` when the base has moved since the run but `.verify.yml` and `.release-policy.yml` are unchanged.
 
-   When it prints `local-gate-run:`, there is no record and this checkout is at the PR head. Run that exact line in the background, because the gate can take many minutes and calls over about two minutes are backgrounded; wait for the record file, not the process, then run the script again. If `local-gate-reason:` says this checkout is not at the PR head, check out the PR head and run the script again; never run the writer anywhere else.
+   When it prints `local-gate-run:`, there is no eligible record and this checkout is at the PR head. Run that exact line in the background, because the gate can take many minutes and calls over about two minutes are backgrounded; wait until the record file is rewritten (its `finished_at` changes), not for the process, then run the script again. If the reason says to fetch the base branch, fetch it and run the script again first. If `local-gate-reason:` says this checkout is not at the PR head, check out the PR head and run the script again; never run the writer anywhere else.
 
    The writer runs the commands `.verify.yml` declares at the base, not the PR's copy. It refuses to start on a dirty tree, and it records whether the gate left files behind. A gate that leaves untracked files that are not ignored never produces eligible evidence: add them to .gitignore. Report the `local-gate:` and `local-gate-reason:` lines verbatim.
 

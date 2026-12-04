@@ -494,7 +494,21 @@ if [ "$(jq -r '.mode' "${TMPD}/relpol.json" 2>/dev/null)" = "local" ]; then
         *) LG_NOW="$DEPLOY_GATE_NOW" ;;   # test seam: a fixed clock, digits only
     esac
     LG_IN=/dev/null; [ "$LG_KIND" = "ok" ] && LG_IN="$LG_REC"
-    jq -cs --arg kind "$LG_KIND" --arg head "$SHA" --arg local "$LG_LOCAL" --arg tip "$TIP" --arg base "$BASE" \
+    # How the record's base relates to today's tip, from this clone's history: the
+    # tip itself, an ancestor of it, not an ancestor, or unknown (either commit is
+    # missing here). A base that is not an ancestor never reads as "moved".
+    LG_BASEREL=""
+    if [ "$LG_KIND" = "ok" ]; then
+        LG_PB="$(jq -rs 'if length == 1 and (.[0] | type) == "object" and (.[0].policy_base_sha | type) == "string"
+                         and (.[0].policy_base_sha | test("\\A[0-9a-f]{40}\\z")) then .[0].policy_base_sha else "" end' "$LG_REC" 2>/dev/null)" || LG_PB=""
+        if [ -z "$LG_PB" ]; then :
+        elif [ "$LG_PB" = "$TIP" ]; then LG_BASEREL=same
+        elif ! git cat-file -e "${TIP}^{commit}" 2>/dev/null || ! git cat-file -e "${LG_PB}^{commit}" 2>/dev/null; then LG_BASEREL=unknown
+        elif git merge-base --is-ancestor "$LG_PB" "$TIP" 2>/dev/null; then LG_BASEREL=ancestor
+        else LG_BASEREL=not
+        fi
+    fi
+    jq -cs --arg kind "$LG_KIND" --arg head "$SHA" --arg local "$LG_LOCAL" --arg tip "$TIP" --arg base "$BASE" --arg baserel "$LG_BASEREL" \
         --arg vy "$(jq -r '.verify_blob // ""' "${TMPD}/relpol.json")" --arg rpb "$(jq -r '.blob // ""' "${TMPD}/relpol.json")" \
         --argjson max "$(jq -r '.max_age_minutes' "${TMPD}/relpol.json")" --argjson now "$LG_NOW" \
         "${JQ_STRIP} $(cat "$LG_JQ")" "$LG_IN" > "${TMPD}/local.json" 2>/dev/null \
