@@ -156,11 +156,12 @@ chmod +x "${STUB}/gh"
 BASH_BIN=/bin/bash
 [ -x "$BASH_BIN" ] || BASH_BIN="$(command -v bash)"
 
-# _run <case-dir> [helper args...] — sets OUT and RC.
+# _run <case-dir> [helper args...] — sets OUT and RC. RUN_DIR (working directory),
+# RUN_HOME and RUN_NOW (the helper's DEPLOY_GATE_NOW clock seam) are optional.
 _run() {
     local c="$1"; shift
     : > "$LOG"
-    OUT="$(STUB_LOG="$LOG" STUB_CASE="$c" \
+    OUT="$(cd "${RUN_DIR:-.}" && HOME="${RUN_HOME:-$HOME}" DEPLOY_GATE_NOW="${RUN_NOW:-}" STUB_LOG="$LOG" STUB_CASE="$c" \
            STUB_PR_RC="${STUB_PR_RC:-0}" STUB_PR_ERR="${STUB_PR_ERR:-}" \
            STUB_HEAD_RC="${STUB_HEAD_RC:-0}" STUB_HEAD_ERR="${STUB_HEAD_ERR:-}" \
            STUB_GQL_RC="${STUB_GQL_RC:-0}" STUB_GQL_ERR="${STUB_GQL_ERR:-}" \
@@ -184,17 +185,20 @@ _gql_lines() { grep -c '^gql ' "$LOG"; }
 SHA7=4f2c1a90e5b7d3c6a8f1e2d4b6c8a0e1f3d5b7c9
 TIP0=ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11   # the stub's default base tip
 
-# _relpol <dir> <policy-text> [head] — file.json: <policy-text> as the base tip's
+# _relpol <dir> <policy-text> [head] [verify] — file.json: <policy-text> as the base tip's
 # .release-policy.yml, in the real envelope (blob-envelope.json). The tip comes
 # from the case's policy.json when it has one, else TIP0. [head] is the head's
-# copy: "same" (default), "none", or a blob id.
+# copy: "same" (default), "none", or a blob id. [verify] is the tip's .verify.yml:
+# "keep" (default: the envelope's real one), "none", or a blob id.
 _relpol() {
-    local dir="$1" txt="$2" head="${3:-same}" tip blob
+    local dir="$1" txt="$2" head="${3:-same}" vy="${4:-keep}" tip blob
     mkdir -p "$dir"
     if [ -f "${dir}/policy.json" ]; then tip="$(jq -r '.data.repository.ref.target.oid' "${dir}/policy.json")"; else tip="$TIP0"; fi
     blob="$(printf '%s' "$txt" | git hash-object --stdin)"
-    jq --arg t "$txt" --arg tip "$tip" --arg blob "$blob" --arg head "$head" '
+    jq --arg t "$txt" --arg tip "$tip" --arg blob "$blob" --arg head "$head" --arg vy "$vy" '
         .data.repository.commit.oid = $tip
+        | (if $vy == "keep" then . elif $vy == "none" then .data.repository.verify = null
+           else .data.repository.verify = {__typename:"Blob", oid:$vy} end)
         | .data.repository.base |= (.text = $t | .oid = $blob | .byteSize = ($t | utf8bytelength))
         | .data.repository.head = (if $head == "same" then {__typename:"Blob", oid:$blob}
                                    elif $head == "none" then null
@@ -257,8 +261,10 @@ _run "${WORK}/green" 461
 assert_equals "pass: exit 0"                 "0" "$RC"
 assert_equals "pass: result line"            "result: passed" "$(_first)"
 assert_contains "pass: head sha"             "head: 335239fbc10b62eb697842871ebd9a14525e68c8" "$OUT"
-assert_contains "pass: labelled as reported checks, not readiness" \
-    "reported PR checks passed" "$OUT"
+assert_contains "pass: labelled as configured release evidence" \
+    "reason: configured release evidence satisfied: candidate 335239fbc10b62eb697842871ebd9a14525e68c8, policy main at 874a333fdc208920565f795258667e5b57158a1c" "$OUT"
+assert_contains "pass: an evidence report, not authorization" "an evidence report, not deployment authorization" "$OUT"
+assert_not_contains "pass: no GO" " GO" "$OUT"
 assert_contains "pass: surface says every page was read by the SHA" \
     "read page by page by that commit SHA" "$OUT"
 assert_contains "pass: surface does not claim a snapshot" "not an atomic snapshot" "$OUT"
@@ -288,7 +294,7 @@ assert_equals "nothing required: exit 1"     "1" "$RC"
 assert_equals "nothing required: unconfigured, not passed" "result: unconfigured" "$(_first)"
 assert_contains "nothing required: says so" "no release-check policy configured" "$OUT"
 assert_contains "nothing required: says what it could see" "classic policy none visible to this viewer" "$OUT"
-assert_not_contains "nothing required: not labelled as passed" "reported PR checks passed" "$OUT"
+assert_not_contains "nothing required: not labelled as passed" "configured release evidence satisfied" "$OUT"
 assert_contains "nothing required: no file at the base tip" \
     "release-policy: base main at 874a333fdc208920565f795258667e5b57158a1c: no .release-policy.yml (hosted verification, no additional checks)" "$OUT"
 
@@ -596,7 +602,7 @@ _case_from_rollup "${FIX}/all-skipped.json" "${WORK}/allsk"
 _run "${WORK}/allsk" 7
 assert_equals "all skipped: exit 1"          "1" "$RC"
 assert_equals "all skipped: result line"     "result: skipped" "$(_first)"
-assert_not_contains "all skipped: not labelled as passed" "reported PR checks passed" "$OUT"
+assert_not_contains "all skipped: not labelled as passed" "configured release evidence satisfied" "$OUT"
 
 # A check run with no workflow (an external app) is readable and labelled by name.
 _case_paged "${WORK}/nowf" 1
@@ -1250,6 +1256,251 @@ _run "${REAL}/pass" 7 8
 assert_equals "two arguments refused: exit 3" "3" "$RC"
 _run "${REAL}/pass" 007
 assert_equals "leading-zero number refused: exit 3" "3" "$RC"
+
+# --- local gate (fifth slice): verification.mode: local --------------------------------
+# Records are written by the REAL writer in a scratch repository (base LGB with a
+# .verify.yml and the policy, feature LGH), so the helper reads the writer's bytes.
+# The stub case's PR head is LGH and its base tip LGB, and file.json carries LGB's
+# blob ids. Tampered and malformed records are derived from a real one.
+VAR="${PROJECT_ROOT}/scripts/verify-and-record.sh"
+LGHOME="${WORK}/lghome"; mkdir -p "${LGHOME}/.claude"
+LGPOL='version: 1
+verification:
+  mode: local
+'
+_lgrepo() {  # <dir> <run> — sets LGR, LGB, LGH
+    rm -rf "$1"; mkdir -p "$1"
+    ( cd "$1" && git init -q -b main . && git config user.email t@t && git config user.name t \
+      && printf 'substrate: local\ncommands:\n  - name: tests\n    run: %s\n' "$2" > .verify.yml \
+      && printf '%s' "$LGPOL" > .release-policy.yml && git add . && git commit -qm base \
+      && git checkout -q -b feat && echo y > f.txt && git add f.txt && git commit -qm feat ) >/dev/null 2>&1
+    LGR="$1"; LGB="$(git -C "$1" rev-parse main)"; LGH="$(git -C "$1" rev-parse HEAD)"
+}
+_lgrecord() { ( cd "$LGR" && HOME="$LGHOME" /bin/bash "$VAR" --release --policy-base "$LGB" ) >/dev/null 2>&1 < /dev/null; }
+LGREC() { printf '%s' "${LGHOME}/.claude/.skill-release-evidence-${LGH}.json"; }
+_lgcase() {  # <casedir> <rollup.json|none> — PR 7 at LGH, base main at LGB
+    rm -rf "$1"; mkdir -p "$1"
+    if [ "$2" = "none" ]; then
+        cp "${REAL}/absent/prview.json" "${REAL}/absent/page-first.json" "$1/"
+    else
+        _case_from_rollup "$2" "$1"
+    fi
+    jq --arg h "$LGH" '.headRefOid = $h | .number = 7 | .url |= sub("/pull/[0-9]+$"; "/pull/7")' "$1/prview.json" > "$1/x" && mv "$1/x" "$1/prview.json"
+    jq --arg h "$LGH" '.data.repository.object.oid = $h' "$1/page-first.json" > "$1/x" && mv "$1/x" "$1/page-first.json"
+    jq -n --arg tip "$LGB" '{data:{repository:{ref:{name:"main", target:{__typename:"Commit", oid:$tip}, refUpdateRule:null, branchProtectionRule:null}}}}' > "$1/policy.json"
+    _relpol "$1" "$LGPOL" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
+}
+_lrun() { RUN_DIR="${LGRUN_DIR:-$LGR}" RUN_HOME="$LGHOME" _run "$@"; }
+_tamper() { jq "$1" "$(LGREC)" > "${WORK}/x" && mv "${WORK}/x" "$(LGREC)"; }
+_lgline() { printf '%s\n' "$OUT" | grep "^$1" | head -1; }
+
+_lgrepo "${WORK}/lg1" true
+_lgrecord
+assert_file_exists "local gate: the writer made a record" "$(LGREC)"
+_lgcase "${WORK}/lgc-none" none
+_lrun "${WORK}/lgc-none" 7
+assert_equals "LG-pass-nochecks: exit 0" "0" "$RC"
+assert_equals "LG-pass-nochecks: passed" "result: passed" "$(_first)"
+assert_equals "LG-pass-nochecks: local gate line" \
+    "local-gate: passed (record $(LGREC), finished $(jq -r .finished_at "$(LGREC)"), base ${LGB})" "$(_lgline 'local-gate:')"
+assert_contains "LG-pass-nochecks: passed reason" \
+    "reason: configured release evidence satisfied: candidate ${LGH}, policy main at ${LGB}" "$OUT"
+assert_contains "LG-pass-nochecks: an evidence report, not authorization" "an evidence report, not deployment authorization" "$OUT"
+assert_contains "LG-pass-nochecks: consistency, not authenticity" "evidence consistency, not authenticity" "$OUT"
+assert_equals "LG-pass-nochecks: no reason or run line" "" "$(_lgline 'local-gate-reason:')$(_lgline 'local-gate-run:')"
+assert_contains "LG: the release-policy line names local mode" "release-policy: base main at ${LGB}: version 1, local verification (max age 60 minutes), 0 additional checks" "$OUT"
+
+_lgcase "${WORK}/lgc-pass" "${FIX}/skipped-neutral.json"
+_lrun "${WORK}/lgc-pass" 7
+assert_equals "LG-pass: passed with hosted checks passing and nothing required" "result: passed" "$(_first)"
+_lgcase "${WORK}/lgc-sk" "${FIX}/all-skipped.json"
+_lrun "${WORK}/lgc-sk" 7
+assert_equals "LG-pass-skipped: all skipped is neutral in local mode" "result: passed" "$(_first)"
+_lgcase "${WORK}/lgc-fail" "${FIX}/status-context-failed.json"
+_lrun "${WORK}/lgc-fail" 7
+assert_equals "LG-hosted-fail: a hosted failure is not improved" "result: failed" "$(_first)"
+_lgcase "${WORK}/lgc-pend" "${FIX}/pending.json"
+_lrun "${WORK}/lgc-pend" 7
+assert_equals "LG-hosted-pending: pending is not improved" "result: pending" "$(_first)"
+_lgcase "${WORK}/lgc-unrec" "${FIX}/unrecognised.json"
+_lrun "${WORK}/lgc-unrec" 7
+assert_equals "LG-hosted-unrecognised: unavailable" "result: unavailable" "$(_first)"
+STUB_RULES_RC=1 STUB_RULES_ERR="HTTP 502" _lrun "${WORK}/lgc-none" 7
+assert_equals "LG-disc-unavail: discovery failure blocks" "result: unavailable" "$(_first)"
+assert_contains "LG-disc-unavail: worded as discovery" "required-check discovery unavailable" "$OUT"
+assert_equals "LG-disc-unavail: no local gate line" "" "$(_lgline 'local-gate')"
+# A required hosted context still has to pass: local evidence adds, never replaces.
+_lgcase "${WORK}/lgc-req" none
+_rules "${WORK}/lgc-req" "[$(_rsc tests)]"
+_lrun "${WORK}/lgc-req" 7
+assert_equals "LG-required-missing: a required context with no evidence stays missing" "result: missing" "$(_first)"
+assert_contains "LG-required-missing: the local gate is still reported" "local-gate: passed" "$OUT"
+
+# Hosted mode: the same record is ignored.
+_lgcase "${WORK}/lgc-hosted" none
+_relpol "${WORK}/lgc-hosted" "$(printf 'version: 1\n')" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
+_lrun "${WORK}/lgc-hosted" 7
+assert_equals "LG-hosted-mode: no local gate" "" "$(_lgline 'local-gate')"
+assert_equals "LG-hosted-mode: decided by hosted checks alone" "result: unconfigured" "$(_first)"
+# The mode is the base's: a head copy that says local does not turn it on.
+_relpol "${WORK}/lgc-hosted" "$(printf 'version: 1\n')" 0123456789abcdef0123456789abcdef01234567 "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
+_lrun "${WORK}/lgc-hosted" 7
+assert_equals "LG-mode-from-base: a changed head copy turns nothing on" "" "$(_lgline 'local-gate')"
+
+# No record: missing, with the writer command for the policy tip.
+mv "$(LGREC)" "${WORK}/rec.saved"
+_lrun "${WORK}/lgc-none" 7
+assert_equals "LG-missing: exit 1" "1" "$RC"
+assert_equals "LG-missing: missing" "result: missing" "$(_first)"
+assert_equals "LG-missing: reason" "local-gate-reason: no release record for ${LGH}" "$(_lgline 'local-gate-reason:')"
+assert_equals "LG-missing: run line" \
+    "local-gate-run: bash '${PROJECT_ROOT}/scripts/verify-and-record.sh' --release --policy-base ${LGB}" "$(_lgline 'local-gate-run:')"
+assert_contains "LG-missing: reason line" "reason: the local gate has no eligible release record" "$OUT"
+mv "${WORK}/rec.saved" "$(LGREC)"
+
+# The checkout must be at the PR head; otherwise no run line (it would test the wrong commit).
+LGRUN_DIR="${WORK}" _lrun "${WORK}/lgc-none" 7
+assert_equals "LG-nogit: missing" "result: missing" "$(_first)"
+assert_contains "LG-nogit: says this is not a checkout" "local-gate-reason: this directory is not a git checkout" "$OUT"
+assert_equals "LG-nogit: no run line" "" "$(_lgline 'local-gate-run:')"
+( cd "$LGR" && git commit -q --allow-empty -m more ) >/dev/null 2>&1
+_lrun "${WORK}/lgc-none" 7
+assert_equals "LG-otherhead: missing" "result: missing" "$(_first)"
+assert_contains "LG-otherhead: names both commits" \
+    "local-gate-reason: this checkout is at $(git -C "$LGR" rev-parse HEAD), not the PR head ${LGH}; check out the PR head here and run again" "$OUT"
+assert_equals "LG-otherhead: no run line" "" "$(_lgline 'local-gate-run:')"
+( cd "$LGR" && git reset -q --hard "$LGH" ) >/dev/null 2>&1
+mv "$(LGREC)" "${WORK}/rec.saved"
+( cd "$LGR" && git commit -q --allow-empty -m more ) >/dev/null 2>&1
+_lrun "${WORK}/lgc-none" 7
+assert_equals "LG-otherhead without a record: still no run line" "" "$(_lgline 'local-gate-run:')"
+( cd "$LGR" && git reset -q --hard "$LGH" ) >/dev/null 2>&1
+mv "${WORK}/rec.saved" "$(LGREC)"
+cp "$(LGREC)" "${WORK}/rec.good"
+_restore() { cp "${WORK}/rec.good" "$(LGREC)"; }
+
+# Configuration binding: the blobs at today's tip must match the run's.
+NEWTIP=fedcba9876543210fedcba9876543210fedcba98
+jq --arg t "$NEWTIP" '.data.repository.ref.target.oid = $t' "${WORK}/lgc-none/policy.json" > "${WORK}/x"
+mkdir -p "${WORK}/lgc-moved"; cp "${WORK}/lgc-none/"*.json "${WORK}/lgc-moved/"; mv "${WORK}/x" "${WORK}/lgc-moved/policy.json"
+_relpol "${WORK}/lgc-moved" "$LGPOL" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
+_lrun "${WORK}/lgc-moved" 7
+assert_equals "LG-base-moved: same blobs pass" "result: passed" "$(_first)"
+assert_equals "LG-base-moved: reported" \
+    "local-gate-base-moved: the record ran against ${LGB}; main is now at ${NEWTIP} with the same .verify.yml and .release-policy.yml" "$(_lgline 'local-gate-base-moved:')"
+_relpol "${WORK}/lgc-moved" "$LGPOL" same 0123456789abcdef0123456789abcdef01234567
+_lrun "${WORK}/lgc-moved" 7
+assert_equals "LG-blob-verify: missing" "result: missing" "$(_first)"
+assert_contains "LG-blob-verify: names .verify.yml" "local-gate-reason: .verify.yml on main at ${NEWTIP} is not the one the release run used" "$OUT"
+_relpol "${WORK}/lgc-moved" "$LGPOL" same none
+_lrun "${WORK}/lgc-moved" 7
+assert_contains "LG-blob-verify: no .verify.yml at the tip" "local-gate-reason: main at ${NEWTIP} has no .verify.yml" "$OUT"
+_relpol "${WORK}/lgc-moved" "$(printf '%s  max_age_minutes: 60\n' "$LGPOL")" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
+_lrun "${WORK}/lgc-moved" 7
+assert_equals "LG-blob-policy: missing" "result: missing" "$(_first)"
+assert_contains "LG-blob-policy: names .release-policy.yml" "local-gate-reason: .release-policy.yml on main at ${NEWTIP} is not the one the release run used" "$OUT"
+
+# Tree cleanliness at the end of the run.
+_tamper '.tree_clean_end = false | .dirty_end_paths = ["build/out.bin", "cov.xml"]'
+_lrun "${WORK}/lgc-none" 7
+assert_equals "LG-dirty-end: missing" "result: missing" "$(_first)"
+assert_contains "LG-dirty-end: lists paths and the remedy" \
+    "local-gate-reason: the release run left the tree dirty: build/out.bin cov.xml; add them to .gitignore (or stop the gate leaving them), then run the release again" "$OUT"
+_restore; _tamper '.tree_clean_start = false'
+_lrun "${WORK}/lgc-none" 7
+assert_contains "LG-dirty-start: missing" "local-gate-reason: the release run did not start from a clean tree" "$OUT"
+_restore
+
+# Timestamps.
+FIN="$(jq -r '.finished_at | fromdateiso8601' "$(LGREC)")"
+RUN_NOW=$((FIN + 3600)) _lrun "${WORK}/lgc-none" 7
+assert_equals "LG-ts-age: exactly 60 minutes passes" "result: passed" "$(_first)"
+RUN_NOW=$((FIN + 3601)) _lrun "${WORK}/lgc-none" 7
+assert_equals "LG-ts-age: 60 minutes and a second is missing" "result: missing" "$(_first)"
+assert_contains "LG-ts-age: names the limit" "local-gate-reason: the release record is older than 60 minutes" "$OUT"
+mkdir -p "${WORK}/lgc-age"; cp "${WORK}/lgc-none/"*.json "${WORK}/lgc-age/"
+_relpol "${WORK}/lgc-age" "$(printf '%s  max_age_minutes: 120\n' "$LGPOL")" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
+_tamper --arg x x '.'
+_tamper ".release_policy_blob = \"$(jq -r .data.repository.base.oid "${WORK}/lgc-age/file.json")\""
+RUN_NOW=$((FIN + 5400)) _lrun "${WORK}/lgc-age" 7
+assert_equals "LG-ts-age: max_age_minutes 120 allows 90 minutes" "result: passed" "$(_first)"
+_restore
+RUN_NOW=$((FIN - 1)) _lrun "${WORK}/lgc-none" 7
+assert_contains "LG-ts-future: a finish in the future is refused" "local-gate-reason: the release record finished in the future" "$OUT"
+_tamper '.started_at = "2099-01-01T00:00:00Z"'
+_lrun "${WORK}/lgc-none" 7
+assert_contains "LG-ts-order: start after finish" "local-gate-reason: the release record started after it finished" "$OUT"
+_restore
+for _ts in '2026-12-04T10:00:00.5Z' '2026-12-04T10:00:00+00:00' '2026-12-04 10:00:00Z' ''; do
+    _tamper ".finished_at = \"${_ts}\""
+    _lrun "${WORK}/lgc-none" 7
+    assert_contains "LG-ts-format: '${_ts}' is refused" "local-gate-reason: the release record's times are not UTC timestamps" "$OUT"
+    _restore
+done
+RUN_NOW=abc _lrun "${WORK}/lgc-none" 7
+assert_equals "the clock seam takes digits only" "result: passed" "$(_first)"
+
+# Record content.
+while IFS='|' read -r _what _jq _want _why; do
+    _tamper "$_jq"
+    _lrun "${WORK}/lgc-none" 7
+    assert_equals "LG-record ${_what}: ${_want}" "result: ${_want}" "$(_first)"
+    assert_contains "LG-record ${_what}: reason" "local-gate-reason: ${_why}" "$OUT"
+    _restore
+done <<'TABLE'
+schema 1|.schema_version = 1|missing|the release record is not a version 2 release record for the full declared gate
+purpose push|.purpose = "push"|missing|the release record is not a version 2 release record for the full declared gate
+explicit|.discovery_source = "explicit"|missing|the release record is not a version 2 release record for the full declared gate
+coverage|.coverage = "partial"|missing|the release record is not a version 2 release record for the full declared gate
+failed|. + {failed: ["tests"], passed: []}|failed|declared commands failed: tests
+suspect|.gate_gaming_status = "suspect"|failed|the gate-gaming check found weakened tests (suspect)
+unverified gg|.gate_gaming_status = "unverified"|missing|the gate-gaming check did not run (unverified)
+could not verify|.could_not_verify = ["lint"]|missing|the gate did not complete: could not verify lint
+declared not passed|.declared = ["tests","lint"]|missing|declared commands without a pass: lint
+extra passed|.passed = ["tests","lint"]|missing|the record lists passes for commands the gate does not declare: lint
+nothing declared|. + {declared: [], passed: []}|missing|the record declares no command
+candidate|.candidate_sha = "0123456789abcdef0123456789abcdef01234567"|missing|the release record is for 0123456789abcdef0123456789abcdef01234567, not the PR head
+head moved|.head_after = "0123456789abcdef0123456789abcdef01234567"|missing|HEAD moved during the release run
+wrong type|.passed = "tests"|unavailable|the release record could not be read: passed has the wrong type
+missing field|del(.verify_yml_blob)|unavailable|the release record could not be read: verify_yml_blob has the wrong type
+TABLE
+
+# Unreadable records are unavailable, never passed.
+_garbage() {  # <label> — the record is already replaced
+    _lrun "${WORK}/lgc-none" 7
+    assert_equals "LG-garbage ${1}: unavailable" "result: unavailable" "$(_first)"
+    assert_contains "LG-garbage ${1}: says so" "local-gate: unavailable" "$OUT"
+    _restore
+}
+{ cat "${WORK}/rec.good"; cat "${WORK}/rec.good"; } > "$(LGREC)"; _garbage "two objects"
+printf '"text"\n' > "$(LGREC)"; _garbage "a string"
+printf '{"schema_version":2,' > "$(LGREC)"; _garbage "truncated"
+rm -f "$(LGREC)"; ln -s "${WORK}/rec.good" "$(LGREC)"; _garbage "a symlink"
+rm -f "$(LGREC)"; mkdir "$(LGREC)"; _lrun "${WORK}/lgc-none" 7
+assert_equals "LG-garbage a directory: unavailable" "result: unavailable" "$(_first)"; rmdir "$(LGREC)"; _restore
+jq --arg pad "$(head -c 65600 /dev/zero | tr '\0' 'a')" '. + {pad: $pad}' "${WORK}/rec.good" > "$(LGREC)"; _garbage "over 64 KB"
+
+# The helper finds local-gate.jq beside itself, and under zsh too.
+_restore
+if command -v zsh >/dev/null 2>&1; then
+    : > "$LOG"
+    OUT="$(cd "$LGR" && HOME="$LGHOME" STUB_LOG="$LOG" STUB_CASE="${WORK}/lgc-none" STUB_TIP="$TIP0" PATH="${STUB}:${PATH}" zsh -c "bash '$HELPER' 7" < /dev/null 2>/dev/null)"
+    assert_equals "LG under zsh: passed" "result: passed" "$(_first)"
+fi
+
+# A real failing gate, end to end.
+_lgrepo "${WORK}/lg2" false
+_lgrecord
+_lgcase "${WORK}/lgc2" none
+_lrun "${WORK}/lgc2" 7
+assert_equals "LG-real-fail: a failing gate fails" "result: failed" "$(_first)"
+assert_contains "LG-real-fail: names the command" "local-gate-reason: declared commands failed: tests" "$OUT"
+# A real gate that leaves an untracked file, end to end.
+_lgrepo "${WORK}/lg3" 'touch left.out'
+_lgrecord
+_lgcase "${WORK}/lgc3" none
+_lrun "${WORK}/lgc3" 7
+assert_contains "LG-real-dirty: missing with the path" "local-gate-reason: the release run left the tree dirty: left.out; add them to .gitignore" "$OUT"
 
 # --- missing tools ------------------------------------------------------------------
 # A PATH directory holding symlinks to exactly the tools the helper uses, gh

@@ -233,6 +233,7 @@ case "$_SELF" in
     *) _unavailable "could not locate this script to find release-policy.jq; run it as: bash <path>/reported-checks.sh" ;;
 esac
 [ -r "$RP_JQ" ] || _unavailable "release-policy.jq is missing next to this script; reinstall the plugin"
+LG_JQ="${RP_JQ%release-policy.jq}local-gate.jq"
 
 TMPD="$(mktemp -d "${TMPDIR:-/tmp}/reported-checks.XXXXXX")" || _unavailable "could not create a temporary directory"
 trap 'rm -rf "$TMPD"' EXIT
@@ -414,7 +415,7 @@ V="$(jq -r --arg base "$BASE" --arg tip "$TIP" --arg disc "$DISC" "${JQ_STRIP}"'
   if (type == "object") and (.bad | type) == "string" then
     if .invalid then "bad release policy invalid: .release-policy.yml on \($base | strip | .[0:255]) at \($tip): \(.bad | strip | .[0:300])"
     else "bad \($disc): the release policy could not be read: \(.bad | strip | .[0:300])" end
-  elif (type == "object") and (.present | type) == "boolean" and .mode == "hosted" and (.additional | type) == "array" then "ok"
+  elif (type == "object") and (.present | type) == "boolean" and (.mode == "hosted" or .mode == "local") and (.additional | type) == "array" then "ok"
   else "bad \($disc): the release policy could not be read" end' "${TMPD}/relpol.json" 2>/dev/null)"
 case "$V" in
     ok) ;;
@@ -473,12 +474,44 @@ case "$NOW_REST" in
     *) _unavailable "the PR head could not be read again" ;;
 esac
 
+# --- 5b. the local gate (fifth slice), only when the base declares mode: local ------
+# The record is keyed by the PR head and judged by local-gate.jq. Its path, the
+# checkout's HEAD and the clock are read here; every decision is made in jq.
+printf '{"state":null}\n' > "${TMPD}/local.json"
+LG_REC=""; LG_RUN=""
+if [ "$(jq -r '.mode' "${TMPD}/relpol.json" 2>/dev/null)" = "local" ]; then
+    [ -r "$LG_JQ" ] || _unavailable "local-gate.jq is missing next to this script; reinstall the plugin"
+    LG_REC="${HOME}/.claude/.skill-release-evidence-${SHA}.json"
+    if [ -L "$LG_REC" ]; then LG_KIND=symlink
+    elif [ ! -e "$LG_REC" ]; then LG_KIND=none
+    elif [ ! -f "$LG_REC" ]; then LG_KIND=notfile
+    elif [ "$(wc -c < "$LG_REC" | tr -d ' ')" -gt 65536 ]; then LG_KIND=big
+    else LG_KIND=ok
+    fi
+    LG_LOCAL="$(git rev-parse --verify --quiet HEAD 2>/dev/null)" || LG_LOCAL=""
+    case "${DEPLOY_GATE_NOW:-}" in
+        ''|*[!0-9]*) LG_NOW="$(date -u +%s)" ;;
+        *) LG_NOW="$DEPLOY_GATE_NOW" ;;   # test seam: a fixed clock, digits only
+    esac
+    LG_IN=/dev/null; [ "$LG_KIND" = "ok" ] && LG_IN="$LG_REC"
+    jq -cs --arg kind "$LG_KIND" --arg head "$SHA" --arg local "$LG_LOCAL" --arg tip "$TIP" --arg base "$BASE" \
+        --arg vy "$(jq -r '.verify_blob // ""' "${TMPD}/relpol.json")" --arg rpb "$(jq -r '.blob // ""' "${TMPD}/relpol.json")" \
+        --argjson max "$(jq -r '.max_age_minutes' "${TMPD}/relpol.json")" --argjson now "$LG_NOW" \
+        "${JQ_STRIP} $(cat "$LG_JQ")" "$LG_IN" > "${TMPD}/local.json" 2>/dev/null \
+        || jq -cn '{state: "unavailable", reason: "the release record could not be read: it is not valid JSON"}' > "${TMPD}/local.json"
+    # The command that writes the record, for the policy tip just read. The plugin
+    # root is three directories above this script; single-quoted for pasting.
+    LG_ROOT="$(cd "${RP_JQ%/*}/../../.." 2>/dev/null && pwd)" || LG_ROOT=""
+    [ -n "$LG_ROOT" ] && LG_RUN="bash '$(printf '%s' "${LG_ROOT}/scripts/verify-and-record.sh" | sed "s/'/'\\\\''/g")' --release --policy-base ${TIP}"
+fi
+
 # --- 6. classify -------------------------------------------------------------------
 # Check names are text anyone with a workflow file can choose, so before printing,
 # `strip` (defined above, shared with the `reason:` line) removes them and `clean`
 # caps their length.
 REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg base "$BASE" --arg pages "$PAGE" --arg absent "$ABSENT" --arg total "${TOTAL:-0}" \
-    --arg tip "$TIP" --slurpfile relpol "${TMPD}/relpol.json" \
+    --arg tip "$TIP" --slurpfile relpol "${TMPD}/relpol.json" --slurpfile local "${TMPD}/local.json" \
+    --arg lgrec "$LG_REC" --arg lgrun "$LG_RUN" \
     --slurpfile policy "${TMPD}/policy.json" --slurpfile rules "${TMPD}/rules.json" "${JQ_STRIP}"'
   def clean: if type == "string" then strip | .[0:120] else "" end;
   def oneof($xs): . as $v | any($xs[]; . == $v);
@@ -579,16 +612,22 @@ REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg base "$BASE" --arg page
   # A required-workflow or code-scanning rule alone is reported, not evaluated, so
   # it cannot make a pass either.
   | (($reqs | length) == 0) as $nothing
+  # The local gate (fifth slice): one more requirement in local mode. When nothing
+  # hosted is required, reported checks that passed, were skipped or are absent
+  # are neutral; a failure, a pending check or an unrecognised value still blocks.
+  | ($local[0]) as $lg
+  | ($lg.state != null) as $lm
   | (if $inconsistent != "" then "unavailable"
-     elif $reported == "failed" or ($rs | index("failed")) then "failed"
-     elif $reported == "unavailable" or ($rs | index("source-unverified")) or ($rs | index("unknown")) then "unavailable"
-     elif ($rs | index("missing")) or ($rs | index("source-mismatch")) then "missing"
+     elif $reported == "failed" or ($rs | index("failed")) or $lg.state == "failed" then "failed"
+     elif $reported == "unavailable" or ($rs | index("source-unverified")) or ($rs | index("unknown")) or $lg.state == "unavailable" then "unavailable"
+     elif ($rs | index("missing")) or ($rs | index("source-mismatch")) or $lg.state == "missing" then "missing"
      elif $reported == "absent" and ($wf or $cs) then "missing"
+     elif $lm and $nothing and ($reported | oneof(["absent", "skipped", "passed"])) then "passed"
      elif $reported == "absent" then "unconfigured"
      elif $reported == "pending" or ($rs | index("pending")) then "pending"
      elif $reported == "passed" and $nothing then "unconfigured"
      else $reported end) as $result
-  | (if $rp.present then "version 1, \(plural($rp.additional | length; "additional check"))"
+  | (if $rp.present then "version 1, \(if $lm then "local verification (max age \($rp.max_age_minutes) minutes), " else "" end)\(plural($rp.additional | length; "additional check"))"
      else "no .release-policy.yml (hosted verification, no additional checks)" end) as $rptext
   | "no release-check policy configured that this viewer can see: no ruleset or classic context is required (classic policy \($classic.cov)), no required-workflow or code-scanning rule applies, and the release policy on \($base | clean) at \($tip) declares no check" as $nopolicy
   | ([["missing","source-mismatch","source-unverified","unknown","failed","pending"][] as $k
@@ -607,17 +646,24 @@ REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg base "$BASE" --arg page
     (if ($ev | length) == 0 then "required-head: none discovered; classic policy \($classic.cov); release policy declares none"
      elif ($rs | all(. == "passed" or . == "passed-by-name")) then "required-head: all passed (\($ev | length) of \($ev | length)\(([$rs[] | select(. == "passed-by-name")] | length) as $k | if $k > 0 then "; \($k) by name only, source not checked" else "" end))"
      else "required-head: incomplete (\($gaps))" end),
+    (if $lm then "local-gate: \($lg.state) (record \($lgrec), finished \($lg.finished_at // "none"), base \($lg.policy_base // "none"))" else empty end),
+    (if $lm and $lg.state != "passed" then "local-gate-reason: \($lg.reason // "none" | strip | .[0:600])" else empty end),
+    (if $lm and $lg.base_moved == true then "local-gate-base-moved: the record ran against \($lg.policy_base); \($base | clean) is now at \($tip) with the same .verify.yml and .release-policy.yml" else empty end),
+    (if $lm and $lg.state == "missing" and $lg.show_run == true and $lgrun != "" then "local-gate-run: \($lgrun)" else empty end),
     (if $inconsistent != "" then "reason: the pages were inconsistent: \($inconsistent)"
-     elif $result == "passed" then "reason: reported PR checks passed (this is not release readiness); \(if ($ev | length) == 0 then "no required context discovered" else "every required context has passing head evidence\(if ($rs | index("passed-by-name")) then " (some by name only; their source is not checked)" else "" end)" end)"
+     elif $result == "passed" then "reason: configured release evidence satisfied: candidate \($sha), policy \($base | clean) at \($tip); \(if ($ev | length) == 0 then "no hosted context required" else "every required context has passing head evidence\(if ($rs | index("passed-by-name")) then " (some by name only; their source is not checked)" else "" end)" end)\(if $lm then "; the local gate passed (evidence consistency, not authenticity: the record is a file this machine wrote)" else "" end). This is an evidence report, not deployment authorization: how GitHub itself evaluates required checks (event eligibility, the latest suite per workflow) and statuses on the test merge commit are not evaluated"
      elif $result == "unconfigured" and $reported == "absent" then "reason: no checks are reported on this commit (they may not have reported yet), and \($nopolicy); that is not a pass"
      elif $result == "unconfigured" and ($wf or $cs) then "reason: nothing this check can evaluate is required: a \(if $wf then "required-workflow" else "code-scanning" end) rule applies but is not evaluated, and no context is required or declared (release policy on \($base | clean) at \($tip)); declare the checks it produces in .release-policy.yml. Every reported check passed or was skipped, but that is not a pass"
      elif $result == "unconfigured" then "reason: \($nopolicy); every reported check passed or was skipped, but with nothing required that is not a pass"
      elif $result == "skipped" then "reason: every reported check was skipped or neutral, so nothing ran on this commit"
      elif $result == "missing" and (($rs | index("missing")) or ($rs | index("source-mismatch"))) then "reason: a required context has no eligible evidence on the head commit"
+     elif $result == "missing" and $lg.state == "missing" then "reason: the local gate has no eligible release record (see local-gate-reason)"
      elif $result == "missing" then "reason: a required-workflow or code-scanning rule applies to the base branch, but nothing reported on the head commit"
      elif $result == "unavailable" and $reported == "unavailable" then "reason: a reported check has a type or value this script does not recognise"
      elif $result == "unavailable" and ($rs | index("source-unverified")) then "reason: a required context pinned to an app is reported only by a status or a run whose app cannot be established"
+     elif $result == "unavailable" and $lg.state == "unavailable" then "reason: the local release record could not be judged (see local-gate-reason)"
      elif $result == "unavailable" then "reason: a required context has a state this script does not recognise"
+     elif $result == "failed" and $lg.state == "failed" and $reported != "failed" and (($rs | index("failed")) | not) then "reason: the local gate failed (see local-gate-reason)"
      else empty end)
 ' "${TMPD}"/page-*.json 2>/dev/null)" || _unavailable "the checks could not be classified"
 [ -n "$REPORT" ] || _unavailable "the checks could not be classified"
