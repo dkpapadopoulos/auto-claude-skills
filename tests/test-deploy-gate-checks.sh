@@ -1476,6 +1476,53 @@ assert_equals "LG-base-not-ancestor: no base-moved line" "" "$(_lgline 'local-ga
 assert_contains "LG-base-not-ancestor: prints the run line" "local-gate-run: bash '" "$OUT"
 _restore
 
+# A base that is an ancestor of the tip but older than the branch point (a stale
+# local main) measures gate gaming over the base's own later commits, so a PR can
+# undo what the base added and read clean (review of e682af5f). The record's
+# gate-gaming start must be the one today's tip gives.
+LGS="${WORK}/lgs"; rm -rf "$LGS"; mkdir -p "$LGS"
+( cd "$LGS" && git init -q -b main . && git config user.email t@t && git config user.name t \
+  && printf 'substrate: local\ncommands:\n  - name: tests\n    run: true\n' > .verify.yml \
+  && printf '%s' "$LGPOL" > .release-policy.yml && mkdir -p tests && printf 'pass\n' > tests/a_test.py \
+  && git add . && git commit -qm b0 \
+  && printf 'assert foo == 1\n' > tests/a_test.py && git commit -qam "add assert" \
+  && git checkout -q -b feat && printf 'pass\n' > tests/a_test.py && git commit -qam "drop assert" ) >/dev/null 2>&1
+_SB0="$(git -C "$LGS" rev-parse main~1)"; _SA="$(git -C "$LGS" rev-parse main)"
+_save_lg="$LGR $LGB $LGH"
+LGR="$LGS"; LGB="$_SB0"; LGH="$(git -C "$LGS" rev-parse HEAD)"
+_lgrecord
+assert_equals "LG-base-stale: the stale-base record reads clean (the hazard)" "clean" "$(jq -r .gate_gaming_status "$(LGREC)")"
+_lgcase "${WORK}/lgc-stale" none
+jq --arg t "$_SA" '.data.repository.ref.target.oid = $t' "${WORK}/lgc-stale/policy.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/lgc-stale/policy.json"
+_relpol "${WORK}/lgc-stale" "$LGPOL" same "$(git -C "$LGS" rev-parse "${_SA}:.verify.yml")"
+_lrun "${WORK}/lgc-stale" 7
+assert_equals "LG-base-stale: missing, not passed" "result: missing" "$(_first)"
+assert_contains "LG-base-stale: names the gate-gaming start" \
+    "local-gate-reason: the release run measured gate gaming from ${_SB0}, but main at ${_SA} branches from this PR at ${_SA}; run the release with --policy-base ${_SA}" "$OUT"
+assert_equals "LG-base-stale: no base-moved line" "" "$(_lgline 'local-gate-base-moved:')"
+assert_contains "LG-base-stale: offers the run for today's tip" "--policy-base ${_SA}" "$(_lgline 'local-gate-run:')"
+LGB="$_SA"; _lgrecord
+_lrun "${WORK}/lgc-stale" 7
+assert_equals "LG-base-stale control: the tip-based run catches the weakened test" "result: failed" "$(_first)"
+set -- $_save_lg; LGR="$1"; LGB="$2"; LGH="$3"
+
+# The run line depends on what this clone has: no record and a tip this clone has
+# not fetched means fetch first (the writer would refuse); a record whose base is
+# missing while the tip is present cannot be fixed by fetching, so run again.
+_lrun "${WORK}/lgc-fake" 7 >/dev/null
+mv "$(LGREC)" "${WORK}/rec.saved"
+_lrun "${WORK}/lgc-fake" 7
+assert_contains "LG-no-record-unfetched-tip: says to fetch" \
+    "local-gate-reason: this clone does not have main at ${FAKETIP}; fetch the base branch, then run deploy-gate again" "$OUT"
+assert_equals "LG-no-record-unfetched-tip: no run line" "" "$(_lgline 'local-gate-run:')"
+mv "${WORK}/rec.saved" "$(LGREC)"
+_tamper '.policy_base_sha = "0123456789abcdef0123456789abcdef01234567"'
+_lrun "${WORK}/lgc-none" 7
+assert_contains "LG-base-absent-tip-present: not an ancestor" \
+    "local-gate-reason: the release record's base 0123456789abcdef0123456789abcdef01234567 is not an ancestor of main at ${LGB}" "$OUT"
+assert_contains "LG-base-absent-tip-present: run line offered" "local-gate-run: bash '" "$OUT"
+_restore
+
 # Tree cleanliness at the end of the run.
 _tamper '.tree_clean_end = false | .dirty_end_paths = ["build/out.bin", "cov.xml"]'
 _lrun "${WORK}/lgc-none" 7

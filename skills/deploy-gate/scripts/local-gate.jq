@@ -10,7 +10,10 @@
 #   --arg rpb   the base tip's .release-policy.yml blob id
 #   --arg tip   the base tip SHA;  --arg base  the base branch name
 #   --arg baserel  how the record's policy base relates to the tip in this clone:
-#               same | ancestor | not | unknown | "" (no readable base in the record)
+#               same | ancestor | stale | not | unknown | "" (no readable base)
+#   --arg tiphere  yes | no: whether this clone has the tip
+#   --arg mbrec / --arg mbtip  merge base of HEAD with the record's base / the tip
+#               (set when baserel is ancestor or stale)
 #   --argjson max  max_age_minutes;  --argjson now  the clock, epoch seconds
 # Output: {state: passed|failed|missing|unavailable, reason: string|null,
 #          base_moved: bool, finished_at: string|null, policy_base: string|null,
@@ -20,8 +23,9 @@
 # fails (openspec/changes/deploy-gate-local-evidence/design.md, section 3):
 #   1. one JSON object: schema 2, purpose release, full declared gate, verify-yml
 #   2. candidate == PR head == local HEAD == HEAD at the end of the run
-#   3. the record's base is today's tip or an ancestor of it (else a policy base at
-#      the PR head would have made the gate-gaming diff empty), and the .verify.yml
+#   3. the record's base is today's tip, or an ancestor of it that gives the same
+#      gate-gaming start (merge base with HEAD) as the tip (else a base at the PR head
+#      or older than the branch point would hide changes to tests), and the .verify.yml
 #      and .release-policy.yml blob ids equal those at today's base tip
 #   4. the tree was clean at the start and at the end
 #   5. valid UTC times, start <= finish <= now, age <= max_age_minutes
@@ -49,6 +53,8 @@ def minus($b): [.[] | select(. as $x | ($b | any(.[]; . == $x)) | not)];
   elif $kind == "big" then r("unavailable"; "the release record is larger than 64 KB")
   elif $where != null then $where
   elif $vy == "" then r("missing"; "\($base | txt) at \($tip) has no .verify.yml, so no declared gate can be matched") + {show_run: false}
+  elif $kind == "none" and $tiphere != "yes" then
+    r("missing"; "this clone does not have \($base | txt) at \($tip); fetch the base branch, then run deploy-gate again") + {show_run: false}
   elif $kind == "none" then r("missing"; "no release record for \($head)") + {show_run: true}
   elif length != 1 or (.[0] | type) != "object" then r("unavailable"; "the release record could not be read: it is not exactly one JSON object")
   else .[0] as $rec
@@ -68,6 +74,8 @@ def minus($b): [.[] | select(. as $x | ($b | any(.[]; . == $x)) | not)];
          elif $rec.head_after != $rec.candidate_sha then r("missing"; "HEAD moved during the release run (\($rec.candidate_sha) -> \($rec.head_after)); run it again on a settled HEAD")
          elif $moved and $baserel == "unknown" then
            r("missing"; "\($base | txt) is at \($tip), not the release run's base \($rec.policy_base_sha), and this clone cannot show that the run's base is an ancestor of it; fetch the base branch, then run deploy-gate again") + {show_run: false}
+         elif $moved and $baserel == "stale" then
+           r("missing"; "the release run measured gate gaming from \($mbrec), but \($base | txt) at \($tip) branches from this PR at \($mbtip); run the release with --policy-base \($tip)")
          elif $moved and $baserel != "ancestor" then
            r("missing"; "the release record's base \($rec.policy_base_sha) is not an ancestor of \($base | txt) at \($tip); run the release with --policy-base \($tip)")
          elif $rec.verify_yml_blob != $vy then r("missing"; ".verify.yml on \($base | txt) at \($tip) is not the one the release run used (it ran against \($rec.policy_base_sha)); run the release again")
