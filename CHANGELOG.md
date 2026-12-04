@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`deploy-gate` reads a repository release policy from the base branch tip and no longer passes vacuously** (#462, fourth slice; `skills/deploy-gate/scripts/reported-checks.sh`, new `skills/deploy-gate/scripts/release-policy.jq`, `skills/deploy-gate/SKILL.md`; openspec `deploy-gate-release-policy`). Before this, a head whose checks all passed with nothing required read as `passed`, and a repository could not declare the checks a release needs.
   - **`.release-policy.yml`:** `version: 1` with `checks.additional: [{context, app_id}]`. An `app_id` of null accepts any source and must be stated explicitly.
     - The file is read from the base branch tip, pinned to the commit the base ref returned, and that SHA is printed. It is never read from the PR head or the merge base.
-    - If the PR's copy differs, the output says so and the copy is not applied.
+    - If the head's copy differs from the base tip's, the output says so without blaming the PR, and the copy is not applied.
     - A missing file means hosted verification with no additional checks.
   - **Strict parsing** in a documented YAML subset; a Bash 3.2 + jq helper has no YAML library. Anything outside the subset is a configuration error naming the line:
     - tabs, flow collections, anchors and multi-line values;
@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - unknown keys, other versions, invalid app ids and duplicate contexts.
     - `verification.mode: local` is refused until local release evidence is evaluated.
   - **Union:** declared checks join the discovered ones, one requirement per distinct (context, source) pair. A declaration never relaxes an app pin GitHub imposes.
-  - **New result `unconfigured` (exit 1, "no release-check policy configured"):** it replaces a pass when nothing is required (no context discovered or declared, and no required-workflow or code-scanning rule). Failed, pending and skipped results are unchanged. `absent` keeps exit 2 and now says that no policy is configured.
+  - **New result `unconfigured` (exit 1, "no release-check policy configured"):** it replaces a pass when no context is discovered or declared. A required-workflow or code-scanning rule alone is reported but not evaluated, so it no longer makes a pass either. Failed, pending and skipped results are unchanged. `absent` keeps exit 2 and now says that no policy is configured.
   - **Clearer failure reasons:**
     - A failed read of the base ref, the rules or the policy file reads "required-check discovery unavailable", never "no policy".
     - A branch without a PR gets the reason `pr_required`.

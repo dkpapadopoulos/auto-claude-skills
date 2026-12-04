@@ -985,7 +985,7 @@ _run "${WORK}/rp-dpin" 7
 assert_equals "declared pin, other app: missing" "result: missing" "$(_first)"
 assert_contains "declared pin, other app: source-mismatch" "required: source-mismatch tests (app 4242; via release policy)" "$OUT"
 
-# A declared context with a colon matches a commit status without case.
+# A declared context matches a commit status without case.
 _case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-sc"
 _relpol "${WORK}/rp-sc" "$(_decl 'easycla' null)"
 _run "${WORK}/rp-sc" 7
@@ -1016,33 +1016,39 @@ _run "${REAL}/absent" 212
 assert_equals "absent: still absent"         "result: absent" "$(_first)"
 assert_contains "absent: says no policy is configured" "no release-check policy configured" "$OUT"
 
-# A required-workflow rule with no contexts keeps the third slice behaviour.
+# A required-workflow rule alone is reported, not evaluated, so it cannot make a
+# pass (changed after review: the third slice let it pass).
 _relpol "${WORK}/rq-wf" 'version: 1
 '
 _run "${WORK}/rq-wf" 7
-assert_equals "workflows rule, nothing declared: passed" "result: passed" "$(_first)"
+assert_equals "workflows rule, nothing declared: unconfigured" "result: unconfigured" "$(_first)"
+assert_contains "workflows rule, nothing declared: says why" \
+    "nothing this check can evaluate is required: a required-workflow rule applies but is not evaluated" "$OUT"
+_relpol "${WORK}/rq-wf" "$(_decl tests null)"
+_run "${WORK}/rq-wf" 7
+assert_equals "workflows rule and a declared check: passed" "result: passed" "$(_first)"
 
 # The pull request cannot change its own policy: the base copy applies and the
-# difference is reported.
+# difference is reported, without blaming the PR (the base may have moved on).
 _case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-chg"
 _relpol "${WORK}/rp-chg" "$(_decl tests null)" 0123456789abcdef0123456789abcdef01234567
 _run "${WORK}/rp-chg" 7
 assert_equals "PR changes the policy: the base copy applies" "result: passed" "$(_first)"
 assert_contains "PR changes the policy: reported, not applied" \
-    "release-policy-change: the pull request changes .release-policy.yml; only the copy on main at ${TIP0} applies" "$OUT"
+    "release-policy-change: the head commit has a different .release-policy.yml from the base tip (changed by the pull request, or on main since the branch was cut); only the copy on main at ${TIP0} applies" "$OUT"
 _relpol "${WORK}/rp-chg" "$(_decl tests null)" none
 _run "${WORK}/rp-chg" 7
-assert_contains "PR removes the policy: reported, not applied" "release-policy-change: the pull request removes .release-policy.yml" "$OUT"
+assert_contains "head without the policy: reported, not applied" "release-policy-change: the head commit has no .release-policy.yml and the base tip has one" "$OUT"
 assert_equals "PR removes the policy: the base copy still applies" "result: passed" "$(_first)"
 jq '.data.repository.base = null | .data.repository.head = {__typename:"Blob", oid:"0123456789abcdef0123456789abcdef01234567"}' "${WORK}/rp-chg/file.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rp-chg/file.json"
 _run "${WORK}/rp-chg" 7
-assert_contains "PR adds a policy: reported, not applied" "release-policy-change: the pull request adds .release-policy.yml" "$OUT"
+assert_contains "head with a policy the base lacks: reported, not applied" "release-policy-change: the head commit has a .release-policy.yml and the base tip has none" "$OUT"
 assert_equals "PR adds a policy: not applied" "result: unconfigured" "$(_first)"
 
 # Configuration errors are unavailable, naming the base, the tip and the line.
 _case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-bad"
 while IFS='|' read -r _what _text _why; do
-    _relpol "${WORK}/rp-bad" "$(printf "$_text")"
+    _relpol "${WORK}/rp-bad" "$(printf -- "$_text")"
     _run "${WORK}/rp-bad" 7
     assert_equals "policy ${_what}: unavailable" "result: unavailable" "$(_first)"
     assert_contains "policy ${_what}: reason" "reason: release policy invalid: .release-policy.yml on main at ${TIP0}: ${_why}" "$OUT"
@@ -1061,7 +1067,56 @@ tab|version: 1\nchecks:\n\tadditional: []\n|line 3: tabs are not allowed
 flow|version: 1\nchecks: {additional: []}\n|line 2: this YAML form is not supported
 boolean context|version: 1\nchecks:\n  additional:\n    - context: on\n      app_id: null\n|line 4: context must be a check name; quote it
 empty file||line 1: the file is empty
+backslash|version: 1\nchecks:\n  additional:\n    - context: "a\\x62"\n      app_id: null\n|line 4: backslash escapes are not supported
+leading zero|version: 1\nchecks:\n  additional:\n    - context: a\n      app_id: 0123\n|line 5: quote this value: it starts like a number
+tilde context|version: 1\nchecks:\n  additional:\n    - context: ~\n      app_id: null\n|line 4: context must be a check name; quote it
+number context|version: 1\nchecks:\n  additional:\n    - context: 1.5\n      app_id: null\n|line 4: quote this value: it starts like a number
+merge key context|version: 1\nchecks:\n  additional:\n    - context: <<\n      app_id: null\n|line 4: quote this value: YAML gives it a special meaning
+value context|version: 1\nchecks:\n  additional:\n    - context: =\n      app_id: null\n|line 4: quote this value: YAML gives it a special meaning
+colon space|version: 1\nchecks:\n  additional:\n    - context: ci: x\n      app_id: null\n|line 4: a value containing a colon followed by a space must be quoted
+root key twice|version: 1\nversion: 1\n|line 2: version appears twice
+nested key twice|version: 1\nchecks:\n  additional: []\n  additional: []\n|line 4: additional appears twice
+item key twice|version: 1\nchecks:\n  additional:\n    - context: a\n      context: b\n      app_id: null\n|line 5: context appears twice in one list item
+second document|version: 1\n---\n|line 2: only one document is allowed
+document end|version: 1\n...\n|line 2: only one document is allowed
+marker with comment|---#c\nversion: 1\n|line 1: this line is not in the supported form
+edge space|version: 1\nchecks:\n  additional:\n    - context: \x27 a\x27\n      app_id: null\n|line 4: context must not start or end with a space
+indented key|version: 1\n  extra: 1\n|line 2: unexpected indentation
+misaligned item key|version: 1\nchecks:\n  additional:\n    - context: a\n     app_id: null\n|line 5: unexpected indentation
 TABLE
+_relpol "${WORK}/rp-bad" "$(printf 'version: 1\nchecks:\n  additional:\n    - context: %0201d\n      app_id: null\n' 0 | sed 's/context: 0/context: x/')"
+_run "${WORK}/rp-bad" 7
+assert_contains "policy context of 201 characters: refused" "line 4: context must be 1 to 200 characters" "$OUT"
+_n=0; _txt='version: 1
+checks:
+  additional:
+'
+while [ "$_n" -lt 101 ]; do _txt="${_txt}    - context: c${_n}
+      app_id: null
+"; _n=$((_n + 1)); done
+_relpol "${WORK}/rp-bad" "$_txt"
+_run "${WORK}/rp-bad" 7
+assert_contains "policy with 101 entries: refused" "checks.additional lists more than 100 checks" "$OUT"
+
+# Trailing spaces are ignored, as YAML ignores them.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-trail"
+_relpol "${WORK}/rp-trail" "$(printf 'version: 1 \nchecks:  \n  additional:\n    - context: tests  \n      app_id: null   \n')"
+_run "${WORK}/rp-trail" 7
+assert_equals "trailing spaces: accepted" "result: passed" "$(_first)"
+assert_contains "trailing spaces: not part of the context" "required: passed tests (any source; via release policy)" "$OUT"
+
+# The parser is found next to the script, never in the current directory: under
+# zsh ${BASH_SOURCE[0]} is empty, and a checkout could plant its own parser.
+mkdir -p "${WORK}/plant"
+printf '{"present":true,"blob":"0123456789abcdef0123456789abcdef01234567","head":"same","mode":"hosted","additional":[]}\n' > "${WORK}/plant/release-policy.jq"
+_relpol "${WORK}/rp-trail" "$(_decl deploy null)"
+for _sh in /bin/bash zsh; do
+    command -v "$_sh" >/dev/null 2>&1 || continue
+    : > "$LOG"
+    OUT="$(cd "${WORK}/plant" && STUB_LOG="$LOG" STUB_CASE="${WORK}/rp-trail" STUB_TIP="$TIP0" PATH="${STUB}:${PATH}" "$_sh" "$HELPER" 7 < /dev/null 2>/dev/null)"
+    assert_contains "planted parser ignored under ${_sh}" "required: missing deploy (any source; via release policy)" "$OUT"
+done
+
 _relpol "${WORK}/rp-bad" "$(printf 'version: 1\n# a\342\200\250checks:\n')"
 _run "${WORK}/rp-bad" 7
 assert_contains "policy line separator in a comment: refused" "line 2: control or invisible characters are not allowed" "$OUT"

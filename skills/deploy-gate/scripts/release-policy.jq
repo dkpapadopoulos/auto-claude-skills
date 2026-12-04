@@ -19,9 +19,10 @@
 # could hide a key from this reader that a YAML 1.1 parser would see), flow collections other than `[]`, anchors, tags, block scalars,
 # multi-line values, quoted keys, duplicate keys, and any plain value whose YAML
 # type is not obviously a string (yes, no, on, off, true, false, ~, or anything
-# that starts like a number): it has to be quoted. Whatever this subset accepts
-# means the same thing to a YAML parser; whatever it cannot say for certain, it
-# refuses. A refusal is a configuration error, never "no policy".
+# that starts like a number, `<<` and `=`): it has to be quoted. Whatever this
+# subset accepts is meant to mean the same thing to a YAML 1.1 or 1.2 parser
+# (fuzzed against PyYAML and ruamel in review, 2026-12-04); whatever it cannot
+# say for certain, it refuses. Trailing spaces are ignored, as in YAML. A refusal is a configuration error, never "no policy".
 #
 # Schema, version 1 (unknown keys are errors):
 #   version: 1                       required
@@ -52,6 +53,7 @@ def scalar($ln):
   elif test("\\A[\\[\\]{}&*!|>%@`,?:#]") then perr($ln; "this YAML form is not supported; use the block form")
   else (sub("[ ]+#.*\\z"; "") | sub("[ ]+\\z"; "")) as $p
     | if ($p | test(": |:\\z")) then perr($ln; "a value containing a colon followed by a space must be quoted")
+      elif ($p | test("\\A(?:<<|=)\\z")) then perr($ln; "quote this value: YAML gives it a special meaning")
       elif ($p | test("\\A(?:null|Null|NULL|~)\\z")) then {t: "null", ln: $ln}
       elif ($p | test("\\A(?:y|Y|yes|Yes|YES|n|N|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF)\\z")) then {t: "bool", ln: $ln}
       else {t: "str", v: $p, ln: $ln} end
@@ -63,7 +65,7 @@ def value($ln): if test("\\A[0-9]") then number($ln) else scalar($ln) end;
 
 # --- lines -> tokens --------------------------------------------------------------
 def tokens:
-  split("\n") | to_entries | map({ln: (.key + 1), s: (.value | sub("\r\\z"; ""))})
+  split("\n") | to_entries | map({ln: (.key + 1), s: (.value | sub("\r\\z"; "") | sub("[ ]+\\z"; ""))})
   # Every line, comments included, before anything is skipped.
   | map(.ln as $ln | .s as $s
         | if ($s | test("[\t]")) then perr($ln; "tabs are not allowed; indent with spaces")
@@ -73,7 +75,7 @@ def tokens:
   | map(select(.s | test("\\A[ ]*(?:#.*)?\\z") | not))
   | . as $ls
   | [range(0; length) as $i | $ls[$i] | .ln as $ln | .s as $s
-     | if ($s | test("\\A---[ ]*(?:#.*)?\\z")) then (if $i == 0 then empty else perr($ln; "only one document is allowed") end)
+     | if ($s | test("\\A---(?:[ ]+#.*)?\\z")) then (if $i == 0 then empty else perr($ln; "only one document is allowed") end)
        elif ($s | test("\\A[.][.][.]")) then perr($ln; "only one document is allowed")
        elif ($s | test("\\A[ ]*-[ ]*(?:#.*)?\\z")) then perr($ln; "put the first key of a list item on the same line as its dash")
        else

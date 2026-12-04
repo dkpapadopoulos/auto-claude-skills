@@ -42,10 +42,10 @@
 #
 # The requirements are the union of the contexts discovered in step 4 and those
 # the release policy declares, one per distinct (context, source) pair, so a
-# declaration never weakens or replaces a pin GitHub imposes. When nothing is
-# required (no context discovered or declared, and no required-workflow or
-# code-scanning rule), a result that would otherwise be `passed` is
-# `unconfigured`: an empty set never passes.
+# declaration never weakens or replaces a pin GitHub imposes. When no context is
+# discovered or declared, a result that would otherwise be `passed` is
+# `unconfigured`: an empty set never passes, and neither does a required-workflow
+# or code-scanning rule alone, which is reported but not evaluated.
 #
 # Each required context keeps its source constraint: any source, one app, or
 # unknown (a classic context known only by name, which is NOT any source). Check
@@ -87,8 +87,7 @@
 #
 # Exit status (stdout always starts with `result: <word>`):
 #   0  passed       at least one reported check succeeded and none blocks, and
-#                   something is required (a context discovered or declared, or a
-#                   required-workflow or code-scanning rule), and every required
+#                   a context is required or declared, and every required
 #                   context has passing head evidence; skipped and
 #                   neutral ones are listed by name and do not block. A context
 #                   known only by name (source unknown) passes as
@@ -101,8 +100,10 @@
 #      missing      a required context has no eligible evidence on the head
 #                   commit (also: only another app reported it); a missing
 #                   context is not hidden by unrelated running checks
-#      unconfigured the result would be passed, but nothing is required: no
-#                   release-check policy is configured that this viewer can see
+#      unconfigured the result would be passed, but no context is required or
+#                   declared: no release-check policy is configured that this
+#                   viewer can see (a required-workflow or code-scanning rule
+#                   alone is not evaluated, so it cannot make a pass either)
 #   2  absent       the head commit has no reported checks and nothing is
 #                   required (so no release-check policy is configured either)
 #   3  unavailable  could not determine: gh or jq missing, a bad argument, a
@@ -215,7 +216,17 @@ FILE_QUERY='query($owner:String!,$name:String!,$oid:GitObjectID!,$at:String!,$pr
 
 MAX_PAGES=20
 
-RP_JQ="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/release-policy.jq"
+# The parser lives next to this script. Locate it from the script's own path and
+# nothing else: under zsh ${BASH_SOURCE[0]} is empty and dirname "" would be the
+# current directory, where a checkout could plant its own parser. $0 is the path
+# the shell opened when bash is not running it; a bare name means the current
+# directory really holds this script.
+_SELF="${BASH_SOURCE:-$0}"
+case "$_SELF" in
+    */reported-checks.sh) RP_JQ="${_SELF%/*}/release-policy.jq" ;;
+    reported-checks.sh)   RP_JQ="./release-policy.jq" ;;
+    *) _unavailable "could not locate this script to find release-policy.jq; run it as: bash <path>/reported-checks.sh" ;;
+esac
 [ -r "$RP_JQ" ] || _unavailable "release-policy.jq is missing next to this script; reinstall the plugin"
 
 TMPD="$(mktemp -d "${TMPDIR:-/tmp}/reported-checks.XXXXXX")" || _unavailable "could not create a temporary directory"
@@ -560,7 +571,9 @@ REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg base "$BASE" --arg page
   | ([$rl[] | select(.type == "merge_queue")] | length > 0) as $mq
   | ([$rl[] | select(.type == "workflows")] | length > 0) as $wf
   | ([$rl[] | select(.type == "code_scanning")] | length > 0) as $cs
-  | (($reqs | length) == 0 and ($wf | not) and ($cs | not)) as $nothing
+  # A required-workflow or code-scanning rule alone is reported, not evaluated, so
+  # it cannot make a pass either.
+  | (($reqs | length) == 0) as $nothing
   | (if $inconsistent != "" then "unavailable"
      elif $reported == "failed" or ($rs | index("failed")) then "failed"
      elif $reported == "unavailable" or ($rs | index("source-unverified")) or ($rs | index("unknown")) then "unavailable"
@@ -583,13 +596,14 @@ REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg base "$BASE" --arg page
     "policy: base \($base | clean); rulesets: \(plural($rsreq | length; "required context")); classic: \($classic.cov); merge queue: \(if $mq then "present, not evaluated" else "none" end); required workflows: \(if $wf then "present, not evaluated" else "none" end); code scanning: \(if $cs then "present, not evaluated" else "none" end)",
     "release-policy: base \($base | clean) at \($tip): \($rptext)",
     (if $rp.head == "same" then empty
-     else "release-policy-change: the pull request \(if $rp.head == "added" then "adds" elif $rp.head == "removed" then "removes" else "changes" end) .release-policy.yml; only the copy on \($base | clean) at \($tip) applies, until the change lands there" end),
+     else "release-policy-change: the head commit\(if $rp.head == "added" then " has a .release-policy.yml and the base tip has none" elif $rp.head == "removed" then " has no .release-policy.yml and the base tip has one" else " has a different .release-policy.yml from the base tip" end) (changed by the pull request, or on \($base | clean) since the branch was cut); only the copy on \($base | clean) at \($tip) applies" end),
     ($ev[] | "required: \(.state) \(.context | clean) (\(.src | srctext); via \(.via))"),
     (if ($ev | length) == 0 then "required-head: none discovered; classic policy \($classic.cov); release policy declares none"
      elif ($rs | all(. == "passed" or . == "passed-by-name")) then "required-head: all passed (\($ev | length) of \($ev | length)\(([$rs[] | select(. == "passed-by-name")] | length) as $k | if $k > 0 then "; \($k) by name only, source not checked" else "" end))"
      else "required-head: incomplete (\($gaps))" end),
     (if $inconsistent != "" then "reason: the pages were inconsistent: \($inconsistent)"
      elif $result == "passed" then "reason: reported PR checks passed (this is not release readiness); \(if ($ev | length) == 0 then "no required context discovered" else "every required context has passing head evidence\(if ($rs | index("passed-by-name")) then " (some by name only; their source is not checked)" else "" end)" end)"
+     elif $result == "unconfigured" and ($wf or $cs) then "reason: nothing this check can evaluate is required: a \(if $wf then "required-workflow" else "code-scanning" end) rule applies but is not evaluated, and no context is required or declared (release policy on \($base | clean) at \($tip)); declare the checks it produces in .release-policy.yml. Every reported check passed or was skipped, but that is not a pass"
      elif $result == "unconfigured" then "reason: \($nopolicy); every reported check passed or was skipped, but with nothing required that is not a pass"
      elif $result == "absent" then "reason: no checks are reported on this commit, and \($nopolicy); absent is not green"
      elif $result == "skipped" then "reason: every reported check was skipped or neutral, so nothing ran on this commit"
