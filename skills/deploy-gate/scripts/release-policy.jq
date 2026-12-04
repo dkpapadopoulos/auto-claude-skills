@@ -4,7 +4,8 @@
 # --arg tip <base tip SHA> (the commit the file was read at). Output: one
 # JSON object: {"bad": "<why>"} when the response could not be read,
 # {"bad": "<why>", "invalid": true} when the file itself is not a valid policy, or
-#   {"present": bool, "blob": oid|null, "head": "same"|"changed"|"added"|"removed",
+#   {"present": bool, "blob": oid|null, "verify_blob": oid|null (the base tip's
+#    .verify.yml), "head": "same"|"changed"|"added"|"removed",
 #    "mode": "hosted"|"local", "max_age_minutes": n|null,
 #    "additional": [{"context": s, "app_id": n|null}]}
 # reported-checks.sh prepends its `strip` definition; nothing else is shared.
@@ -196,8 +197,12 @@ def intish: type == "number" and . >= 0 and . == floor;
          or .data.repository.commit.oid != $tip then {bad: "the base commit could not be read for the release policy"}
     else .data.repository as $r
       | ($r.head | if . == null then null elif type == "object" then (.oid // .__typename) else "?" end) as $h
+      # The base tip's .verify.yml blob id (fifth slice), for binding a local
+      # release record to the gate declared there; null unless a plain Blob.
+      | ($r.verify | if type == "object" and .__typename == "Blob" and (.oid | type) == "string"
+                        and (.oid | test("\\A[0-9a-f]{40}\\z")) then .oid else null end) as $vb
       | if $r.base == null then
-          {present: false, blob: null, mode: "hosted", max_age_minutes: null, additional: [],
+          {present: false, blob: null, verify_blob: $vb, mode: "hosted", max_age_minutes: null, additional: [],
            head: (if $h == null then "same" else "added" end)}
         elif ($r.base | type) != "object" or $r.base.__typename != "Blob" then {bad: "the release policy path is not a file", invalid: true}
         elif ($r.base.oid | type) != "string" or ($r.base.oid | test("\\A[0-9a-f]{40}\\z") | not) then {bad: "the release policy file has no readable id", invalid: true}
@@ -209,7 +214,7 @@ def intish: type == "number" and . >= 0 and . == floor;
              catch (if type == "object" and (.ln | type) == "number" then {bad: "line \(.ln): \(.m)"}
                     else {bad: "the file could not be parsed"} end)) as $p
           | if $p.bad then {bad: $p.bad, invalid: true}
-            else $p.ok + {present: true, blob: $blob,
+            else $p.ok + {present: true, blob: $blob, verify_blob: $vb,
                           head: (if $h == $blob then "same" elif $h == null then "removed" else "changed" end)} end
         end
     end

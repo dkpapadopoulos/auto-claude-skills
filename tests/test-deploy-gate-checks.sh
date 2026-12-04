@@ -32,7 +32,10 @@
 # Fourth slice (.release-policy.yml): each real case also holds file.json, the
 # real FILE.graphql response for that repository (captured 2026-12-04; none of
 # them has the file), and policy.json was recaptured with the base tip commit
-# (identical to the earlier capture apart from that field). blob-envelope.json is
+# (identical to the earlier capture apart from that field). Fifth slice: every
+# file.json and blob-envelope.json was recaptured on 2026-12-04 with the verify
+# field added to FILE.graphql (identical apart from that field; this repository's
+# tip has a .verify.yml, the three outside repositories have none). blob-envelope.json is
 # a real response for a file that exists (this repository's .verify.yml);
 # `_relpol` puts a synthesized policy text into it.
 set -u
@@ -93,7 +96,7 @@ case "$1 $2" in
         exit 0 ;;
     "api graphql")
         shift 2
-        host="-"; owner="-"; name="-"; oid="-"; after="-"; ref="-"; at="-"; prx="-"
+        host="-"; owner="-"; name="-"; oid="-"; after="-"; ref="-"; at="-"; prx="-"; vy="-"
         while [ $# -gt 0 ]; do
             case "$1" in
                 --hostname) host="$2"; shift 2 ;;
@@ -106,16 +109,17 @@ case "$1 $2" in
                         ref=*)   ref="${2#ref=}" ;;
                         at=*)    at="${2#at=}" ;;
                         pr=*)    prx="${2#pr=}" ;;
+                        vy=*)    vy="${2#vy=}" ;;
                     esac
                     shift 2 ;;
                 *) shift ;;
             esac
         done
         if [ "$at" != "-" ]; then
-            printf 'file host=%s owner=%s name=%s oid=%s at=%s pr=%s\n' "$host" "$owner" "$name" "$oid" "$at" "$prx" >> "$STUB_LOG"
+            printf 'file host=%s owner=%s name=%s oid=%s at=%s pr=%s vy=%s\n' "$host" "$owner" "$name" "$oid" "$at" "$prx" "$vy" >> "$STUB_LOG"
             if [ "${STUB_FILE_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_FILE_ERR:-}" >&2; exit "$STUB_FILE_RC"; fi
             if [ -f "${STUB_CASE}/file.json" ]; then cat "${STUB_CASE}/file.json"
-            else jq -n --arg o "$oid" '{data:{repository:{commit:{__typename:"Commit", oid:$o}, base:null, head:null}}}'; fi
+            else jq -n --arg o "$oid" '{data:{repository:{commit:{__typename:"Commit", oid:$o}, base:null, head:null, verify:null}}}'; fi
             exit 0
         fi
         if [ "$ref" != "-" ]; then
@@ -272,7 +276,7 @@ assert_contains "pass: declared check has head evidence" \
 assert_contains "pass: release policy read at the base tip" \
     "release-policy: base main at 874a333fdc208920565f795258667e5b57158a1c: version 1, 1 additional check" "$OUT"
 assert_equals "pass: policy file read at the base tip, head copy by the head SHA" \
-    "file host=github.com owner=dkpapadopoulos name=auto-claude-skills oid=874a333fdc208920565f795258667e5b57158a1c at=874a333fdc208920565f795258667e5b57158a1c:.release-policy.yml pr=335239fbc10b62eb697842871ebd9a14525e68c8:.release-policy.yml" \
+    "file host=github.com owner=dkpapadopoulos name=auto-claude-skills oid=874a333fdc208920565f795258667e5b57158a1c at=874a333fdc208920565f795258667e5b57158a1c:.release-policy.yml pr=335239fbc10b62eb697842871ebd9a14525e68c8:.release-policy.yml vy=874a333fdc208920565f795258667e5b57158a1c:.verify.yml" \
     "$(grep '^file ' "$LOG")"
 assert_not_contains "pass: an unchanged policy is not reported as changed" "release-policy-change:" "$OUT"
 _no_run_list "pass"
@@ -305,11 +309,16 @@ assert_equals "pending: result line"         "result: pending" "$(_first)"
 assert_contains "pending: names the running check" "check: pending CheckRun CI / tests" "$OUT"
 _no_run_list "pending"
 
-# 3. absent (real): a commit with no checks returns a null rollup.
+# 3. no checks (real): a commit with no checks returns a null rollup. With nothing
+# required it is unconfigured (fifth slice: `absent` and exit 2 are retired).
 _run "${REAL}/absent" 212
-assert_equals "absent: exit 2"               "2" "$RC"
-assert_equals "absent: result line"          "result: absent" "$(_first)"
-_no_run_list "absent"
+assert_equals "no checks: exit 1"            "1" "$RC"
+assert_equals "no checks: unconfigured"      "result: unconfigured" "$(_first)"
+assert_contains "no checks: may not have reported yet" \
+    "reason: no checks are reported on this commit (they may not have reported yet), and no release-check policy configured" "$OUT"
+_no_run_list "no checks"
+assert_equals "the helper never prints result: absent" "0" "$(grep -c 'result: absent' "$HELPER")"
+assert_equals "the helper never exits 2" "0" "$(grep -cE '\bexit 2\b' "$HELPER")"
 
 # 4. unavailable: auth failure on the first call.
 STUB_PR_RC=4 STUB_PR_ERR="HTTP 401: Bad credentials (https://api.github.com/graphql)" \
@@ -328,7 +337,7 @@ assert_equals "reason: U+202E removed" "0" \
     "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\342\200\256')")"
 
 # No PR for the branch is a failed query, not absence: it must never open the
-# local-evidence path, which keys on `absent` only.
+# local path.
 STUB_PR_RC=1 STUB_PR_ERR="no pull requests found for branch \"feat\"" _run "${REAL}/pass"
 assert_equals "no PR: exit 3"                "3" "$RC"
 assert_equals "no PR: result line"           "result: unavailable" "$(_first)"
@@ -1010,11 +1019,11 @@ assert_equals "nothing required, all skipped: skipped" "result: skipped" "$(_fir
 _run "${REAL}/fail" 426
 assert_equals "nothing required, a check failed: failed" "result: failed" "$(_first)"
 
-# Nothing reported and nothing required: absent (exit 2, unchanged), and it says
-# that no release-check policy is configured.
+# Nothing reported and nothing required: unconfigured (fifth slice), saying that
+# no release-check policy is configured.
 _run "${REAL}/absent" 212
-assert_equals "absent: still absent"         "result: absent" "$(_first)"
-assert_contains "absent: says no policy is configured" "no release-check policy configured" "$OUT"
+assert_equals "nothing reported, nothing required: unconfigured" "result: unconfigured" "$(_first)"
+assert_contains "nothing reported: says no policy is configured" "no release-check policy configured" "$OUT"
 
 # A required-workflow rule alone is reported, not evaluated, so it cannot make a
 # pass (changed after review: the third slice let it pass).
@@ -1132,6 +1141,21 @@ rm -f "${WORK}/rp-local/file.json"; mkdir -p "${WORK}/rp-local"
 jq -n --arg o "$TIP0" '{data:{repository:{commit:{__typename:"Commit", oid:$o}, base:null, head:null}}}' > "${WORK}/rp-local/file.json"
 assert_equals "no policy file: hosted, no age" '{"mode":"hosted","max_age_minutes":null}' \
     "$(_rpout "${WORK}/rp-local" | jq -c '{mode, max_age_minutes}')"
+
+# The base tip's .verify.yml blob id is read in the same query (fifth slice), and
+# the parser passes it on: an id for a Blob, null for nothing, a Tree or a Commit.
+_run "${REAL}/pass" 461
+assert_contains "file query asks for the base tip's .verify.yml" \
+    "vy=874a333fdc208920565f795258667e5b57158a1c:.verify.yml" "$(grep '^file ' "$LOG")"
+_relpol "${WORK}/rp-vy" "$(printf 'version: 1\n')"
+assert_equals "verify_blob: a Blob's id" '"6b8c19fa1789cfe0016224f765c0b801256f480d"' "$(_rpout "${WORK}/rp-vy" | jq -c '.verify_blob')"
+for _vt in null '{"__typename":"Tree"}' '{"__typename":"Commit","oid":"0123456789abcdef0123456789abcdef01234567"}' '{"__typename":"Blob","oid":"x"}'; do
+    jq --argjson v "$_vt" '.data.repository.verify = $v' "${WORK}/rp-vy/file.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rp-vy/file.json"
+    assert_equals "verify_blob: null for ${_vt}" 'null' "$(_rpout "${WORK}/rp-vy" | jq -c '.verify_blob')"
+done
+jq '.data.repository.base = null' "${WORK}/rp-vy/file.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rp-vy/file.json"
+jq '.data.repository.verify = {"__typename":"Blob","oid":"6b8c19fa1789cfe0016224f765c0b801256f480d"}' "${WORK}/rp-vy/file.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rp-vy/file.json"
+assert_equals "verify_blob: read without a policy file too" '"6b8c19fa1789cfe0016224f765c0b801256f480d"' "$(_rpout "${WORK}/rp-vy" | jq -c '.verify_blob')"
 
 # Trailing spaces are ignored, as YAML ignores them.
 _case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-trail"

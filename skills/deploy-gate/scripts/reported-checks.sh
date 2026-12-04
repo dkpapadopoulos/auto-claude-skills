@@ -94,18 +94,17 @@
 #                   `passed-by-name`: its source is not checked
 #   1  failed       at least one check failed, was cancelled or timed out
 #      pending      none failed and at least one has not finished
-#      skipped      every reported check was skipped or neutral: nothing ran.
-#                   CI is configured, so this is not `absent` and never opens
-#                   the local-evidence path
+#      skipped      every reported check was skipped or neutral: nothing ran
 #      missing      a required context has no eligible evidence on the head
 #                   commit (also: only another app reported it); a missing
 #                   context is not hidden by unrelated running checks
 #      unconfigured the result would be passed, but no context is required or
 #                   declared: no release-check policy is configured that this
 #                   viewer can see (a required-workflow or code-scanning rule
-#                   alone is not evaluated, so it cannot make a pass either)
-#   2  absent       the head commit has no reported checks and nothing is
-#                   required (so no release-check policy is configured either)
+#                   alone is not evaluated, so it cannot make a pass either);
+#                   also when no checks are reported and nothing is required
+#                   (they may not have reported yet). Exit 2 (`absent`) was
+#                   retired in the fifth slice
 #   3  unavailable  could not determine: gh or jq missing, a bad argument, a
 #                   failed query (auth, network, rate limit), no PR for this
 #                   branch (reason `pr_required`), a commit that could not be
@@ -123,7 +122,7 @@
 # `required: <evidence> <context> (<source>; via <sources>)` line per required
 # context, `required-head:` (a summary), and `reason:` when there is one.
 # Headline order: failed, unavailable, missing, then (when nothing is required)
-# absent or unconfigured, then pending, skipped, passed.
+# unconfigured, then pending, skipped, passed.
 #
 # Check NAMES may repeat and are counted separately, never merged: a check run
 # and a commit status with the same name are both required when that name is
@@ -205,11 +204,12 @@ POLICY_QUERY='query($owner:String!,$name:String!,$ref:String!){
 # used rather than Commit.file(path:), which older GitHub Enterprise Servers may
 # not serve; a symbolic link therefore reads as its link text and is refused by
 # the parser.
-FILE_QUERY='query($owner:String!,$name:String!,$oid:GitObjectID!,$at:String!,$pr:String!){
+FILE_QUERY='query($owner:String!,$name:String!,$oid:GitObjectID!,$at:String!,$pr:String!,$vy:String!){
   repository(owner:$owner,name:$name){
     commit:object(oid:$oid){__typename oid}
     base:object(expression:$at){__typename ... on Blob{oid byteSize isBinary isTruncated text}}
     head:object(expression:$pr){__typename oid}
+    verify:object(expression:$vy){__typename ... on Blob{oid}}
   }
 }
 '
@@ -401,7 +401,7 @@ esac
 
 # --- 3b. the release policy, at the tip just read -----------------------------------
 gh api graphql --hostname "$HOST" -f owner="$OWNER" -f name="$NAME" -f oid="$TIP" \
-    -f at="${TIP}:.release-policy.yml" -f pr="${SHA}:.release-policy.yml" \
+    -f at="${TIP}:.release-policy.yml" -f pr="${SHA}:.release-policy.yml" -f vy="${TIP}:.verify.yml" \
     -f query="$FILE_QUERY" < /dev/null > "${TMPD}/file.json" 2>"$ERRF"
 GH_RC=$?
 if [ "$GH_RC" -ne 0 ]; then
@@ -584,6 +584,7 @@ REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg base "$BASE" --arg page
      elif $reported == "unavailable" or ($rs | index("source-unverified")) or ($rs | index("unknown")) then "unavailable"
      elif ($rs | index("missing")) or ($rs | index("source-mismatch")) then "missing"
      elif $reported == "absent" and ($wf or $cs) then "missing"
+     elif $reported == "absent" then "unconfigured"
      elif $reported == "pending" or ($rs | index("pending")) then "pending"
      elif $reported == "passed" and $nothing then "unconfigured"
      else $reported end) as $result
@@ -608,9 +609,9 @@ REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg base "$BASE" --arg page
      else "required-head: incomplete (\($gaps))" end),
     (if $inconsistent != "" then "reason: the pages were inconsistent: \($inconsistent)"
      elif $result == "passed" then "reason: reported PR checks passed (this is not release readiness); \(if ($ev | length) == 0 then "no required context discovered" else "every required context has passing head evidence\(if ($rs | index("passed-by-name")) then " (some by name only; their source is not checked)" else "" end)" end)"
+     elif $result == "unconfigured" and $reported == "absent" then "reason: no checks are reported on this commit (they may not have reported yet), and \($nopolicy); that is not a pass"
      elif $result == "unconfigured" and ($wf or $cs) then "reason: nothing this check can evaluate is required: a \(if $wf then "required-workflow" else "code-scanning" end) rule applies but is not evaluated, and no context is required or declared (release policy on \($base | clean) at \($tip)); declare the checks it produces in .release-policy.yml. Every reported check passed or was skipped, but that is not a pass"
      elif $result == "unconfigured" then "reason: \($nopolicy); every reported check passed or was skipped, but with nothing required that is not a pass"
-     elif $result == "absent" then "reason: no checks are reported on this commit, and \($nopolicy); absent is not green"
      elif $result == "skipped" then "reason: every reported check was skipped or neutral, so nothing ran on this commit"
      elif $result == "missing" and (($rs | index("missing")) or ($rs | index("source-mismatch"))) then "reason: a required context has no eligible evidence on the head commit"
      elif $result == "missing" then "reason: a required-workflow or code-scanning rule applies to the base branch, but nothing reported on the head commit"
@@ -625,6 +626,5 @@ printf '%s\n' "$REPORT"
 case "$(printf '%s\n' "$REPORT" | head -1)" in
     "result: passed")      exit 0 ;;
     "result: failed"|"result: pending"|"result: skipped"|"result: missing"|"result: unconfigured") exit 1 ;;
-    "result: absent")      exit 2 ;;
     *)                     exit 3 ;;
 esac
