@@ -14,7 +14,7 @@ Until now `deploy-gate` classified only the checks that reported on the head com
 - **Why both sources are needed** (measured):
   - `refUpdateRule` does not reflect rulesets: next.js, docs, TypeScript and uv have ruleset requirements while it is null.
   - The rules endpoint returns no rules, rather than an error, for a branch that does not exist. The GraphQL ref therefore also confirms the base exists.
-- **Every requirement keeps its source constraint:** any, a specific app, or unknown (names only). Unknown is never treated as any.
+- **Every requirement keeps its source constraint:** any, a specific app, or unknown (names only). Unknown is never reported as any. A name-only context is matched by name, its source is not checked, and passing evidence for it is `passed-by-name`. That was an owner decision on 2026-12-04, against two stricter options ("check runs pass, statuses block" and "never passes"). A strict rule would fail every classic-protected repository, such as cli/cli and vscode, for viewers without admin rights.
 - **Matching:**
   - check runs match by exact name;
   - commit statuses match their context without case, as GitHub documents;
@@ -23,9 +23,14 @@ Until now `deploy-gate` classified only the checks that reported on the head com
   - a run from another app is `source-mismatch`.
 - **Per-requirement evidence:** passed (success, skipped or neutral), failed, pending, missing, source-mismatch, source-unverified or unknown. It is worded as head evidence, never as "met".
 - **Headline order:** failed, then unavailable (including source-unverified, unknown evidence, a failed policy read, a missing base or a retargeted PR), then missing (including source-mismatch), then pending, skipped, absent, passed. `missing` is a new result word with exit 1. `absent` now also requires that no required context was discovered.
-- **Rules reported as present but not evaluated:** merge-queue and required-workflow rules. Neither is reduced to job names.
+- **Rules reported as present but not evaluated:** merge-queue, required-workflow and code-scanning rules. None is reduced to job names. A required-workflow or code-scanning rule means checks are expected, so a head with no checks is `missing`, never `absent` (absent may open the local-evidence path).
 - **Base re-check:** the base branch is read again with the head at the end; a retarget is `unavailable`.
 - **Unchanged:** the verdict ceiling stays "release readiness unverified", because test-merge-commit statuses are still unread.
+
+## Requirements and known limits
+
+- **Environment:** this needs a gh whose `api` supports `--paginate --slurp`, and a GitHub that serves `repos/O/R/rules/branches/<branch>`. Without either, every run is `unavailable` (fail closed), and SKILL.md says so.
+- **Unverified:** whether GraphQL returns `app: null` in `branchProtectionRule.requiredStatusChecks` for an app the viewer cannot see. If it does, an app-pinned classic requirement reads as "any source" for that viewer. This only applies to viewers who can read the full classic rule (admins).
 
 ## Not changed
 
@@ -45,6 +50,7 @@ Codex critiqued the design (critique mode, read-only, package approved by the ow
 - separate output fields;
 - unknown states never passing;
 - the base re-check;
+- an implementation review (fresh Claude reviewer) then found that unknown was still evaluated as any, that `absent` survived a required-workflow rule, six untested validators, a pre-dedup count and unstripped base names in reasons. All are fixed, and the first by the owner decision above;
 - the encoded branch;
 - case-insensitive status contexts.
 

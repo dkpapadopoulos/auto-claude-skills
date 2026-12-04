@@ -642,10 +642,11 @@ assert_contains "classic rule without contexts: none discovered" "required-head:
 # Real: classic protection visible only as names (cli/cli).
 _run "${REAL}/classic" 15213
 assert_equals "classic names: passed"        "result: passed" "$(_first)"
-assert_contains "classic names: unknown source, never any" \
-    "required: passed build (ubuntu-latest) (source unknown; via classic-names)" "$OUT"
+assert_contains "classic names: passed by name, source unknown, never any" \
+    "required: passed-by-name build (ubuntu-latest) (source unknown; via classic-names)" "$OUT"
 assert_not_contains "classic names: not reported as any source" "(any source; via classic-names)" "$OUT"
-assert_contains "classic names: summary"     "required-head: all passed (3 of 3)" "$OUT"
+assert_contains "classic names: summary says the source is not checked" \
+    "required-head: all passed (3 of 3; 3 by name only, source not checked)" "$OUT"
 assert_contains "classic names: coverage"    "classic: names only (3 contexts, as shown to this viewer)" "$OUT"
 assert_contains "classic names: base trunk"  "policy: base trunk;" "$OUT"
 
@@ -780,6 +781,71 @@ jq '. + {errors:[{message:"partial"}]}' "${WORK}/rq-badrules/policy.json" > "${W
 echo '[[]]' > "${WORK}/rq-badrules/rules.json"
 _run "${WORK}/rq-badrules" 7
 assert_equals "policy with errors: unavailable" "result: unavailable" "$(_first)"
+
+# Review round (9b7bc445). A context known only by name passes by name, with its
+# source unchecked (owner decision 2026-12-04), even when only a status reports it.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-byname"
+_pol "${WORK}/rq-byname" '{"requiredStatusCheckContexts":["EasyCLA"]}' null
+_run "${WORK}/rq-byname" 7
+assert_equals "name-only status: exit 0"     "0" "$RC"
+assert_contains "name-only status: passed by name" "required: passed-by-name EasyCLA (source unknown; via classic-names)" "$OUT"
+assert_contains "name-only status: reason says source not checked" "their source is not checked" "$OUT"
+
+# A required-workflow or code-scanning rule means checks are expected: a head with
+# no checks is then missing, never absent (absent may open the local path).
+for _t in workflows code_scanning; do
+    mkdir -p "${WORK}/rq-${_t}"; cp "${REAL}/absent/prview.json" "${REAL}/absent/page-first.json" "${WORK}/rq-${_t}/"
+    _pol "${WORK}/rq-${_t}" null null; _rules "${WORK}/rq-${_t}" "[{\"type\":\"${_t}\",\"parameters\":{}}]"
+    _run "${WORK}/rq-${_t}" 212
+    assert_equals "${_t} rule, nothing reported: missing, not absent" "result: missing" "$(_first)"
+done
+assert_contains "code scanning: reported, not evaluated" "code scanning: present, not evaluated" "$OUT"
+
+# The same context pinned to two apps is two requirements; one unmet one blocks.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-twoapps"
+_rules "${WORK}/rq-twoapps" "[$(_rsc tests 15368),$(_rsc tests 999)]"
+_run "${WORK}/rq-twoapps" 7
+assert_contains "two apps: the met one"      "required: passed tests (app 15368; via ruleset)" "$OUT"
+assert_contains "two apps: the unmet one"    "required: source-mismatch tests (app 999; via ruleset)" "$OUT"
+assert_equals "two apps: missing"            "result: missing" "$(_first)"
+
+# The same pinned context from two rulesets is counted once.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-dup"
+_rules "${WORK}/rq-dup" "[$(_rsc tests 15368),$(_rsc tests 15368)]"
+_run "${WORK}/rq-dup" 7
+assert_contains "duplicate ruleset context: counted once" "rulesets: 1 required context;" "$OUT"
+assert_equals "duplicate ruleset context: one line" "1" "$(printf '%s\n' "$OUT" | grep -c '^required: ')"
+
+# Validators: each malformed policy or rules shape is unavailable.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-val"
+_pol "${WORK}/rq-val" null null "other"
+_run "${WORK}/rq-val" 7
+assert_equals "policy for another branch: unavailable" "result: unavailable" "$(_first)"
+_pol "${WORK}/rq-val" '{"requiredStatusCheckContexts":[1]}' null
+_run "${WORK}/rq-val" 7
+assert_equals "classic names not strings: unavailable" "result: unavailable" "$(_first)"
+assert_contains "classic names not strings: the validator says why" "classic rule names are unreadable" "$OUT"
+_pol "${WORK}/rq-val" null '{"requiresStatusChecks":true,"requiredStatusChecks":[{"context":"tests","app":{"databaseId":"x"}}]}'
+_run "${WORK}/rq-val" 7
+assert_equals "classic app id not a number: unavailable" "result: unavailable" "$(_first)"
+assert_contains "classic app id not a number: the validator says why" "the classic rule is unreadable" "$OUT"
+_pol "${WORK}/rq-val" null null
+echo '[[{"parameters":{}}]]' > "${WORK}/rq-val/rules.json"
+_run "${WORK}/rq-val" 7
+assert_equals "rule without a type: unavailable" "result: unavailable" "$(_first)"
+_rules "${WORK}/rq-val" '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"tests","integration_id":"x"}]}}]'
+_run "${WORK}/rq-val" 7
+assert_equals "integration_id not a number: unavailable" "result: unavailable" "$(_first)"
+assert_contains "integration_id not a number: the validator says why" "a required-status-checks rule is unreadable" "$OUT"
+
+# A base name with a bidi override is stripped wherever it is printed.
+_case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-bidi"
+jq --arg b "rel$(printf '\342\200\256')ease" '.baseRefName = $b' "${WORK}/rq-bidi/prview.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rq-bidi/prview.json"
+_pol "${WORK}/rq-bidi" null null "elsewhere"
+_run "${WORK}/rq-bidi" 7
+assert_equals "bidi base: unavailable"       "result: unavailable" "$(_first)"
+assert_equals "bidi base: U+202E stripped from the reason" "0" \
+    "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\342\200\256')")"
 
 # --- arguments -----------------------------------------------------------------
 # One argument, so the count check cannot refuse it: only the number check can.

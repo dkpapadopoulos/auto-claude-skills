@@ -72,6 +72,8 @@ assert_contains "missing is a blocking result" "| 1 | \`failed\`, \`missing\`, \
 assert_contains "required lines are head evidence" "Read the \`required:\` lines as **head evidence**" "$content"
 assert_contains "source unknown is not any source" "it is not \"any source\"" "$content"
 assert_contains "none discovered is not proof" "it does not prove that no checks are required" "$content"
+assert_contains "name-only evidence is labelled" "its passing evidence reads \`passed-by-name\`: say so when you report it" "$content"
+assert_contains "required workflows make no-checks missing" "a head with no checks is \`missing\`, never \`absent\`" "$content"
 assert_contains "description no longer promises green CI" \
     "to check the PR's reported CI checks" "$content"
 assert_contains "no-PR behaviour is stated" \
