@@ -20,8 +20,33 @@
 #      is not the head commit, a check list that exists but holds no checks, a count that changes between pages or
 #      differs from what was collected, a repeated node ID or cursor, a malformed
 #      cursor, or an empty page after one that advertised more. At most 20 pages.
-#   4. The PR head is read again through the same identity; if it moved, the
-#      result is `unavailable`.
+#   4. Required contexts for the base branch are discovered (third slice):
+#      rulesets from `repos/O/R/rules/branches/<base>` (every page; all applicable
+#      active rules, organization rules included), and classic protection from the
+#      base ref: the full rule with its app constraints when the viewer can read
+#      it (branchProtectionRule), otherwise only the context names the viewer is
+#      shown (refUpdateRule). refUpdateRule does not reflect rulesets (measured on
+#      next.js, docs, TypeScript and uv), so both are read. The rules endpoint
+#      returns no rules, not an error, for a branch that does not exist, so the
+#      GraphQL ref also confirms the base exists.
+#   5. The PR head and base are read again through the same identity; if either
+#      moved, the result is `unavailable`.
+#
+# Each required context keeps its source constraint: any source, one app, or
+# unknown (a classic context known only by name, which is NOT any source). Check
+# runs match by exact name, commit statuses by context without case. For an
+# app-pinned context only that app's check runs count; a commit status, or a run
+# with no app, cannot be attributed and is `source-unverified`; a run from another
+# app is `source-mismatch`. A context known only by name is matched by name and
+# its source is NOT checked: passing evidence for it is `passed-by-name` (owner
+# decision 2026-12-04: a strict rule would fail every classic-protected repository
+# for viewers without admin rights). Per context the head evidence is passed
+# (success, skipped or neutral), passed-by-name, failed, pending, missing,
+# source-mismatch, source-unverified or unknown. It is HEAD EVIDENCE, not "GitHub would accept it":
+# event eligibility, the latest suite per workflow and test-merge-commit evidence
+# are not modelled. Merge-queue and required-workflow rules are reported as present
+# and not evaluated; a required-workflow or code-scanning rule means checks are
+# expected, so a head with no checks is then `missing`, never `absent`.
 #
 # What this guarantees: every page was read from the one commit printed as
 # `head:`, and the pages were consistent with each other. What it does NOT: it is
@@ -34,29 +59,45 @@
 # check fell back to exactly that, and printed "success" for a failed, pending,
 # absent or unreadable PR result whenever such a run was green.
 #
-# SCOPE, stated rather than implied: the checks REPORTED on the PR's head commit.
-# It does not know which checks are required, so a required check that never
-# reported is invisible here, and it does not read statuses on the test merge
-# commit. A pass means "reported PR checks passed", never "ready to release".
+# SCOPE, stated rather than implied: the checks REPORTED on the PR's head commit,
+# and the head evidence for each required context discovered for the base branch.
+# It does not reproduce how GitHub itself evaluates required checks, and it does
+# not read statuses on the test merge commit. A pass means "reported PR checks
+# passed", never "ready to release".
+#
+# Needs a gh whose `api` supports `--paginate --slurp`, and a GitHub that serves
+# `repos/O/R/rules/branches/<branch>`; without either, every run is `unavailable`.
 #
 # Usage: reported-checks.sh [<pr-number>]   (no argument: the current branch's PR)
 #
 # Exit status (stdout always starts with `result: <word>`):
-#   0  passed       at least one reported check succeeded and none blocks;
-#                   skipped and neutral ones are listed by name and do not block
+#   0  passed       at least one reported check succeeded and none blocks, and
+#                   every required context has passing head evidence; skipped and
+#                   neutral ones are listed by name and do not block. A context
+#                   known only by name (source unknown) passes as
+#                   `passed-by-name`: its source is not checked
 #   1  failed       at least one check failed, was cancelled or timed out
 #      pending      none failed and at least one has not finished
 #      skipped      every reported check was skipped or neutral: nothing ran.
 #                   CI is configured, so this is not `absent` and never opens
 #                   the local-evidence path
-#   2  absent       the head commit has no reported checks
+#      missing      a required context has no eligible evidence on the head
+#                   commit (also: only another app reported it); a missing
+#                   context is not hidden by unrelated running checks
+#   2  absent       the head commit has no reported checks and no required
+#                   context was discovered
 #   3  unavailable  could not determine: gh or jq missing, a bad argument, a
 #                   failed query (auth, network, rate limit, no PR for this
 #                   branch), a commit that could not be read, inconsistent pages,
-#                   a head that moved during the read, more than 2,000 checks, or
-#                   a value this script does not recognise
-# Then `pr:`, `head:`, `surface:`, one `check: <outcome> <kind> <name>` line per
-# reported check, and `reason:` when there is one.
+#                   a head or base that moved during the read, more than 2,000
+#                   checks, a base branch or rules that could not be read, a
+#                   required context that cannot be attributed to its app, or a
+#                   value this script does not recognise
+# Then `pr:`, `head:`, `base:`, `surface:`, one `check: <outcome> <kind> <name>`
+# line per reported check, `policy:` (sources read and how much was visible), one
+# `required: <evidence> <context> (<source>; via <sources>)` line per required
+# context, `required-head:` (a summary), and `reason:` when there is one.
+# Headline order: failed, unavailable, missing, pending, skipped, absent, passed.
 #
 # Check NAMES may repeat and are counted separately, never merged: a check run
 # and a commit status with the same name are both required when that name is
@@ -108,12 +149,24 @@ QUERY='query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){
             pageInfo{hasNextPage endCursor}
             nodes{
               __typename
-              ... on CheckRun{id name status conclusion checkSuite{workflowRun{workflow{name}}}}
+              ... on CheckRun{id name status conclusion checkSuite{app{databaseId} workflowRun{workflow{name}}}}
               ... on StatusContext{id context state}
             }
           }
         }
       }
+    }
+  }
+}
+'
+
+# The base-ref policy query, also kept in tests/fixtures/deploy-gate/sha/POLICY.graphql.
+POLICY_QUERY='query($owner:String!,$name:String!,$ref:String!){
+  repository(owner:$owner,name:$name){
+    ref(qualifiedName:$ref){
+      name
+      refUpdateRule{requiredStatusCheckContexts}
+      branchProtectionRule{requiresStatusChecks requiredStatusChecks{context app{databaseId}}}
     }
   }
 }
@@ -132,9 +185,9 @@ _gh_reason() {
 
 # --- 1. resolve the pull request once ----------------------------------------
 if [ -n "$PR" ]; then
-    gh pr view "$PR" --json number,headRefOid,url < /dev/null > "${TMPD}/prview.json" 2>"$ERRF"
+    gh pr view "$PR" --json number,headRefOid,url,baseRefName < /dev/null > "${TMPD}/prview.json" 2>"$ERRF"
 else
-    gh pr view --json number,headRefOid,url < /dev/null > "${TMPD}/prview.json" 2>"$ERRF"
+    gh pr view --json number,headRefOid,url,baseRefName < /dev/null > "${TMPD}/prview.json" 2>"$ERRF"
 fi
 GH_RC=$?
 if [ "$GH_RC" -ne 0 ]; then
@@ -142,8 +195,8 @@ if [ "$GH_RC" -ne 0 ]; then
     _unavailable "gh pr view exited ${GH_RC}: ${MSG:-no message}"
 fi
 
-# host owner name number sha, space-separated; every field is validated, so none
-# holds a space. Empty when anything does not fit. A host with a port is not
+# host owner name number sha base, space-separated; every field is validated, so
+# none holds a space (a git branch name cannot hold one either). Empty when anything does not fit. A host with a port is not
 # accepted: `gh api --hostname` rejects any `:` (gh v2.106.0), so such a read
 # could never succeed.
 IDENT="$(jq -rs '
@@ -152,13 +205,14 @@ IDENT="$(jq -rs '
   | select((.number | type) == "number" and .number >= 1 and .number == (.number | floor))
   | select((.headRefOid | type) == "string" and (.headRefOid | test("\\A[0-9a-f]{40}\\z")))
   | select((.url | type) == "string")
+  | select((.baseRefName | type) == "string" and (.baseRefName | test("\\A[^[:cntrl:] ~^:?*\\[\\\\-][^[:cntrl:] ~^:?*\\[\\\\]{0,254}\\z")))
   | . as $pr
   | ($pr.url | capture("\\Ahttps://(?<host>[A-Za-z0-9.-]+)/(?<owner>[A-Za-z0-9._-]+)/(?<name>[A-Za-z0-9._-]+)/pull/(?<num>[0-9]{1,10})\\z")) as $u
   | select(($u.num | tonumber) == $pr.number)
-  | [$u.host, $u.owner, $u.name, ($pr.number | tostring), $pr.headRefOid] | join(" ")
+  | [$u.host, $u.owner, $u.name, ($pr.number | tostring), $pr.headRefOid, $pr.baseRefName] | join(" ")
 ' "${TMPD}/prview.json" 2>/dev/null)"
-[ -n "$IDENT" ] || _unavailable "gh pr view did not return a pull request with a head SHA and a matching URL"
-read -r HOST OWNER NAME NUM SHA <<EOF
+[ -n "$IDENT" ] || _unavailable "gh pr view did not return a pull request with a head SHA, a base branch and a matching URL"
+read -r HOST OWNER NAME NUM SHA BASE <<EOF
 $IDENT
 EOF
 
@@ -244,24 +298,96 @@ EOF
     CURSOR="$PCURSOR"
 done
 
-# --- 3. the head, read again through the same identity ---------------------------
-gh pr view "$NUM" --repo "${HOST}/${OWNER}/${NAME}" --json headRefOid < /dev/null > "${TMPD}/prview2.json" 2>"$ERRF"
+# --- 3. the base branch: classic protection, through its ref ---------------------
+gh api graphql --hostname "$HOST" -f owner="$OWNER" -f name="$NAME" -f ref="refs/heads/${BASE}" \
+    -f query="$POLICY_QUERY" < /dev/null > "${TMPD}/policy.json" 2>"$ERRF"
+GH_RC=$?
+if [ "$GH_RC" -ne 0 ]; then
+    MSG="$(_gh_reason)"
+    _unavailable "the base branch policy could not be read: gh api graphql exited ${GH_RC}: ${MSG:-no message}"
+fi
+V="$(jq -rs --arg base "$BASE" "${JQ_STRIP}"'
+  def ctxs: type == "array" and all(.[]; type == "string");
+  (if length != 1 then {bad: "the policy response was not exactly one JSON document"} else {doc: .[0]} end)
+  | if .bad then "bad \(.bad)" else .doc
+    | if type != "object" then "bad the policy response was not a JSON object"
+      elif ((.errors // []) | length) > 0 then "bad the policy response carried GraphQL errors"
+      elif (.data | type) != "object" or (.data.repository | type) != "object" then "bad the repository could not be read"
+      elif .data.repository.ref == null then "bad the base branch \($base | strip | .[0:255]) was not found"
+      else .data.repository.ref as $r
+        | if $r.name != $base then "bad the base branch returned is not \($base | strip | .[0:255])"
+          elif $r.refUpdateRule != null and ($r.refUpdateRule.requiredStatusCheckContexts | ctxs | not) then "bad the classic rule names are unreadable"
+          elif $r.branchProtectionRule != null and (($r.branchProtectionRule.requiresStatusChecks | type) != "boolean"
+               or ($r.branchProtectionRule.requiredStatusChecks | type) != "array"
+               or ($r.branchProtectionRule.requiredStatusChecks | all(.[]; (.context | type) == "string"
+                    and (.app == null or ((.app | type) == "object" and (.app.databaseId | type) == "number"))) | not)) then "bad the classic rule is unreadable"
+          else "ok" end
+      end
+    end
+' "${TMPD}/policy.json" 2>/dev/null)"
+case "$V" in
+    ok) ;;
+    "bad "*) _unavailable "base branch policy: ${V#bad }" ;;
+    *) _unavailable "the base branch policy could not be read" ;;
+esac
+
+# --- 4. the base branch: rulesets, every page --------------------------------------
+ENC_BASE="$(jq -rn --arg b "$BASE" '$b | @uri')"
+gh api --hostname "$HOST" "repos/${OWNER}/${NAME}/rules/branches/${ENC_BASE}?per_page=100" --paginate --slurp \
+    < /dev/null > "${TMPD}/rules.json" 2>"$ERRF"
+GH_RC=$?
+if [ "$GH_RC" -ne 0 ]; then
+    MSG="$(_gh_reason)"
+    _unavailable "the branch rules could not be read: gh api exited ${GH_RC}: ${MSG:-no message}"
+fi
+V="$(jq -rs '
+  (if length != 1 then {bad: "the rules response was not exactly one JSON document"} else {doc: .[0]} end)
+  | if .bad then "bad \(.bad)" else .doc
+    | if type != "array" or (all(.[]; type == "array") | not) then "bad the rules response was not a list of pages"
+      elif ([.[][]] | all(.[]; type == "object" and (.type | type) == "string") | not) then "bad a rule has no type"
+      elif ([.[][] | select(.type == "required_status_checks")]
+            | all(.[]; (.parameters.required_status_checks | type) == "array"
+                  and all(.parameters.required_status_checks[]; (.context | type) == "string"
+                       and (.integration_id == null or (.integration_id | type) == "number"))) | not) then "bad a required-status-checks rule is unreadable"
+      else "ok" end
+    end
+' "${TMPD}/rules.json" 2>/dev/null)"
+case "$V" in
+    ok) ;;
+    "bad "*) _unavailable "branch rules: ${V#bad }" ;;
+    *) _unavailable "the branch rules could not be read" ;;
+esac
+
+# --- 5. the head and base, read again through the same identity ---------------------
+gh pr view "$NUM" --repo "${HOST}/${OWNER}/${NAME}" --json headRefOid,baseRefName < /dev/null > "${TMPD}/prview2.json" 2>"$ERRF"
 GH_RC=$?
 if [ "$GH_RC" -ne 0 ]; then
     MSG="$(_gh_reason)"
     _unavailable "the PR head could not be read again: gh pr view exited ${GH_RC}: ${MSG:-no message}"
 fi
-NOW="$(jq -rs 'if length == 1 and (.[0] | type) == "object" and (.[0].headRefOid | type) == "string"
-                  and (.[0].headRefOid | test("\\A[0-9a-f]{40}\\z")) then .[0].headRefOid else empty end' \
-        "${TMPD}/prview2.json" 2>/dev/null)"
+# One JSON value carries both, so the comparison is on the raw names and only the
+# printed copies are stripped.
+NOW="$(jq -rs --arg base "$BASE" "${JQ_STRIP}"'
+  if length == 1 and (.[0] | type) == "object" and (.[0].headRefOid | type) == "string"
+     and (.[0].headRefOid | test("\\A[0-9a-f]{40}\\z")) and (.[0].baseRefName | type) == "string"
+  then "\(.[0].headRefOid) \(if .[0].baseRefName == $base then "same" else "moved \($base | strip | .[0:255]) -> \(.[0].baseRefName | strip | .[0:255])" end)"
+  else empty end' "${TMPD}/prview2.json" 2>/dev/null)"
 [ -n "$NOW" ] || _unavailable "the PR head could not be read again"
-[ "$NOW" = "$SHA" ] || _unavailable "the PR head moved during the read: ${SHA} -> ${NOW}; read the checks again for the new head"
+NOW_SHA="${NOW%% *}"
+NOW_REST="${NOW#* }"
+[ "$NOW_SHA" = "$SHA" ] || _unavailable "the PR head moved during the read: ${SHA} -> ${NOW_SHA}; read the checks again for the new head"
+case "$NOW_REST" in
+    same) ;;
+    moved\ *) _unavailable "the PR base changed during the read: ${NOW_REST#moved }; read the checks again" ;;
+    *) _unavailable "the PR head could not be read again" ;;
+esac
 
-# --- 4. classify -------------------------------------------------------------------
+# --- 6. classify -------------------------------------------------------------------
 # Check names are text anyone with a workflow file can choose, so before printing,
 # `strip` (defined above, shared with the `reason:` line) removes them and `clean`
 # caps their length.
-REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg pages "$PAGE" --arg absent "$ABSENT" --arg total "${TOTAL:-0}" "${JQ_STRIP}"'
+REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg base "$BASE" --arg pages "$PAGE" --arg absent "$ABSENT" --arg total "${TOTAL:-0}" \
+    --slurpfile policy "${TMPD}/policy.json" --slurpfile rules "${TMPD}/rules.json" "${JQ_STRIP}"'
   def clean: if type == "string" then strip | .[0:120] else "" end;
   def oneof($xs): . as $v | any($xs[]; . == $v);
   def outcome:
@@ -288,6 +414,32 @@ REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg pages "$PAGE" --arg abs
     else (((.checkSuite | objects | .workflowRun | objects | .workflow | objects | .name) // "") | clean) as $w
          | (.name | clean) as $n
          | if $w != "" then "\($w) / \($n)" else $n end end;
+  def plural($n; $w): "\($n) \($w)\(if $n == 1 then "" else "s" end)";
+  def appid: (.checkSuite | objects | .app | objects | .databaseId) // null;
+  def lc: ascii_downcase;
+  # Head evidence for one requirement {context, src} against all reported nodes.
+  def evidence($nodes):
+    . as $r
+    | ($nodes | map(select(.__typename == "CheckRun" and .name == $r.context))) as $crs
+    | ($nodes | map(select(.__typename == "StatusContext" and (.context | type) == "string"
+                           and ((.context | lc) == ($r.context | lc))))) as $scs
+    | (if ($r.src | startswith("app:")) then
+         ($r.src | ltrimstr("app:") | tonumber) as $id
+         | ($crs | map(select(appid == $id))) as $mine
+         | if ($mine | length) > 0 then {counted: $mine}
+           elif ($scs | length) > 0 or ($crs | any(.[]; appid == null)) then {state: "source-unverified"}
+           elif ($crs | length) > 0 then {state: "source-mismatch"}
+           else {state: "missing"} end
+       else ($crs + $scs) as $c
+         | if ($c | length) == 0 then {state: "missing"} else {counted: $c} end end)
+    | if .state then .state
+      else (.counted | map(outcome)) as $o
+        | if ($o | index("failed")) then "failed"
+          elif ($o | index("unrecognised")) then "unknown"
+          elif ($o | index("pending")) then "pending"
+          elif $r.src == "unknown" then "passed-by-name"
+          else "passed" end end;
+  def srctext: if . == "any" then "any source" elif . == "unknown" then "source unknown" else "app \(ltrimstr("app:"))" end;
 
   [.[] | (.data.repository.object.statusCheckRollup.contexts.nodes // [])[]] as $nodes
   | ($nodes | map(.id)) as $ids
@@ -303,17 +455,60 @@ REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg pages "$PAGE" --arg abs
      elif ($os | index("unrecognised")) then "unavailable"
      elif ($os | index("pending")) then "pending"
      elif ($os | index("passed")) then "passed"
-     else "skipped" end) as $result
+     else "skipped" end) as $reported
+
+  # Required contexts: rulesets, then classic (full rule when readable, else names).
+  | ([$rules[0][][]]) as $rl
+  | ($policy[0].data.repository.ref) as $ref
+  | [$rl[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]
+     | {context, src: (if .integration_id == null then "any" else "app:\(.integration_id)" end), via: "ruleset"}]
+    | unique_by([.context, .src]) as $rsreq
+  | (if $ref.branchProtectionRule != null then
+       (if $ref.branchProtectionRule.requiresStatusChecks then
+          {reqs: [$ref.branchProtectionRule.requiredStatusChecks[]
+                  | {context, src: (if .app == null then "any" else "app:\(.app.databaseId)" end), via: "classic"}],
+           cov: "full (\(plural($ref.branchProtectionRule.requiredStatusChecks | length; "context")))"}
+        else {reqs: [], cov: "full (status checks not required)"} end)
+     elif $ref.refUpdateRule != null then
+       {reqs: [$ref.refUpdateRule.requiredStatusCheckContexts[] | {context: ., src: "unknown", via: "classic-names"}],
+        cov: "names only (\(plural($ref.refUpdateRule.requiredStatusCheckContexts | length; "context")), as shown to this viewer)"}
+     else {reqs: [], cov: "none visible to this viewer"} end) as $classic
+  | [($rsreq + $classic.reqs) | group_by([.context, .src])[]
+     | {context: .[0].context, src: .[0].src, via: (map(.via) | unique | join(", "))}] as $reqs
+  | [$reqs[] | . + {state: evidence($nodes)}] as $ev
+  | ($ev | map(.state)) as $rs
+  | ([$rl[] | select(.type == "merge_queue")] | length > 0) as $mq
+  | ([$rl[] | select(.type == "workflows")] | length > 0) as $wf
+  | ([$rl[] | select(.type == "code_scanning")] | length > 0) as $cs
+  | (if $inconsistent != "" then "unavailable"
+     elif $reported == "failed" or ($rs | index("failed")) then "failed"
+     elif $reported == "unavailable" or ($rs | index("source-unverified")) or ($rs | index("unknown")) then "unavailable"
+     elif ($rs | index("missing")) or ($rs | index("source-mismatch")) then "missing"
+     elif $reported == "absent" and ($wf or $cs) then "missing"
+     elif $reported == "pending" or ($rs | index("pending")) then "pending"
+     else $reported end) as $result
+  | ([["missing","source-mismatch","source-unverified","unknown","failed","pending"][] as $k
+      | ($rs | map(select(. == $k)) | length) as $n | select($n > 0) | "\($n) \($k)"] | join(", ")) as $gaps
   | "result: \($result)",
     "pr: \($num)",
     "head: \($sha)",
-    "surface: checks reported for commit \($sha) of PR #\($num), read page by page by that commit SHA (\($pages) page(s)); not an atomic snapshot; required checks that never reported and statuses on the test merge commit are not evaluated",
+    "base: \($base | clean)",
+    "surface: checks reported for commit \($sha) of PR #\($num), read page by page by that commit SHA (\($pages) page(s)); not an atomic snapshot; how GitHub itself evaluates required checks (event eligibility, the latest suite per workflow) and statuses on the test merge commit are not evaluated",
     (if $inconsistent != "" then empty else ($checks[] | "check: \(.o) \(.k) \(.l)") end),
+    "policy: base \($base | clean); rulesets: \(plural($rsreq | length; "required context")); classic: \($classic.cov); merge queue: \(if $mq then "present, not evaluated" else "none" end); required workflows: \(if $wf then "present, not evaluated" else "none" end); code scanning: \(if $cs then "present, not evaluated" else "none" end)",
+    ($ev[] | "required: \(.state) \(.context | clean) (\(.src | srctext); via \(.via))"),
+    (if ($ev | length) == 0 then "required-head: none discovered; classic policy \($classic.cov)"
+     elif ($rs | all(. == "passed" or . == "passed-by-name")) then "required-head: all passed (\($ev | length) of \($ev | length)\(([$rs[] | select(. == "passed-by-name")] | length) as $k | if $k > 0 then "; \($k) by name only, source not checked" else "" end))"
+     else "required-head: incomplete (\($gaps))" end),
     (if $inconsistent != "" then "reason: the pages were inconsistent: \($inconsistent)"
-     elif $result == "passed" then "reason: reported PR checks passed (this is not release readiness)"
-     elif $result == "absent" then "reason: no checks are reported on this commit; absent is not green"
+     elif $result == "passed" then "reason: reported PR checks passed (this is not release readiness); \(if ($ev | length) == 0 then "no required context discovered" else "every required context has passing head evidence\(if ($rs | index("passed-by-name")) then " (some by name only; their source is not checked)" else "" end)" end)"
+     elif $result == "absent" then "reason: no checks are reported on this commit and no required context was discovered; absent is not green"
      elif $result == "skipped" then "reason: every reported check was skipped or neutral, so nothing ran on this commit"
-     elif $result == "unavailable" then "reason: a reported check has a type or value this script does not recognise"
+     elif $result == "missing" and (($rs | index("missing")) or ($rs | index("source-mismatch"))) then "reason: a required context has no eligible evidence on the head commit"
+     elif $result == "missing" then "reason: a required-workflow or code-scanning rule applies to the base branch, but nothing reported on the head commit"
+     elif $result == "unavailable" and $reported == "unavailable" then "reason: a reported check has a type or value this script does not recognise"
+     elif $result == "unavailable" and ($rs | index("source-unverified")) then "reason: a required context pinned to an app is reported only by a status or a run whose app cannot be established"
+     elif $result == "unavailable" then "reason: a required context has a state this script does not recognise"
      else empty end)
 ' "${TMPD}"/page-*.json 2>/dev/null)" || _unavailable "the checks could not be classified"
 [ -n "$REPORT" ] || _unavailable "the checks could not be classified"
@@ -321,7 +516,7 @@ REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg pages "$PAGE" --arg abs
 printf '%s\n' "$REPORT"
 case "$(printf '%s\n' "$REPORT" | head -1)" in
     "result: passed")      exit 0 ;;
-    "result: failed"|"result: pending"|"result: skipped") exit 1 ;;
+    "result: failed"|"result: pending"|"result: skipped"|"result: missing") exit 1 ;;
     "result: absent")      exit 2 ;;
     *)                     exit 3 ;;
 esac

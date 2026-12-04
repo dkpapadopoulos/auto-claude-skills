@@ -10,7 +10,7 @@ query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){
             pageInfo{hasNextPage endCursor}
             nodes{
               __typename
-              ... on CheckRun{id name status conclusion checkSuite{workflowRun{workflow{name}}}}
+              ... on CheckRun{id name status conclusion checkSuite{app{databaseId} workflowRun{workflow{name}}}}
               ... on StatusContext{id context state}
             }
           }
