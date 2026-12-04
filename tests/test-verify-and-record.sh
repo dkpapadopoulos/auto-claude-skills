@@ -531,6 +531,160 @@ rm -f "${ARTIFACT}"
 ( cd "${R29}" && /bin/bash "${VAR}" --name unit --run "true" ) >/dev/null 2>&1 < /dev/null
 assert_equals "one-commit repo: the root commit's source file counts" "missing" "$(jq -r '.test_delta' "${ARTIFACT}" 2>/dev/null)"
 
+echo "== T40-T45 (#462 slice 5): --release writes a version 2 release record =="
+# _relrepo <dir> <base .verify.yml text> — a repository whose main commit B holds
+# that .verify.yml and a .release-policy.yml, with a feature branch one commit
+# ahead (H). Sets RB and RH.
+_relrepo() {
+    rm -rf "$1"; mkdir -p "$1"
+    ( cd "$1" && git init -q -b main . && git config user.email t@t && git config user.name t \
+      && printf '%s' "$2" > .verify.yml && printf 'version: 1\nverification:\n  mode: local\n' > .release-policy.yml \
+      && mkdir -p tests && printf 'assert_equals "a" "a" "a"\n' > tests/x.sh \
+      && git add . && git commit -qm base && git checkout -q -b feat && echo y > f2.txt && git add . && git commit -qm feat ) >/dev/null 2>&1
+    RB="$(git -C "$1" rev-parse main)"; RH="$(git -C "$1" rev-parse HEAD)"
+}
+_rec() { printf '%s' "${TEST_HOME}/.claude/.skill-release-evidence-${1}.json"; }
+_TWO='substrate: local
+commands:
+  - name: tests
+    run: true
+  - name: lint
+    run: echo lint
+'
+R40="${TEST_HOME}/r40"; _relrepo "$R40" "$_TWO"
+rm -f "${ARTIFACT}" "$(_rec "$RH")"
+_o40="$( cd "$R40" && /bin/bash "${VAR}" --release --policy-base "$RB" 2>&1 < /dev/null )"; rc=$?
+REC="$(_rec "$RH")"
+assert_equals "T40 release run: exit 0" "0" "$rc"
+assert_file_exists "T40 release record written under the candidate sha" "$REC"
+assert_contains "T40 names the record" "release record written: ${REC}" "$_o40"
+assert_not_contains "T40 names no receipt command" "receipt for a PR description" "$_o40"
+assert_equals "T40 no session verdict written" "absent" "$([ -e "${ARTIFACT}" ] && echo present || echo absent)"
+assert_equals "T40 fixed fields" '{"schema_version":2,"purpose":"release","writer":"verify-and-record.sh","coverage":"full_declared_gate","discovery_source":"verify-yml","substrate":"local"}' \
+    "$(jq -c '{schema_version,purpose,writer,coverage,discovery_source,substrate}' "$REC" 2>/dev/null)"
+assert_equals "T40 declared, passed, failed, could_not_verify" '{"declared":["tests","lint"],"passed":["tests","lint"],"failed":[],"could_not_verify":[]}' \
+    "$(jq -c '{declared,passed,failed,could_not_verify}' "$REC" 2>/dev/null)"
+assert_equals "T40 commits" "${RH} ${RH} ${RB}" "$(jq -r '"\(.candidate_sha) \(.head_after) \(.policy_base_sha)"' "$REC" 2>/dev/null)"
+assert_equals "T40 blob ids are the base's" "$(git -C "$R40" rev-parse "${RB}:.verify.yml") $(git -C "$R40" rev-parse "${RB}:.release-policy.yml")" \
+    "$(jq -r '"\(.verify_yml_blob) \(.release_policy_blob)"' "$REC" 2>/dev/null)"
+assert_equals "T40 clean at start and end" 'true true []' "$(jq -r '"\(.tree_clean_start) \(.tree_clean_end) \(.dirty_end_paths|tojson)"' "$REC" 2>/dev/null)"
+assert_equals "T40 gate gaming clean" "clean" "$(jq -r '.gate_gaming_status' "$REC" 2>/dev/null)"
+assert_equals "T40 timestamps: UTC seconds, start <= finish" "true" \
+    "$(jq -r '[.started_at, .finished_at] | (all(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and (.[0] <= .[1]))' "$REC" 2>/dev/null)"
+assert_equals "T40 exactly the documented keys" '["candidate_sha","could_not_verify","coverage","declared","dirty_end_paths","discovery_source","failed","finished_at","gate_gaming_status","head_after","passed","policy_base_sha","purpose","release_policy_blob","schema_version","started_at","substrate","tree_clean_end","tree_clean_start","verify_yml_blob","writer"]' \
+    "$(jq -c 'keys' "$REC" 2>/dev/null)"
+
+# T41: the base's declaration runs, never the PR's edited copy.
+R41="${TEST_HOME}/r41"; _relrepo "$R41" 'substrate: local
+commands:
+  - name: tests
+    run: true
+'
+( cd "$R41" && printf 'substrate: local\ncommands:\n  - name: tests\n    run: exit 1\n' > .verify.yml && git commit -qam "pr edits gate" ) >/dev/null 2>&1
+RH="$(git -C "$R41" rev-parse HEAD)"
+( cd "$R41" && /bin/bash "${VAR}" --release --policy-base "$RB" ) >/dev/null 2>&1 < /dev/null
+assert_equals "T41 the base's passing gate runs, not the PR's failing one" '["tests"] []' "$(jq -r '"\(.passed|tojson) \(.failed|tojson)"' "$(_rec "$RH")" 2>/dev/null)"
+R41b="${TEST_HOME}/r41b"; _relrepo "$R41b" 'substrate: local
+commands:
+  - name: tests
+    run: exit 1
+'
+( cd "$R41b" && printf 'substrate: local\ncommands:\n  - name: tests\n    run: true\n' > .verify.yml && git commit -qam "pr edits gate" ) >/dev/null 2>&1
+RH="$(git -C "$R41b" rev-parse HEAD)"
+( cd "$R41b" && /bin/bash "${VAR}" --release --policy-base "$RB" ) >/dev/null 2>&1 < /dev/null
+assert_equals "T41 the base's failing gate runs, not the PR's passing one" '[] ["tests"]' "$(jq -r '"\(.passed|tojson) \(.failed|tojson)"' "$(_rec "$RH")" 2>/dev/null)"
+
+# T42: refusals write no record and no verdict, and exit non-zero.
+_relrefuses() {  # <repo> <label> <args...>
+    local repo="$1" lbl="$2" h; shift 2
+    h="$(git -C "$repo" rev-parse --verify --quiet HEAD 2>/dev/null || echo none)"
+    rm -f "${ARTIFACT}" "$(_rec "$h")"
+    _rr_err="$( cd "${repo}" && /bin/bash "${VAR}" "$@" 2>&1 >/dev/null < /dev/null )"
+    local rc=$?
+    if [ -e "$(_rec "$h")" ] || [ -e "${ARTIFACT}" ]; then _record_fail "${lbl}" "a record was written"
+    elif [ "$rc" -eq 0 ]; then _record_fail "${lbl}" "refused but exited 0"
+    else
+        case "$_rr_err" in "verify-and-record: release: "*) _record_pass "${lbl}" ;; *) _record_fail "${lbl}" "no reason: ${_rr_err}" ;; esac
+    fi
+}
+R42="${TEST_HOME}/r42"; _relrepo "$R42" "$_TWO"
+_relrefuses "$R42" "T42 --release without --policy-base" --release
+_relrefuses "$R42" "T42 --policy-base without --release" --policy-base "$RB"
+_relrefuses "$R42" "T42 short sha" --release --policy-base "${RB%????}"
+_relrefuses "$R42" "T42 non-hex sha" --release --policy-base "zz${RB#??}"
+_relrefuses "$R42" "T42 sha not in the clone" --release --policy-base 0123456789abcdef0123456789abcdef01234567
+assert_contains "T42 missing base names fetch" "fetch" "$_rr_err"
+_relrefuses "$R42" "T42 explicit commands" --release --policy-base "$RB" --name x --run true
+_relrefuses "$R42" "T42 explicit commands first" --name x --run true --release --policy-base "$RB"
+_mkbase() {  # <dir> <setup commands run at the base> — a repo whose base is shaped by the setup
+    rm -rf "$1"; mkdir -p "$1"
+    ( cd "$1" && git init -q -b main . && git config user.email t@t && git config user.name t \
+      && printf 'version: 1\nverification:\n  mode: local\n' > .release-policy.yml \
+      && eval "$2" && git add -A && git commit -qm base && git checkout -q -b feat && echo y > f2.txt \
+      && printf 'substrate: local\ncommands:\n  - name: t\n    run: true\n' > .verify.yml && git add -A && git commit -qm feat ) >/dev/null 2>&1
+    RB="$(git -C "$1" rev-parse main)"
+}
+_mkbase "${TEST_HOME}/r42a" ':'
+_relrefuses "${TEST_HOME}/r42a" "T42 base has no .verify.yml" --release --policy-base "$RB"
+_mkbase "${TEST_HOME}/r42b" 'printf "substrate: local\ncommands:\n  - name: t\n    run: true\n" > real.yml && ln -s real.yml .verify.yml'
+_relrefuses "${TEST_HOME}/r42b" "T42 base .verify.yml is a symlink" --release --policy-base "$RB"
+_mkbase "${TEST_HOME}/r42c" 'printf "substrate: ci\ncommands:\n  - name: t\n    run: true\n" > .verify.yml'
+_relrefuses "${TEST_HOME}/r42c" "T42 base substrate is not local" --release --policy-base "$RB"
+_mkbase "${TEST_HOME}/r42d" 'printf "substrate: local\ncommands: []\n" > .verify.yml'
+_relrefuses "${TEST_HOME}/r42d" "T42 base declares no command" --release --policy-base "$RB"
+_mkbase "${TEST_HOME}/r42e" 'printf "substrate: local\ncommands:\n  - name: t\n    run: true\n" > .verify.yml && git rm -q --cached .release-policy.yml && rm .release-policy.yml'
+_relrefuses "${TEST_HOME}/r42e" "T42 base has no .release-policy.yml" --release --policy-base "$RB"
+R42f="${TEST_HOME}/r42f"; rm -rf "$R42f"; mkdir -p "$R42f"
+( cd "$R42f" && git init -q -b main . && git config user.email t@t && git config user.name t \
+  && printf 'version: 1\n' > .release-policy.yml && printf 'substrate: local\ncommands:\n  - name: t\n    run: true\n' > .verify.yml \
+  && git add -A && git commit -qm base && git checkout -q --orphan unborn ) >/dev/null 2>&1
+_relrefuses "$R42f" "T42 unborn HEAD" --release --policy-base "$(git -C "$R42f" rev-parse main)"
+R42g="${TEST_HOME}/r42g"; _relrepo "$R42g" "$_TWO"
+echo changed >> "$R42g/f2.txt"
+_relrefuses "$R42g" "T42 tracked change at start" --release --policy-base "$RB"
+assert_contains "T42 dirty start names the path" "f2.txt" "$_rr_err"
+git -C "$R42g" checkout -q -- f2.txt; echo new > "$R42g/untracked.txt"
+_relrefuses "$R42g" "T42 untracked file at start" --release --policy-base "$RB"
+rm -f "$R42g/untracked.txt"
+( cd "$R42g" && printf 'ignored.out\n' > .gitignore && git add .gitignore && git commit -qm ignore && echo x > ignored.out ) >/dev/null 2>&1
+RH="$(git -C "$R42g" rev-parse HEAD)"; rm -f "$(_rec "$RH")"
+( cd "$R42g" && /bin/bash "${VAR}" --release --policy-base "$RB" ) >/dev/null 2>&1 < /dev/null
+assert_file_exists "T42 an ignored file at start is not a refusal" "$(_rec "$RH")"
+
+# T43: a gate that leaves an untracked file is recorded as not clean at the end.
+R43="${TEST_HOME}/r43"; _relrepo "$R43" 'substrate: local
+commands:
+  - name: build
+    run: touch artifact.out
+'
+RH="$(git -C "$R43" rev-parse HEAD)"
+( cd "$R43" && /bin/bash "${VAR}" --release --policy-base "$RB" ) >/dev/null 2>&1 < /dev/null
+assert_equals "T43 dirty end recorded with its path" 'true false ["artifact.out"]' \
+    "$(jq -r '"\(.tree_clean_start) \(.tree_clean_end) \(.dirty_end_paths|tojson)"' "$(_rec "$RH")" 2>/dev/null)"
+rm -f "$R43/artifact.out"
+( cd "$R43" && printf 'artifact.out\n' > .gitignore && git add .gitignore && git commit -qm ignore ) >/dev/null 2>&1
+RH="$(git -C "$R43" rev-parse HEAD)"
+( cd "$R43" && /bin/bash "${VAR}" --release --policy-base "$RB" ) >/dev/null 2>&1 < /dev/null
+assert_equals "T43 an ignored artifact leaves the end clean" "true" "$(jq -r '.tree_clean_end' "$(_rec "$RH")" 2>/dev/null)"
+
+# T44: a gate that commits straddles: the head at the end is recorded.
+R44="${TEST_HOME}/r44"; _relrepo "$R44" 'substrate: local
+commands:
+  - name: bump
+    run: git commit -q --allow-empty -m bump
+'
+RH="$(git -C "$R44" rev-parse HEAD)"
+( cd "$R44" && /bin/bash "${VAR}" --release --policy-base "$RB" ) >/dev/null 2>&1 < /dev/null
+assert_equals "T44 straddle: head_after differs from candidate" "true" \
+    "$(jq -r --arg h "$(git -C "$R44" rev-parse HEAD)" '.candidate_sha != .head_after and .head_after == $h' "$(_rec "$RH")" 2>/dev/null)"
+
+# T45: gate gaming is measured from the merge base of the policy base and HEAD.
+R45="${TEST_HOME}/r45"; _relrepo "$R45" "$_TWO"
+( cd "$R45" && : > tests/x.sh && git commit -qam "drop an assertion" ) >/dev/null 2>&1
+RH="$(git -C "$R45" rev-parse HEAD)"
+( cd "$R45" && /bin/bash "${VAR}" --release --policy-base "$RB" ) >/dev/null 2>&1 < /dev/null
+assert_equals "T45 a deleted assertion since the policy base is suspect" "suspect" "$(jq -r '.gate_gaming_status' "$(_rec "$RH")" 2>/dev/null)"
+
 cd "${REPO_ROOT}" || true
 teardown_test_env
 print_summary
