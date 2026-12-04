@@ -219,9 +219,14 @@ MAX_PAGES=20
 # The parser lives next to this script. Locate it from the script's own path and
 # nothing else: under zsh ${BASH_SOURCE[0]} is empty and dirname "" would be the
 # current directory, where a checkout could plant its own parser. $0 is the path
-# the shell opened when bash is not running it; a bare name means the current
-# directory really holds this script.
-_SELF="${BASH_SOURCE:-$0}"
+# the shell opened and cannot come from the environment, so it wins when it holds
+# a slash; BASH_SOURCE (which bash 3.2 does import from the environment) is used
+# only for a bare name, where bash found the script on PATH. A bare name that
+# remains means the current directory really holds this script.
+case "$0" in
+    */*) _SELF="$0" ;;
+    *)   _SELF="${BASH_SOURCE:-$0}" ;;
+esac
 case "$_SELF" in
     */reported-checks.sh) RP_JQ="${_SELF%/*}/release-policy.jq" ;;
     reported-checks.sh)   RP_JQ="./release-policy.jq" ;;

@@ -1082,6 +1082,7 @@ document end|version: 1\n...\n|line 2: only one document is allowed
 marker with comment|---#c\nversion: 1\n|line 1: this line is not in the supported form
 edge space|version: 1\nchecks:\n  additional:\n    - context: \x27 a\x27\n      app_id: null\n|line 4: context must not start or end with a space
 indented key|version: 1\n  extra: 1\n|line 2: unexpected indentation
+unindented child|version: 1\nchecks:\nadditional: []\n|line 3: unknown key additional
 misaligned item key|version: 1\nchecks:\n  additional:\n    - context: a\n     app_id: null\n|line 5: unexpected indentation
 TABLE
 _relpol "${WORK}/rp-bad" "$(printf 'version: 1\nchecks:\n  additional:\n    - context: %0201d\n      app_id: null\n' 0 | sed 's/context: 0/context: x/')"
@@ -1116,6 +1117,16 @@ for _sh in /bin/bash zsh; do
     OUT="$(cd "${WORK}/plant" && STUB_LOG="$LOG" STUB_CASE="${WORK}/rp-trail" STUB_TIP="$TIP0" PATH="${STUB}:${PATH}" "$_sh" "$HELPER" 7 < /dev/null 2>/dev/null)"
     assert_contains "planted parser ignored under ${_sh}" "required: missing deploy (any source; via release policy)" "$OUT"
 done
+# BASH_SOURCE from the environment does not move it while $0 holds a path.
+: > "$LOG"
+OUT="$(cd "${WORK}/plant" && env BASH_SOURCE="${WORK}/plant/reported-checks.sh" STUB_LOG="$LOG" STUB_CASE="${WORK}/rp-trail" STUB_TIP="$TIP0" PATH="${STUB}:${PATH}" "$BASH_BIN" "$HELPER" 7 < /dev/null 2>/dev/null)"
+assert_contains "BASH_SOURCE from the environment ignored" "required: missing deploy (any source; via release policy)" "$OUT"
+# A copy under another name cannot locate its parser: it fails closed.
+mkdir -p "${WORK}/renamed"; cp "$HELPER" "${WORK}/renamed/rc.sh"; cp "${WORK}/plant/release-policy.jq" "${WORK}/renamed/"
+: > "$LOG"
+OUT="$(cd "${WORK}/plant" && STUB_LOG="$LOG" STUB_CASE="${WORK}/rp-trail" STUB_TIP="$TIP0" PATH="${STUB}:${PATH}" "$BASH_BIN" "${WORK}/renamed/rc.sh" 7 < /dev/null 2>/dev/null)"
+assert_equals "renamed copy: unavailable" "result: unavailable" "$(printf '%s\n' "$OUT" | head -1)"
+assert_contains "renamed copy: says it could not locate itself" "could not locate this script" "$OUT"
 
 _relpol "${WORK}/rp-bad" "$(printf 'version: 1\n# a\342\200\250checks:\n')"
 _run "${WORK}/rp-bad" 7
