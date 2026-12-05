@@ -32,7 +32,10 @@
 # Fourth slice (.release-policy.yml): each real case also holds file.json, the
 # real FILE.graphql response for that repository (captured 2026-12-04; none of
 # them has the file), and policy.json was recaptured with the base tip commit
-# (identical to the earlier capture apart from that field). blob-envelope.json is
+# (identical to the earlier capture apart from that field). Fifth slice: every
+# file.json and blob-envelope.json was recaptured on 2026-12-04 with the verify
+# field added to FILE.graphql (identical apart from that field; this repository's
+# tip has a .verify.yml, the three outside repositories have none). blob-envelope.json is
 # a real response for a file that exists (this repository's .verify.yml);
 # `_relpol` puts a synthesized policy text into it.
 set -u
@@ -52,6 +55,9 @@ assert_equals "fixture query is the helper's query" \
 assert_equals "fixture policy query is the helper's policy query" \
     "$(tr -d ' \n' < "${REAL}/POLICY.graphql")" \
     "$(sed -n "/^POLICY_QUERY='/,/^'/p" "$HELPER" | sed '1s/^POLICY_QUERY=.//;$d' | tr -d ' \n')"
+assert_equals "fixture tip query is the helper's tip query" \
+    "$(tr -d ' \n' < "${REAL}/TIP.graphql")" \
+    "$(sed -n "/^TIP_QUERY='/,/^'/p" "$HELPER" | sed '1s/^TIP_QUERY=.//;$d' | tr -d ' \n')"
 assert_equals "fixture file query is the helper's file query" \
     "$(tr -d ' \n' < "${REAL}/FILE.graphql")" \
     "$(sed -n "/^FILE_QUERY='/,/^'/p" "$HELPER" | sed '1s/^FILE_QUERY=.//;$d' | tr -d ' \n')"
@@ -71,6 +77,9 @@ LOG="${WORK}/gh-calls.log"
 #   rules.json       optional: the branch-rules response (default: [[]])
 #   file.json        optional: the release-policy file response (default: the
 #                    base tip has no .release-policy.yml, nor has the head)
+#   tip.json         optional: the final base-tip re-read (default: the tip of
+#                    policy.json, else STUB_TIP, in the shape of the real
+#                    tip-envelope.json, which a cell pins)
 # STUB_PR_RC/STUB_PR_ERR fail the first `pr view`, STUB_HEAD_RC/STUB_HEAD_ERR the
 # re-check, STUB_GQL_RC/STUB_GQL_ERR every page query, STUB_POL_RC/STUB_POL_ERR the
 # policy query, STUB_FILE_RC/STUB_FILE_ERR the release-policy file query,
@@ -93,7 +102,7 @@ case "$1 $2" in
         exit 0 ;;
     "api graphql")
         shift 2
-        host="-"; owner="-"; name="-"; oid="-"; after="-"; ref="-"; at="-"; prx="-"
+        host="-"; owner="-"; name="-"; oid="-"; after="-"; ref="-"; at="-"; prx="-"; vy="-"; tipref="-"
         while [ $# -gt 0 ]; do
             case "$1" in
                 --hostname) host="$2"; shift 2 ;;
@@ -106,16 +115,26 @@ case "$1 $2" in
                         ref=*)   ref="${2#ref=}" ;;
                         at=*)    at="${2#at=}" ;;
                         pr=*)    prx="${2#pr=}" ;;
+                        vy=*)    vy="${2#vy=}" ;;
+                        tipref=*) tipref="${2#tipref=}" ;;
                     esac
                     shift 2 ;;
                 *) shift ;;
             esac
         done
+        if [ "$tipref" != "-" ]; then
+            printf 'tip host=%s owner=%s name=%s ref=%s\n' "$host" "$owner" "$name" "$tipref" >> "$STUB_LOG"
+            if [ "${STUB_TIPQ_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_TIPQ_ERR:-}" >&2; exit "$STUB_TIPQ_RC"; fi
+            if [ -f "${STUB_CASE}/tip.json" ]; then cat "${STUB_CASE}/tip.json"; exit 0; fi
+            if [ -f "${STUB_CASE}/policy.json" ]; then t="$(jq -r '.data.repository.ref.target.oid' "${STUB_CASE}/policy.json")"; else t="$STUB_TIP"; fi
+            jq -n --arg t "$t" --arg n "${tipref#refs/heads/}" '{data:{repository:{ref:{name:$n, target:{__typename:"Commit", oid:$t}}}}}'
+            exit 0
+        fi
         if [ "$at" != "-" ]; then
-            printf 'file host=%s owner=%s name=%s oid=%s at=%s pr=%s\n' "$host" "$owner" "$name" "$oid" "$at" "$prx" >> "$STUB_LOG"
+            printf 'file host=%s owner=%s name=%s oid=%s at=%s pr=%s vy=%s\n' "$host" "$owner" "$name" "$oid" "$at" "$prx" "$vy" >> "$STUB_LOG"
             if [ "${STUB_FILE_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_FILE_ERR:-}" >&2; exit "$STUB_FILE_RC"; fi
             if [ -f "${STUB_CASE}/file.json" ]; then cat "${STUB_CASE}/file.json"
-            else jq -n --arg o "$oid" '{data:{repository:{commit:{__typename:"Commit", oid:$o}, base:null, head:null}}}'; fi
+            else jq -n --arg o "$oid" '{data:{repository:{commit:{__typename:"Commit", oid:$o}, base:null, head:null, verify:null}}}'; fi
             exit 0
         fi
         if [ "$ref" != "-" ]; then
@@ -152,17 +171,19 @@ chmod +x "${STUB}/gh"
 BASH_BIN=/bin/bash
 [ -x "$BASH_BIN" ] || BASH_BIN="$(command -v bash)"
 
-# _run <case-dir> [helper args...] — sets OUT and RC.
+# _run <case-dir> [helper args...] — sets OUT and RC. RUN_DIR (working directory),
+# RUN_HOME and RUN_NOW (the helper's DEPLOY_GATE_NOW clock seam) are optional.
 _run() {
     local c="$1"; shift
     : > "$LOG"
-    OUT="$(STUB_LOG="$LOG" STUB_CASE="$c" \
+    OUT="$(cd "${RUN_DIR:-.}" && HOME="${RUN_HOME:-$HOME}" DEPLOY_GATE_NOW="${RUN_NOW:-}" STUB_LOG="$LOG" STUB_CASE="$c" \
            STUB_PR_RC="${STUB_PR_RC:-0}" STUB_PR_ERR="${STUB_PR_ERR:-}" \
            STUB_HEAD_RC="${STUB_HEAD_RC:-0}" STUB_HEAD_ERR="${STUB_HEAD_ERR:-}" \
            STUB_GQL_RC="${STUB_GQL_RC:-0}" STUB_GQL_ERR="${STUB_GQL_ERR:-}" \
            STUB_POL_RC="${STUB_POL_RC:-0}" STUB_POL_ERR="${STUB_POL_ERR:-}" \
            STUB_RULES_RC="${STUB_RULES_RC:-0}" STUB_RULES_ERR="${STUB_RULES_ERR:-}" \
            STUB_FILE_RC="${STUB_FILE_RC:-0}" STUB_FILE_ERR="${STUB_FILE_ERR:-}" STUB_TIP="$TIP0" \
+           STUB_TIPQ_RC="${STUB_TIPQ_RC:-0}" STUB_TIPQ_ERR="${STUB_TIPQ_ERR:-}" \
            PATH="${STUB}:${PATH}" \
            "$BASH_BIN" "$HELPER" "$@" < /dev/null 2>/dev/null)"
     RC=$?
@@ -180,17 +201,20 @@ _gql_lines() { grep -c '^gql ' "$LOG"; }
 SHA7=4f2c1a90e5b7d3c6a8f1e2d4b6c8a0e1f3d5b7c9
 TIP0=ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11   # the stub's default base tip
 
-# _relpol <dir> <policy-text> [head] — file.json: <policy-text> as the base tip's
+# _relpol <dir> <policy-text> [head] [verify] — file.json: <policy-text> as the base tip's
 # .release-policy.yml, in the real envelope (blob-envelope.json). The tip comes
 # from the case's policy.json when it has one, else TIP0. [head] is the head's
-# copy: "same" (default), "none", or a blob id.
+# copy: "same" (default), "none", or a blob id. [verify] is the tip's .verify.yml:
+# "keep" (default: the envelope's real one), "none", or a blob id.
 _relpol() {
-    local dir="$1" txt="$2" head="${3:-same}" tip blob
+    local dir="$1" txt="$2" head="${3:-same}" vy="${4:-keep}" tip blob
     mkdir -p "$dir"
     if [ -f "${dir}/policy.json" ]; then tip="$(jq -r '.data.repository.ref.target.oid' "${dir}/policy.json")"; else tip="$TIP0"; fi
     blob="$(printf '%s' "$txt" | git hash-object --stdin)"
-    jq --arg t "$txt" --arg tip "$tip" --arg blob "$blob" --arg head "$head" '
+    jq --arg t "$txt" --arg tip "$tip" --arg blob "$blob" --arg head "$head" --arg vy "$vy" '
         .data.repository.commit.oid = $tip
+        | (if $vy == "keep" then . elif $vy == "none" then .data.repository.verify = null
+           else .data.repository.verify = {__typename:"Blob", oid:$vy} end)
         | .data.repository.base |= (.text = $t | .oid = $blob | .byteSize = ($t | utf8bytelength))
         | .data.repository.head = (if $head == "same" then {__typename:"Blob", oid:$blob}
                                    elif $head == "none" then null
@@ -253,8 +277,10 @@ _run "${WORK}/green" 461
 assert_equals "pass: exit 0"                 "0" "$RC"
 assert_equals "pass: result line"            "result: passed" "$(_first)"
 assert_contains "pass: head sha"             "head: 335239fbc10b62eb697842871ebd9a14525e68c8" "$OUT"
-assert_contains "pass: labelled as reported checks, not readiness" \
-    "reported PR checks passed" "$OUT"
+assert_contains "pass: labelled as configured release evidence" \
+    "reason: configured release evidence satisfied: candidate 335239fbc10b62eb697842871ebd9a14525e68c8, policy main at 874a333fdc208920565f795258667e5b57158a1c" "$OUT"
+assert_contains "pass: an evidence report, not authorization" "an evidence report, not deployment authorization" "$OUT"
+assert_not_contains "pass: no GO" " GO" "$OUT"
 assert_contains "pass: surface says every page was read by the SHA" \
     "read page by page by that commit SHA" "$OUT"
 assert_contains "pass: surface does not claim a snapshot" "not an atomic snapshot" "$OUT"
@@ -272,7 +298,7 @@ assert_contains "pass: declared check has head evidence" \
 assert_contains "pass: release policy read at the base tip" \
     "release-policy: base main at 874a333fdc208920565f795258667e5b57158a1c: version 1, 1 additional check" "$OUT"
 assert_equals "pass: policy file read at the base tip, head copy by the head SHA" \
-    "file host=github.com owner=dkpapadopoulos name=auto-claude-skills oid=874a333fdc208920565f795258667e5b57158a1c at=874a333fdc208920565f795258667e5b57158a1c:.release-policy.yml pr=335239fbc10b62eb697842871ebd9a14525e68c8:.release-policy.yml" \
+    "file host=github.com owner=dkpapadopoulos name=auto-claude-skills oid=874a333fdc208920565f795258667e5b57158a1c at=874a333fdc208920565f795258667e5b57158a1c:.release-policy.yml pr=335239fbc10b62eb697842871ebd9a14525e68c8:.release-policy.yml vy=874a333fdc208920565f795258667e5b57158a1c:.verify.yml" \
     "$(grep '^file ' "$LOG")"
 assert_not_contains "pass: an unchanged policy is not reported as changed" "release-policy-change:" "$OUT"
 _no_run_list "pass"
@@ -284,7 +310,7 @@ assert_equals "nothing required: exit 1"     "1" "$RC"
 assert_equals "nothing required: unconfigured, not passed" "result: unconfigured" "$(_first)"
 assert_contains "nothing required: says so" "no release-check policy configured" "$OUT"
 assert_contains "nothing required: says what it could see" "classic policy none visible to this viewer" "$OUT"
-assert_not_contains "nothing required: not labelled as passed" "reported PR checks passed" "$OUT"
+assert_not_contains "nothing required: not labelled as passed" "configured release evidence satisfied" "$OUT"
 assert_contains "nothing required: no file at the base tip" \
     "release-policy: base main at 874a333fdc208920565f795258667e5b57158a1c: no .release-policy.yml (hosted verification, no additional checks)" "$OUT"
 
@@ -305,11 +331,16 @@ assert_equals "pending: result line"         "result: pending" "$(_first)"
 assert_contains "pending: names the running check" "check: pending CheckRun CI / tests" "$OUT"
 _no_run_list "pending"
 
-# 3. absent (real): a commit with no checks returns a null rollup.
+# 3. no checks (real): a commit with no checks returns a null rollup. With nothing
+# required it is unconfigured (fifth slice: `absent` and exit 2 are retired).
 _run "${REAL}/absent" 212
-assert_equals "absent: exit 2"               "2" "$RC"
-assert_equals "absent: result line"          "result: absent" "$(_first)"
-_no_run_list "absent"
+assert_equals "no checks: exit 1"            "1" "$RC"
+assert_equals "no checks: unconfigured"      "result: unconfigured" "$(_first)"
+assert_contains "no checks: may not have reported yet" \
+    "reason: no checks are reported on this commit (they may not have reported yet), and no release-check policy configured" "$OUT"
+_no_run_list "no checks"
+assert_equals "the helper never prints result: absent" "0" "$(grep -c 'result: absent' "$HELPER")"
+assert_equals "the helper never exits 2" "0" "$(grep -cE '\bexit 2\b' "$HELPER")"
 
 # 4. unavailable: auth failure on the first call.
 STUB_PR_RC=4 STUB_PR_ERR="HTTP 401: Bad credentials (https://api.github.com/graphql)" \
@@ -328,13 +359,13 @@ assert_equals "reason: U+202E removed" "0" \
     "$(printf '%s' "$OUT" | LC_ALL=C grep -c "$(printf '\342\200\256')")"
 
 # No PR for the branch is a failed query, not absence: it must never open the
-# local-evidence path, which keys on `absent` only.
+# local path.
 STUB_PR_RC=1 STUB_PR_ERR="no pull requests found for branch \"feat\"" _run "${REAL}/pass"
 assert_equals "no PR: exit 3"                "3" "$RC"
 assert_equals "no PR: result line"           "result: unavailable" "$(_first)"
 assert_contains "no PR: keeps gh's reason"   "no pull requests found" "$OUT"
 assert_contains "no PR: says a pull request is required" "reason: pr_required: " "$OUT"
-assert_equals "no PR: no policy or file read" "0" "$(grep -c '^policy \|^file ' "$LOG")"
+assert_equals "no PR: no policy or file read" "0" "$(grep -c '^policy \|^file \|^tip ' "$LOG")"
 assert_equals "no PR: current-branch query"  "pr view --json number,headRefOid,url,baseRefName" "$(grep '^pr ' "$LOG" | head -1 | cut -c4-)"
 assert_equals "no PR: no page requested"     "0" "$(_gql_lines)"
 # Any other failure of the current-branch lookup is not pr_required.
@@ -587,7 +618,7 @@ _case_from_rollup "${FIX}/all-skipped.json" "${WORK}/allsk"
 _run "${WORK}/allsk" 7
 assert_equals "all skipped: exit 1"          "1" "$RC"
 assert_equals "all skipped: result line"     "result: skipped" "$(_first)"
-assert_not_contains "all skipped: not labelled as passed" "reported PR checks passed" "$OUT"
+assert_not_contains "all skipped: not labelled as passed" "configured release evidence satisfied" "$OUT"
 
 # A check run with no workflow (an external app) is readable and labelled by name.
 _case_paged "${WORK}/nowf" 1
@@ -833,7 +864,8 @@ _case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rq-base"
 jq '.baseRefName = "release/1.0"' "${WORK}/rq-base/prview.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rq-base/prview.json"
 _run "${WORK}/rq-base" 7
 assert_equals "base with a slash: rules path encoded" "1" "$(grep -c '^rules host=github.com path=repos/acme/widgets/rules/branches/release%2F1.0?per_page=100 ' "$LOG")"
-assert_equals "base with a slash: ref qualified" "1" "$(grep -c 'ref=refs/heads/release/1.0$' "$LOG")"
+assert_equals "base with a slash: ref qualified" "1" "$(grep -c '^policy .*ref=refs/heads/release/1.0$' "$LOG")"
+assert_equals "base with a slash: tip re-read qualified" "1" "$(grep -c '^tip .*ref=refs/heads/release/1.0$' "$LOG")"
 _pol "${WORK}/rq-base" null null "release/1.0"
 jq '.data.repository.ref = null' "${WORK}/rq-base/policy.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rq-base/policy.json"
 _run "${WORK}/rq-base" 7
@@ -1010,11 +1042,11 @@ assert_equals "nothing required, all skipped: skipped" "result: skipped" "$(_fir
 _run "${REAL}/fail" 426
 assert_equals "nothing required, a check failed: failed" "result: failed" "$(_first)"
 
-# Nothing reported and nothing required: absent (exit 2, unchanged), and it says
-# that no release-check policy is configured.
+# Nothing reported and nothing required: unconfigured (fifth slice), saying that
+# no release-check policy is configured.
 _run "${REAL}/absent" 212
-assert_equals "absent: still absent"         "result: absent" "$(_first)"
-assert_contains "absent: says no policy is configured" "no release-check policy configured" "$OUT"
+assert_equals "nothing reported, nothing required: unconfigured" "result: unconfigured" "$(_first)"
+assert_contains "nothing reported: says no policy is configured" "no release-check policy configured" "$OUT"
 
 # A required-workflow rule alone is reported, not evaluated, so it cannot make a
 # pass (changed after review: the third slice let it pass).
@@ -1057,8 +1089,17 @@ unknown key|version: 1\nreleases: []\n|line 2: unknown key releases
 version 2|version: 2\n|line 1: unsupported version 2
 quoted version|version: "1"\n|line 1: version must be the number 1
 no version|checks:\n  additional: []\n|line 1: version is required
-local mode|version: 1\nverification:\n  mode: local\n|line 3: verification.mode: local is not supported
-other mode|version: 1\nverification:\n  mode: cloud\n|line 3: verification.mode must be hosted
+other mode|version: 1\nverification:\n  mode: cloud\n|line 3: verification.mode must be hosted or local
+capital mode|version: 1\nverification:\n  mode: Local\n|line 3: verification.mode must be hosted or local
+no mode|version: 1\nverification:\n  max_age_minutes: 60\n|line 2: verification needs mode: hosted or local
+unknown verification key|version: 1\nverification:\n  mode: local\n  foo: 1\n|line 4: unknown key foo in verification
+age with hosted|version: 1\nverification:\n  mode: hosted\n  max_age_minutes: 60\n|line 4: max_age_minutes applies only to mode: local
+age 0|version: 1\nverification:\n  mode: local\n  max_age_minutes: 0\n|line 4: max_age_minutes must be a whole number of minutes from 1 to 1440
+age 1441|version: 1\nverification:\n  mode: local\n  max_age_minutes: 1441\n|line 4: max_age_minutes must be a whole number of minutes from 1 to 1440
+age quoted|version: 1\nverification:\n  mode: local\n  max_age_minutes: '60'\n|line 4: max_age_minutes must be a whole number of minutes from 1 to 1440
+age null|version: 1\nverification:\n  mode: local\n  max_age_minutes: null\n|line 4: max_age_minutes must be a whole number of minutes from 1 to 1440
+age fraction|version: 1\nverification:\n  mode: local\n  max_age_minutes: 60.5\n|line 4: quote this value: it starts like a number
+age negative|version: 1\nverification:\n  mode: local\n  max_age_minutes: -1\n|line 4: quote this value: it starts like a number
 app id 0|version: 1\nchecks:\n  additional:\n    - context: a\n      app_id: 0\n|line 5: app_id must be a positive whole number
 app id text|version: 1\nchecks:\n  additional:\n    - context: a\n      app_id: x\n|line 5: app_id must be a positive whole number
 no app id|version: 1\nchecks:\n  additional:\n    - context: a\n|line 4: a checks.additional entry needs app_id
@@ -1098,6 +1139,76 @@ while [ "$_n" -lt 101 ]; do _txt="${_txt}    - context: c${_n}
 _relpol "${WORK}/rp-bad" "$_txt"
 _run "${WORK}/rp-bad" 7
 assert_contains "policy with 101 entries: refused" "checks.additional lists more than 100 checks" "$OUT"
+
+# Local mode (fifth slice): accepted, with a maximum age that defaults to 60 minutes.
+# _rpout <dir> — the parser's own output for <dir>/file.json, with the helper's strip.
+RPJQ="${PROJECT_ROOT}/skills/deploy-gate/scripts/release-policy.jq"
+_rpout() {
+    jq -cs --arg tip "$TIP0" "$(sed -n "s/^JQ_STRIP='\(.*\)'\$/\1/p" "$HELPER") $(cat "$RPJQ")" "$1/file.json" 2>&1
+}
+_relpol "${WORK}/rp-local" "$(printf 'version: 1\nverification:\n  mode: local\n')"
+assert_equals "local mode: accepted, default age 60" '{"mode":"local","max_age_minutes":60}' \
+    "$(_rpout "${WORK}/rp-local" | jq -c '{mode, max_age_minutes}')"
+_relpol "${WORK}/rp-local" "$(printf 'version: 1\nverification:\n  mode: local\n  max_age_minutes: 1440\n')"
+assert_equals "local mode: max_age_minutes 1440" '{"mode":"local","max_age_minutes":1440}' \
+    "$(_rpout "${WORK}/rp-local" | jq -c '{mode, max_age_minutes}')"
+_relpol "${WORK}/rp-local" "$(printf 'version: 1\nverification:\n  mode: local\n  max_age_minutes: 1\n')"
+assert_equals "local mode: max_age_minutes 1" '1' "$(_rpout "${WORK}/rp-local" | jq -c '.max_age_minutes')"
+_relpol "${WORK}/rp-local" "$(printf 'version: 1\nverification:\n  mode: hosted\n')"
+assert_equals "hosted mode: no age" '{"mode":"hosted","max_age_minutes":null}' \
+    "$(_rpout "${WORK}/rp-local" | jq -c '{mode, max_age_minutes}')"
+_relpol "${WORK}/rp-local" "$(printf 'version: 1\n')"
+assert_equals "no verification key: hosted, no age" '{"mode":"hosted","max_age_minutes":null}' \
+    "$(_rpout "${WORK}/rp-local" | jq -c '{mode, max_age_minutes}')"
+rm -f "${WORK}/rp-local/file.json"; mkdir -p "${WORK}/rp-local"
+jq -n --arg o "$TIP0" '{data:{repository:{commit:{__typename:"Commit", oid:$o}, base:null, head:null}}}' > "${WORK}/rp-local/file.json"
+assert_equals "no policy file: hosted, no age" '{"mode":"hosted","max_age_minutes":null}' \
+    "$(_rpout "${WORK}/rp-local" | jq -c '{mode, max_age_minutes}')"
+
+# The base tip is read again at the end (review of #470): a base branch that
+# advanced during the read could otherwise report evidence under a replaced policy.
+_run "${REAL}/pass" 461
+assert_equals "stub tip answer has the real response's shape (tip-envelope.json, captured 2026-12-04)" \
+    "$(jq -c '[paths]' "${REAL}/tip-envelope.json")" \
+    "$(STUB_LOG=/dev/null STUB_CASE="${REAL}/pass" PATH="${STUB}:${PATH}" gh api graphql -f tipref=refs/heads/main | jq -c '[paths]')"
+assert_equals "tip re-read: once, for the base ref" \
+    "tip host=github.com owner=dkpapadopoulos name=auto-claude-skills ref=refs/heads/main" "$(grep '^tip ' "$LOG")"
+assert_equals "tip re-read: after the head re-check" "pr-recheck tip" "$(grep -oE '^(pr-recheck|tip) ' "$LOG" | tr -d ' ' | tr '\n' ' ' | sed 's/ $//')"
+mkdir -p "${WORK}/tipmoved"; cp "${REAL}/pass/"*.json "${WORK}/tipmoved/"
+_relpol "${WORK}/tipmoved" $'version: 1\nchecks:\n  additional:\n    - context: Done Gates\n      app_id: 15368\n'
+jq '.data.repository.ref.target.oid = "0123456789abcdef0123456789abcdef01234567"' "${REAL}/tip-envelope.json" > "${WORK}/tipmoved/tip.json"
+_run "${WORK}/tipmoved" 461
+assert_equals "tip moved: unavailable" "result: unavailable" "$(_first)"
+assert_contains "tip moved: says to read again" \
+    "reason: the base branch main moved during the read: 874a333fdc208920565f795258667e5b57158a1c -> 0123456789abcdef0123456789abcdef01234567; read the checks again" "$OUT"
+rm -f "${WORK}/tipmoved/tip.json"
+_run "${WORK}/tipmoved" 461
+assert_equals "tip unchanged: the same case passes" "result: passed" "$(_first)"
+STUB_TIPQ_RC=1 STUB_TIPQ_ERR="HTTP 502" _run "${WORK}/tipmoved" 461
+assert_equals "tip re-read failed: unavailable" "result: unavailable" "$(_first)"
+assert_contains "tip re-read failed: reason" "reason: the base branch tip could not be read again: gh api graphql exited 1: HTTP 502" "$OUT"
+for _tj in '{"data":{"repository":{"ref":null}}}' '{"errors":[{"message":"x"}],"data":null}' '{"data":{"repository":{"ref":{"name":"main","target":{"__typename":"Tree","oid":"0123456789abcdef0123456789abcdef01234567"}}}}}' '{"data":{"repository":{"ref":{"name":"other","target":{"__typename":"Commit","oid":"874a333fdc208920565f795258667e5b57158a1c"}}}}}' '[]'; do
+    printf '%s\n' "$_tj" > "${WORK}/tipmoved/tip.json"
+    _run "${WORK}/tipmoved" 461
+    assert_equals "tip re-read unreadable (${_tj}): unavailable" "result: unavailable" "$(_first)"
+    assert_contains "tip re-read unreadable (${_tj}): reason" "reason: the base branch tip could not be read again" "$OUT"
+done
+rm -f "${WORK}/tipmoved/tip.json"
+
+# The base tip's .verify.yml blob id is read in the same query (fifth slice), and
+# the parser passes it on: an id for a Blob, null for nothing, a Tree or a Commit.
+_run "${REAL}/pass" 461
+assert_contains "file query asks for the base tip's .verify.yml" \
+    "vy=874a333fdc208920565f795258667e5b57158a1c:.verify.yml" "$(grep '^file ' "$LOG")"
+_relpol "${WORK}/rp-vy" "$(printf 'version: 1\n')"
+assert_equals "verify_blob: a Blob's id" '"6b8c19fa1789cfe0016224f765c0b801256f480d"' "$(_rpout "${WORK}/rp-vy" | jq -c '.verify_blob')"
+for _vt in null '{"__typename":"Tree"}' '{"__typename":"Commit","oid":"0123456789abcdef0123456789abcdef01234567"}' '{"__typename":"Blob","oid":"x"}'; do
+    jq --argjson v "$_vt" '.data.repository.verify = $v' "${WORK}/rp-vy/file.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rp-vy/file.json"
+    assert_equals "verify_blob: null for ${_vt}" 'null' "$(_rpout "${WORK}/rp-vy" | jq -c '.verify_blob')"
+done
+jq '.data.repository.base = null' "${WORK}/rp-vy/file.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rp-vy/file.json"
+jq '.data.repository.verify = {"__typename":"Blob","oid":"6b8c19fa1789cfe0016224f765c0b801256f480d"}' "${WORK}/rp-vy/file.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/rp-vy/file.json"
+assert_equals "verify_blob: read without a policy file too" '"6b8c19fa1789cfe0016224f765c0b801256f480d"' "$(_rpout "${WORK}/rp-vy" | jq -c '.verify_blob')"
 
 # Trailing spaces are ignored, as YAML ignores them.
 _case_from_rollup "${FIX}/skipped-neutral.json" "${WORK}/rp-trail"
@@ -1192,6 +1303,330 @@ _run "${REAL}/pass" 7 8
 assert_equals "two arguments refused: exit 3" "3" "$RC"
 _run "${REAL}/pass" 007
 assert_equals "leading-zero number refused: exit 3" "3" "$RC"
+
+# --- local gate (fifth slice): verification.mode: local --------------------------------
+# Records are written by the REAL writer in a scratch repository (base LGB with a
+# .verify.yml and the policy, feature LGH), so the helper reads the writer's bytes.
+# The stub case's PR head is LGH and its base tip LGB, and file.json carries LGB's
+# blob ids. Tampered and malformed records are derived from a real one.
+VAR="${PROJECT_ROOT}/scripts/verify-and-record.sh"
+LGHOME="${WORK}/lghome"; mkdir -p "${LGHOME}/.claude"
+LGPOL='version: 1
+verification:
+  mode: local
+'
+_lgrepo() {  # <dir> <run> — sets LGR, LGB, LGH
+    rm -rf "$1"; mkdir -p "$1"
+    ( cd "$1" && git init -q -b main . && git config user.email t@t && git config user.name t \
+      && printf 'substrate: local\ncommands:\n  - name: tests\n    run: %s\n' "$2" > .verify.yml \
+      && printf '%s' "$LGPOL" > .release-policy.yml && git add . && git commit -qm base \
+      && git checkout -q -b feat && echo y > f.txt && git add f.txt && git commit -qm feat ) >/dev/null 2>&1
+    LGR="$1"; LGB="$(git -C "$1" rev-parse main)"; LGH="$(git -C "$1" rev-parse HEAD)"
+}
+_lgrecord() { ( cd "$LGR" && HOME="$LGHOME" /bin/bash "$VAR" --release --policy-base "$LGB" ) >/dev/null 2>&1 < /dev/null; }
+LGREC() { printf '%s' "${LGHOME}/.claude/.skill-release-evidence-${LGH}.json"; }
+_lgcase() {  # <casedir> <rollup.json|none> — PR 7 at LGH, base main at LGB
+    rm -rf "$1"; mkdir -p "$1"
+    if [ "$2" = "none" ]; then
+        cp "${REAL}/absent/prview.json" "${REAL}/absent/page-first.json" "$1/"
+    else
+        _case_from_rollup "$2" "$1"
+    fi
+    jq --arg h "$LGH" '.headRefOid = $h | .number = 7 | .url |= sub("/pull/[0-9]+$"; "/pull/7")' "$1/prview.json" > "$1/x" && mv "$1/x" "$1/prview.json"
+    jq --arg h "$LGH" '.data.repository.object.oid = $h' "$1/page-first.json" > "$1/x" && mv "$1/x" "$1/page-first.json"
+    jq -n --arg tip "$LGB" '{data:{repository:{ref:{name:"main", target:{__typename:"Commit", oid:$tip}, refUpdateRule:null, branchProtectionRule:null}}}}' > "$1/policy.json"
+    _relpol "$1" "$LGPOL" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
+}
+_lrun() { RUN_DIR="${LGRUN_DIR:-$LGR}" RUN_HOME="$LGHOME" _run "$@"; }
+_tamper() { jq "$1" "$(LGREC)" > "${WORK}/x" && mv "${WORK}/x" "$(LGREC)"; }
+_lgline() { printf '%s\n' "$OUT" | grep "^$1" | head -1; }
+
+_lgrepo "${WORK}/lg1" true
+_lgrecord
+assert_file_exists "local gate: the writer made a record" "$(LGREC)"
+_lgcase "${WORK}/lgc-none" none
+_lrun "${WORK}/lgc-none" 7
+assert_equals "LG-pass-nochecks: exit 0" "0" "$RC"
+assert_equals "LG-pass-nochecks: passed" "result: passed" "$(_first)"
+assert_equals "LG-pass-nochecks: local gate line" \
+    "local-gate: passed (record $(LGREC), finished $(jq -r .finished_at "$(LGREC)"), base ${LGB})" "$(_lgline 'local-gate:')"
+assert_contains "LG-pass-nochecks: passed reason" \
+    "reason: configured release evidence satisfied: candidate ${LGH}, policy main at ${LGB}" "$OUT"
+assert_contains "LG-pass-nochecks: an evidence report, not authorization" "an evidence report, not deployment authorization" "$OUT"
+assert_contains "LG-pass-nochecks: consistency, not authenticity" "evidence consistency, not authenticity" "$OUT"
+assert_equals "LG-pass-nochecks: no reason or run line" "" "$(_lgline 'local-gate-reason:')$(_lgline 'local-gate-run:')"
+assert_contains "LG: the release-policy line names local mode" "release-policy: base main at ${LGB}: version 1, local verification (max age 60 minutes), 0 additional checks" "$OUT"
+
+_lgcase "${WORK}/lgc-pass" "${FIX}/skipped-neutral.json"
+_lrun "${WORK}/lgc-pass" 7
+assert_equals "LG-pass: passed with hosted checks passing and nothing required" "result: passed" "$(_first)"
+_lgcase "${WORK}/lgc-sk" "${FIX}/all-skipped.json"
+_lrun "${WORK}/lgc-sk" 7
+assert_equals "LG-pass-skipped: all skipped is neutral in local mode" "result: passed" "$(_first)"
+_lgcase "${WORK}/lgc-fail" "${FIX}/status-context-failed.json"
+_lrun "${WORK}/lgc-fail" 7
+assert_equals "LG-hosted-fail: a hosted failure is not improved" "result: failed" "$(_first)"
+_lgcase "${WORK}/lgc-pend" "${FIX}/pending.json"
+_lrun "${WORK}/lgc-pend" 7
+assert_equals "LG-hosted-pending: pending is not improved" "result: pending" "$(_first)"
+_lgcase "${WORK}/lgc-unrec" "${FIX}/unrecognised.json"
+_lrun "${WORK}/lgc-unrec" 7
+assert_equals "LG-hosted-unrecognised: unavailable" "result: unavailable" "$(_first)"
+STUB_RULES_RC=1 STUB_RULES_ERR="HTTP 502" _lrun "${WORK}/lgc-none" 7
+assert_equals "LG-disc-unavail: discovery failure blocks" "result: unavailable" "$(_first)"
+assert_contains "LG-disc-unavail: worded as discovery" "required-check discovery unavailable" "$OUT"
+assert_equals "LG-disc-unavail: no local gate line" "" "$(_lgline 'local-gate')"
+# A required hosted context still has to pass: local evidence adds, never replaces.
+_lgcase "${WORK}/lgc-req" none
+_rules "${WORK}/lgc-req" "[$(_rsc tests)]"
+_lrun "${WORK}/lgc-req" 7
+assert_equals "LG-required-missing: a required context with no evidence stays missing" "result: missing" "$(_first)"
+assert_contains "LG-required-missing: the local gate is still reported" "local-gate: passed" "$OUT"
+
+# Hosted mode: the same record is ignored.
+_lgcase "${WORK}/lgc-hosted" none
+_relpol "${WORK}/lgc-hosted" "$(printf 'version: 1\n')" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
+_lrun "${WORK}/lgc-hosted" 7
+assert_equals "LG-hosted-mode: no local gate" "" "$(_lgline 'local-gate')"
+assert_equals "LG-hosted-mode: decided by hosted checks alone" "result: unconfigured" "$(_first)"
+# The mode is the base's: a head copy that says local does not turn it on.
+_relpol "${WORK}/lgc-hosted" "$(printf 'version: 1\n')" 0123456789abcdef0123456789abcdef01234567 "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
+_lrun "${WORK}/lgc-hosted" 7
+assert_equals "LG-mode-from-base: a changed head copy turns nothing on" "" "$(_lgline 'local-gate')"
+
+# No record: missing, with the writer command for the policy tip.
+mv "$(LGREC)" "${WORK}/rec.saved"
+_lrun "${WORK}/lgc-none" 7
+assert_equals "LG-missing: exit 1" "1" "$RC"
+assert_equals "LG-missing: missing" "result: missing" "$(_first)"
+assert_equals "LG-missing: reason" "local-gate-reason: no release record for ${LGH}" "$(_lgline 'local-gate-reason:')"
+assert_equals "LG-missing: run line" \
+    "local-gate-run: bash '${PROJECT_ROOT}/scripts/verify-and-record.sh' --release --policy-base ${LGB}" "$(_lgline 'local-gate-run:')"
+assert_contains "LG-missing: reason line" "reason: the local gate has no eligible release record" "$OUT"
+mv "${WORK}/rec.saved" "$(LGREC)"
+
+# The checkout must be at the PR head; otherwise no run line (it would test the wrong commit).
+LGRUN_DIR="${WORK}" _lrun "${WORK}/lgc-none" 7
+assert_equals "LG-nogit: missing" "result: missing" "$(_first)"
+assert_contains "LG-nogit: says this is not a checkout" "local-gate-reason: this directory is not a git checkout" "$OUT"
+assert_equals "LG-nogit: no run line" "" "$(_lgline 'local-gate-run:')"
+( cd "$LGR" && git commit -q --allow-empty -m more ) >/dev/null 2>&1
+_lrun "${WORK}/lgc-none" 7
+assert_equals "LG-otherhead: missing" "result: missing" "$(_first)"
+assert_contains "LG-otherhead: names both commits" \
+    "local-gate-reason: this checkout is at $(git -C "$LGR" rev-parse HEAD), not the PR head ${LGH}; check out the PR head here and run again" "$OUT"
+assert_equals "LG-otherhead: no run line" "" "$(_lgline 'local-gate-run:')"
+( cd "$LGR" && git reset -q --hard "$LGH" ) >/dev/null 2>&1
+mv "$(LGREC)" "${WORK}/rec.saved"
+( cd "$LGR" && git commit -q --allow-empty -m more ) >/dev/null 2>&1
+_lrun "${WORK}/lgc-none" 7
+assert_equals "LG-otherhead without a record: still no run line" "" "$(_lgline 'local-gate-run:')"
+( cd "$LGR" && git reset -q --hard "$LGH" ) >/dev/null 2>&1
+mv "${WORK}/rec.saved" "$(LGREC)"
+cp "$(LGREC)" "${WORK}/rec.good"
+_restore() { cp "${WORK}/rec.good" "$(LGREC)"; }
+
+# Configuration binding: the blobs at today's tip must match the run's, and the
+# run's base must be today's tip or an ancestor of it (review fix: a policy base
+# at the PR head made the gate-gaming diff empty and read as "base moved").
+( cd "$LGR" && git checkout -q main && echo later > later.txt && git add later.txt && git commit -qm later && git checkout -q feat ) >/dev/null 2>&1
+NEWTIP="$(git -C "$LGR" rev-parse main)"
+mkdir -p "${WORK}/lgc-moved"; cp "${WORK}/lgc-none/"*.json "${WORK}/lgc-moved/"
+jq --arg t "$NEWTIP" '.data.repository.ref.target.oid = $t' "${WORK}/lgc-none/policy.json" > "${WORK}/lgc-moved/policy.json"
+_relpol "${WORK}/lgc-moved" "$LGPOL" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
+_lrun "${WORK}/lgc-moved" 7
+assert_equals "LG-base-moved: same blobs pass" "result: passed" "$(_first)"
+assert_equals "LG-base-moved: reported" \
+    "local-gate-base-moved: the record ran against ${LGB}; main is now at ${NEWTIP} with the same .verify.yml and .release-policy.yml" "$(_lgline 'local-gate-base-moved:')"
+_relpol "${WORK}/lgc-moved" "$LGPOL" same 0123456789abcdef0123456789abcdef01234567
+_lrun "${WORK}/lgc-moved" 7
+assert_equals "LG-blob-verify: missing" "result: missing" "$(_first)"
+assert_contains "LG-blob-verify: names .verify.yml" "local-gate-reason: .verify.yml on main at ${NEWTIP} is not the one the release run used" "$OUT"
+assert_equals "LG-blob-verify: prints the run line for today's tip" \
+    "local-gate-run: bash '${PROJECT_ROOT}/scripts/verify-and-record.sh' --release --policy-base ${NEWTIP}" "$(_lgline 'local-gate-run:')"
+_relpol "${WORK}/lgc-moved" "$LGPOL" same none
+_lrun "${WORK}/lgc-moved" 7
+assert_contains "LG-blob-verify: no .verify.yml at the tip" "local-gate-reason: main at ${NEWTIP} has no .verify.yml" "$OUT"
+assert_equals "LG-blob-verify: no .verify.yml, no run line (the writer would refuse)" "" "$(_lgline 'local-gate-run:')"
+mv "$(LGREC)" "${WORK}/rec.saved"
+_lrun "${WORK}/lgc-moved" 7
+assert_contains "LG-no-verify-no-record: the real blocker is named first" "local-gate-reason: main at ${NEWTIP} has no .verify.yml" "$OUT"
+assert_equals "LG-no-verify-no-record: no run line" "" "$(_lgline 'local-gate-run:')"
+mv "${WORK}/rec.saved" "$(LGREC)"
+_relpol "${WORK}/lgc-moved" "$(printf '%s  max_age_minutes: 60\n' "$LGPOL")" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
+_lrun "${WORK}/lgc-moved" 7
+assert_equals "LG-blob-policy: missing" "result: missing" "$(_first)"
+assert_contains "LG-blob-policy: names .release-policy.yml" "local-gate-reason: .release-policy.yml on main at ${NEWTIP} is not the one the release run used" "$OUT"
+# A tip this clone does not have cannot be shown to descend from the run's base.
+FAKETIP=fedcba9876543210fedcba9876543210fedcba98
+mkdir -p "${WORK}/lgc-fake"; cp "${WORK}/lgc-none/"*.json "${WORK}/lgc-fake/"
+jq --arg t "$FAKETIP" '.data.repository.ref.target.oid = $t' "${WORK}/lgc-none/policy.json" > "${WORK}/lgc-fake/policy.json"
+_relpol "${WORK}/lgc-fake" "$LGPOL" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
+_lrun "${WORK}/lgc-fake" 7
+assert_equals "LG-base-unknown: missing" "result: missing" "$(_first)"
+assert_contains "LG-base-unknown: fetch the base" "local-gate-reason: main is at ${FAKETIP}, not the release run's base ${LGB}, and this clone cannot show that the run's base is an ancestor of it; fetch the base branch, then run deploy-gate again" "$OUT"
+assert_equals "LG-base-unknown: no run line" "" "$(_lgline 'local-gate-run:')"
+assert_equals "LG-base-unknown: no base-moved line" "" "$(_lgline 'local-gate-base-moved:')"
+# A record whose base is the PR head (or any commit that is not an ancestor of the tip).
+_tamper ".policy_base_sha = \"${LGH}\""
+_lrun "${WORK}/lgc-none" 7
+assert_equals "LG-base-not-ancestor: missing" "result: missing" "$(_first)"
+assert_contains "LG-base-not-ancestor: names the rule" "local-gate-reason: the release record's base ${LGH} is not an ancestor of main at ${LGB}; run the release with --policy-base ${LGB}" "$OUT"
+assert_equals "LG-base-not-ancestor: no base-moved line" "" "$(_lgline 'local-gate-base-moved:')"
+assert_contains "LG-base-not-ancestor: prints the run line" "local-gate-run: bash '" "$OUT"
+_restore
+
+# A base that is an ancestor of the tip but older than the branch point (a stale
+# local main) measures gate gaming over the base's own later commits, so a PR can
+# undo what the base added and read clean (review of e682af5f). The record's
+# gate-gaming start must be the one today's tip gives.
+LGS="${WORK}/lgs"; rm -rf "$LGS"; mkdir -p "$LGS"
+( cd "$LGS" && git init -q -b main . && git config user.email t@t && git config user.name t \
+  && printf 'substrate: local\ncommands:\n  - name: tests\n    run: true\n' > .verify.yml \
+  && printf '%s' "$LGPOL" > .release-policy.yml && mkdir -p tests && printf 'pass\n' > tests/a_test.py \
+  && git add . && git commit -qm b0 \
+  && printf 'assert foo == 1\n' > tests/a_test.py && git commit -qam "add assert" \
+  && git checkout -q -b feat && printf 'pass\n' > tests/a_test.py && git commit -qam "drop assert" ) >/dev/null 2>&1
+_SB0="$(git -C "$LGS" rev-parse main~1)"; _SA="$(git -C "$LGS" rev-parse main)"
+_save_lg="$LGR $LGB $LGH"
+LGR="$LGS"; LGB="$_SB0"; LGH="$(git -C "$LGS" rev-parse HEAD)"
+_lgrecord
+assert_equals "LG-base-stale: the stale-base record reads clean (the hazard)" "clean" "$(jq -r .gate_gaming_status "$(LGREC)")"
+_lgcase "${WORK}/lgc-stale" none
+jq --arg t "$_SA" '.data.repository.ref.target.oid = $t' "${WORK}/lgc-stale/policy.json" > "${WORK}/x" && mv "${WORK}/x" "${WORK}/lgc-stale/policy.json"
+_relpol "${WORK}/lgc-stale" "$LGPOL" same "$(git -C "$LGS" rev-parse "${_SA}:.verify.yml")"
+_lrun "${WORK}/lgc-stale" 7
+assert_equals "LG-base-stale: missing, not passed" "result: missing" "$(_first)"
+assert_contains "LG-base-stale: names the gate-gaming start" \
+    "local-gate-reason: the release run measured gate gaming from ${_SB0}, but main at ${_SA} branches from this PR at ${_SA}; run the release with --policy-base ${_SA}" "$OUT"
+assert_equals "LG-base-stale: no base-moved line" "" "$(_lgline 'local-gate-base-moved:')"
+assert_contains "LG-base-stale: offers the run for today's tip" "--policy-base ${_SA}" "$(_lgline 'local-gate-run:')"
+LGB="$_SA"; _lgrecord
+_lrun "${WORK}/lgc-stale" 7
+assert_equals "LG-base-stale control: the tip-based run catches the weakened test" "result: failed" "$(_first)"
+set -- $_save_lg; LGR="$1"; LGB="$2"; LGH="$3"
+
+# The run line depends on what this clone has: no record and a tip this clone has
+# not fetched means fetch first (the writer would refuse); a record whose base is
+# missing while the tip is present cannot be fixed by fetching, so run again.
+_lrun "${WORK}/lgc-fake" 7 >/dev/null
+mv "$(LGREC)" "${WORK}/rec.saved"
+_lrun "${WORK}/lgc-fake" 7
+assert_contains "LG-no-record-unfetched-tip: says to fetch" \
+    "local-gate-reason: this clone does not have main at ${FAKETIP}; fetch the base branch, then run deploy-gate again" "$OUT"
+assert_equals "LG-no-record-unfetched-tip: no run line" "" "$(_lgline 'local-gate-run:')"
+mv "${WORK}/rec.saved" "$(LGREC)"
+_tamper '.policy_base_sha = "0123456789abcdef0123456789abcdef01234567"'
+_lrun "${WORK}/lgc-none" 7
+assert_contains "LG-base-absent-tip-present: not an ancestor" \
+    "local-gate-reason: the release record's base 0123456789abcdef0123456789abcdef01234567 is not an ancestor of main at ${LGB}" "$OUT"
+assert_contains "LG-base-absent-tip-present: run line offered" "local-gate-run: bash '" "$OUT"
+_restore
+
+# Tree cleanliness at the end of the run.
+_tamper '.tree_clean_end = false | .dirty_end_paths = ["build/out.bin", "cov.xml"]'
+_lrun "${WORK}/lgc-none" 7
+assert_equals "LG-dirty-end: missing" "result: missing" "$(_first)"
+assert_contains "LG-dirty-end: gets the run line" "local-gate-run: bash '" "$OUT"
+assert_contains "LG-dirty-end: lists paths and the remedy" \
+    "local-gate-reason: the release run left the tree dirty: build/out.bin cov.xml; add them to .gitignore (or stop the gate leaving them), then run the release again" "$OUT"
+_restore; _tamper '.tree_clean_start = false'
+_lrun "${WORK}/lgc-none" 7
+assert_contains "LG-dirty-start: missing" "local-gate-reason: the release run did not start from a clean tree" "$OUT"
+_restore
+
+# Timestamps.
+FIN="$(jq -r '.finished_at | fromdateiso8601' "$(LGREC)")"
+RUN_NOW=$((FIN + 3600)) _lrun "${WORK}/lgc-none" 7
+assert_equals "LG-ts-age: exactly 60 minutes passes" "result: passed" "$(_first)"
+RUN_NOW=$((FIN + 3601)) _lrun "${WORK}/lgc-none" 7
+assert_equals "LG-ts-age: 60 minutes and a second is missing" "result: missing" "$(_first)"
+assert_contains "LG-ts-age: names the limit" "local-gate-reason: the release record is older than 60 minutes" "$OUT"
+assert_equals "LG-ts-age: a stale record gets the run line" \
+    "local-gate-run: bash '${PROJECT_ROOT}/scripts/verify-and-record.sh' --release --policy-base ${LGB}" "$(_lgline 'local-gate-run:')"
+mkdir -p "${WORK}/lgc-age"; cp "${WORK}/lgc-none/"*.json "${WORK}/lgc-age/"
+_relpol "${WORK}/lgc-age" "$(printf '%s  max_age_minutes: 120\n' "$LGPOL")" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
+_tamper --arg x x '.'
+_tamper ".release_policy_blob = \"$(jq -r .data.repository.base.oid "${WORK}/lgc-age/file.json")\""
+RUN_NOW=$((FIN + 5400)) _lrun "${WORK}/lgc-age" 7
+assert_equals "LG-ts-age: max_age_minutes 120 allows 90 minutes" "result: passed" "$(_first)"
+_restore
+RUN_NOW=$((FIN - 1)) _lrun "${WORK}/lgc-none" 7
+assert_contains "LG-ts-future: a finish in the future is refused" "local-gate-reason: the release record finished in the future" "$OUT"
+_tamper '.started_at = "2099-01-01T00:00:00Z"'
+_lrun "${WORK}/lgc-none" 7
+assert_contains "LG-ts-order: start after finish" "local-gate-reason: the release record started after it finished" "$OUT"
+_restore
+for _ts in '2026-12-04T10:00:00.5Z' '2026-12-04T10:00:00+00:00' '2026-12-04 10:00:00Z' ''; do
+    _tamper ".finished_at = \"${_ts}\""
+    _lrun "${WORK}/lgc-none" 7
+    assert_contains "LG-ts-format: '${_ts}' is refused" "local-gate-reason: the release record's times are not UTC timestamps" "$OUT"
+    _restore
+done
+RUN_NOW=abc _lrun "${WORK}/lgc-none" 7
+assert_equals "the clock seam takes digits only" "result: passed" "$(_first)"
+
+# Record content.
+while IFS='|' read -r _what _jq _want _why; do
+    _tamper "$_jq"
+    _lrun "${WORK}/lgc-none" 7
+    assert_equals "LG-record ${_what}: ${_want}" "result: ${_want}" "$(_first)"
+    assert_contains "LG-record ${_what}: reason" "local-gate-reason: ${_why}" "$OUT"
+    _restore
+done <<'TABLE'
+schema 1|.schema_version = 1|missing|the release record is not a version 2 release record for the full declared gate
+purpose push|.purpose = "push"|missing|the release record is not a version 2 release record for the full declared gate
+explicit|.discovery_source = "explicit"|missing|the release record is not a version 2 release record for the full declared gate
+coverage|.coverage = "partial"|missing|the release record is not a version 2 release record for the full declared gate
+failed|. + {failed: ["tests"], passed: []}|failed|declared commands failed: tests
+suspect|.gate_gaming_status = "suspect"|failed|the gate-gaming check found weakened tests (suspect)
+unverified gg|.gate_gaming_status = "unverified"|missing|the gate-gaming check did not run (unverified)
+could not verify|.could_not_verify = ["lint"]|missing|the gate did not complete: could not verify lint
+declared not passed|.declared = ["tests","lint"]|missing|declared commands without a pass: lint
+extra passed|.passed = ["tests","lint"]|missing|the record lists passes for commands the gate does not declare: lint
+nothing declared|. + {declared: [], passed: []}|missing|the record declares no command
+candidate|.candidate_sha = "0123456789abcdef0123456789abcdef01234567"|missing|the release record is for 0123456789abcdef0123456789abcdef01234567, not the PR head
+head moved|.head_after = "0123456789abcdef0123456789abcdef01234567"|missing|HEAD moved during the release run
+wrong type|.passed = "tests"|unavailable|the release record could not be read: passed has the wrong type
+missing field|del(.verify_yml_blob)|unavailable|the release record could not be read: verify_yml_blob has the wrong type
+TABLE
+
+# Unreadable records are unavailable, never passed.
+_garbage() {  # <label> — the record is already replaced
+    _lrun "${WORK}/lgc-none" 7
+    assert_equals "LG-garbage ${1}: unavailable" "result: unavailable" "$(_first)"
+    assert_contains "LG-garbage ${1}: says so" "local-gate: unavailable" "$OUT"
+    _restore
+}
+{ cat "${WORK}/rec.good"; cat "${WORK}/rec.good"; } > "$(LGREC)"; _garbage "two objects"
+printf '"text"\n' > "$(LGREC)"; _garbage "a string"
+printf '{"schema_version":2,' > "$(LGREC)"; _garbage "truncated"
+rm -f "$(LGREC)"; ln -s "${WORK}/rec.good" "$(LGREC)"; _garbage "a symlink"
+rm -f "$(LGREC)"; mkdir "$(LGREC)"; _lrun "${WORK}/lgc-none" 7
+assert_equals "LG-garbage a directory: unavailable" "result: unavailable" "$(_first)"; rmdir "$(LGREC)"; _restore
+jq --arg pad "$(head -c 65600 /dev/zero | tr '\0' 'a')" '. + {pad: $pad}' "${WORK}/rec.good" > "$(LGREC)"; _garbage "over 64 KB"
+
+# The helper finds local-gate.jq beside itself, and under zsh too.
+_restore
+if command -v zsh >/dev/null 2>&1; then
+    : > "$LOG"
+    OUT="$(cd "$LGR" && HOME="$LGHOME" STUB_LOG="$LOG" STUB_CASE="${WORK}/lgc-none" STUB_TIP="$TIP0" PATH="${STUB}:${PATH}" zsh -c "bash '$HELPER' 7" < /dev/null 2>/dev/null)"
+    assert_equals "LG under zsh: passed" "result: passed" "$(_first)"
+fi
+
+# A real failing gate, end to end.
+_lgrepo "${WORK}/lg2" false
+_lgrecord
+_lgcase "${WORK}/lgc2" none
+_lrun "${WORK}/lgc2" 7
+assert_equals "LG-real-fail: a failing gate fails" "result: failed" "$(_first)"
+assert_contains "LG-real-fail: names the command" "local-gate-reason: declared commands failed: tests" "$OUT"
+# A real gate that leaves an untracked file, end to end.
+_lgrepo "${WORK}/lg3" 'touch left.out'
+_lgrecord
+_lgcase "${WORK}/lgc3" none
+_lrun "${WORK}/lgc3" 7
+assert_contains "LG-real-dirty: missing with the path" "local-gate-reason: the release run left the tree dirty: left.out; add them to .gitignore" "$OUT"
 
 # --- missing tools ------------------------------------------------------------------
 # A PATH directory holding symlinks to exactly the tools the helper uses, gh

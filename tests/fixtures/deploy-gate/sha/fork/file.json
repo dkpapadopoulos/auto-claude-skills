@@ -1,1 +1,1 @@
-{"data":{"repository":{"commit":{"__typename":"Commit","oid":"2cebe00401a6f21c49cf8a1d0cb8245f9607f42b"},"base":null,"head":null}}}
+{"data":{"repository":{"commit":{"__typename":"Commit","oid":"2cebe00401a6f21c49cf8a1d0cb8245f9607f42b"},"base":null,"head":null,"verify":null}}}

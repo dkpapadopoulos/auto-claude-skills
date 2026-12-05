@@ -50,6 +50,12 @@ PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 # OUTCOMES even though no predicate moves (routing-governance newly passes).
 # Selection stays with the caller; only measurement moves here.
 EXPLICIT_PAIRS=""
+# Release mode (#462 slice 5): --release --policy-base <sha> runs the gate that
+# .verify.yml declares AT THAT BASE COMMIT (never the PR's edited copy) against
+# the working tree, and writes only a version 2 release record that deploy-gate
+# evaluates. It does not write the per-session verdict the push gate reads.
+RELEASE=false
+POLICY_BASE=""
 _SEEN_NAMES=""
 _EXPLICIT_USED=false
 _x_name=""
@@ -128,6 +134,10 @@ while [ $# -gt 0 ]; do
             EXPLICIT_PAIRS="${EXPLICIT_PAIRS}${_x_name}"$'\x1f'"$2
 "
             _x_name=""; shift 2 ;;
+        --release) RELEASE=true; shift ;;
+        --policy-base)
+            [ $# -ge 2 ] || { echo "verify-and-record: release: --policy-base needs the base commit SHA" >&2; exit 1; }
+            POLICY_BASE="$2"; shift 2 ;;
         *) echo "verify-and-record: unknown argument '$1'" >&2; exit 1 ;;
     esac
 done
@@ -136,6 +146,54 @@ done
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "verify-and-record: not a git repo" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "verify-and-record: jq required to write the verdict" >&2; exit 1; }
 VY="${ROOT}/.verify.yml"
+
+# _rel_status — the paths `git status` reports with untracked files that are not
+# ignored (release mode's clean-tree rule: tracked AND non-ignored untracked, at
+# start and end). Non-zero when git status itself fails, so a failed read is
+# never taken for a clean tree. -z for the reason given at _WD_PATHS below.
+_rel_status() {
+    local raw
+    raw="$(git -C "$ROOT" status --porcelain -z --untracked-files=normal 2>/dev/null | tr '\0' '\n'; exit "${PIPESTATUS[0]}")" || return 1
+    printf '%s\n' "$raw" | awk '
+        skip { skip = 0; next }
+        NF { st = substr($0, 1, 2); if (st ~ /[RC]/) skip = 1; print substr($0, 4) }'
+}
+REL_VY=""
+if [ "$RELEASE" = "true" ] || [ -n "$POLICY_BASE" ]; then
+    _rel_fail() { echo "verify-and-record: release: $*" >&2; exit 1; }
+    [ "$RELEASE" = "true" ] || _rel_fail "--policy-base is only for a release run: --release --policy-base <base tip SHA>"
+    [ -n "$POLICY_BASE" ] || _rel_fail "--release needs --policy-base <the base branch tip SHA that deploy-gate printed>"
+    case "$POLICY_BASE" in *[!0-9a-f]*|"") _rel_fail "--policy-base must be a full 40-character commit SHA" ;; esac
+    [ "${#POLICY_BASE}" -eq 40 ] || _rel_fail "--policy-base must be a full 40-character commit SHA"
+    [ "$_EXPLICIT_USED" = "true" ] && _rel_fail "explicit --name/--run commands cannot produce release evidence; the release gate is the one .verify.yml declares at the base"
+    git -C "$ROOT" cat-file -e "${POLICY_BASE}^{commit}" 2>/dev/null \
+        || _rel_fail "base commit ${POLICY_BASE} is not in this clone; fetch the base branch (git fetch origin <branch>) and run again"
+    _rel_regular() {
+        case "$(git -C "$ROOT" ls-tree "$POLICY_BASE" -- "$1" 2>/dev/null)" in
+            "100644 blob"*|"100755 blob"*) return 0 ;;
+        esac
+        return 1
+    }
+    _rel_regular .verify.yml || _rel_fail ".verify.yml at the base ${POLICY_BASE} is missing or not a regular file; the release gate is the one declared there"
+    _rel_regular .release-policy.yml || _rel_fail "the base ${POLICY_BASE} has no .release-policy.yml (as a regular file); release evidence is for a repository whose base declares verification.mode: local"
+    REL_VY_BLOB="$(git -C "$ROOT" rev-parse --verify --quiet "${POLICY_BASE}:.verify.yml" 2>/dev/null)" || _rel_fail "could not read .verify.yml at the base ${POLICY_BASE}"
+    REL_RP_BLOB="$(git -C "$ROOT" rev-parse --verify --quiet "${POLICY_BASE}:.release-policy.yml" 2>/dev/null)" || _rel_fail "could not read .release-policy.yml at the base ${POLICY_BASE}"
+    git -C "$ROOT" rev-parse --verify --quiet HEAD >/dev/null 2>&1 || _rel_fail "HEAD does not resolve to a commit"
+    # A base at or after HEAD makes the gate-gaming diff (merge base ... HEAD) empty,
+    # which would read as clean whatever the branch did to its tests.
+    git -C "$ROOT" merge-base --is-ancestor HEAD "$POLICY_BASE" 2>/dev/null \
+        && _rel_fail "--policy-base ${POLICY_BASE} is HEAD or contains it; it must be the base branch tip that deploy-gate printed (its release-policy: line)"
+    REL_VY="$(mktemp "${TMPDIR:-/tmp}/verify-and-record-base.XXXXXX")" || _rel_fail "could not create a temporary file"
+    trap 'rm -f "${REL_VY:-}"' EXIT
+    git -C "$ROOT" show "${POLICY_BASE}:.verify.yml" > "$REL_VY" 2>/dev/null || _rel_fail "could not read .verify.yml at the base ${POLICY_BASE}"
+    [ "$(awk -F': *' '$1=="substrate"{print $2; exit}' "$REL_VY")" = "local" ] \
+        || _rel_fail ".verify.yml at the base ${POLICY_BASE} does not declare substrate: local"
+    grep -qE '^[[:space:]]*-[[:space:]]*name:' "$REL_VY" || _rel_fail ".verify.yml at the base ${POLICY_BASE} declares no command"
+    _REL_DIRTY="$(_rel_status)" || _rel_fail "git status failed, so the tree cannot be shown clean"
+    [ -z "$_REL_DIRTY" ] || _rel_fail "the working tree is not clean (tracked changes, or untracked files that are not ignored): $(printf '%s' "$_REL_DIRTY" | head -10 | tr '\n' ' ')- commit or remove them, or add them to .gitignore, then run again"
+    REL_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    VY="$REL_VY"
+fi
 
 DISCOVERY="verify-yml"
 if [ "$_EXPLICIT_USED" = "true" ]; then
@@ -272,7 +330,7 @@ _WD_PATHS_CAPPED="$(printf '%s\n' "${_WD_PATHS}" | head -20)"
 
 PASSED=""; FAILED=""; CNV=""; CMDS=""
 LOG="$(mktemp "${TMPDIR:-/tmp}/verify-and-record.XXXXXX")" || exit 1
-trap 'rm -f "$LOG"' EXIT
+trap 'rm -f "$LOG" "${REL_VY:-}"' EXIT
 
 # Note: fail_fast in .verify.yml is deliberately unhonored — every command
 # runs and is recorded, so a later failure is never hidden by an earlier one.
@@ -319,6 +377,10 @@ if [ -f "${PLUGIN_ROOT}/hooks/lib/verdict.sh" ]; then
     # shellcheck source=/dev/null
     . "${PLUGIN_ROOT}/hooks/lib/verdict.sh" 2>/dev/null || true
     command -v _routing_base >/dev/null 2>&1 && BASE="$(_routing_base "$ROOT" 2>/dev/null)" || BASE=""
+fi
+# A release run is measured against the policy base it names, not the mainline guess.
+if [ "$RELEASE" = "true" ]; then
+    BASE="$(git -C "$ROOT" merge-base "$POLICY_BASE" HEAD 2>/dev/null)" || BASE=""
 fi
 
 # WHICH files the checker is shown (#332). The checker is a text match, so it
@@ -571,6 +633,38 @@ EOF
 if [ "$_TD_SRC" -eq 0 ]; then TEST_DELTA="n/a"
 elif [ "$_TD_TEST" -eq 1 ]; then TEST_DELTA="covered"
 else TEST_DELTA="missing"; fi
+
+if [ "$RELEASE" = "true" ]; then
+    # The record deploy-gate reads, keyed by the candidate commit. Whether it is
+    # eligible is decided there; this records what was measured.
+    if _REL_END="$(_rel_status)"; then
+        if [ -z "$_REL_END" ]; then _REL_CLEAN_END=true; else _REL_CLEAN_END=false; fi
+    else
+        _REL_CLEAN_END=false; _REL_END="(git status failed at the end of the run)"
+    fi
+    _REL_DECL="$(printf '%s\n' "$PAIRS" | awk -F'\037' '$1 != "" { print $1 }')"
+    REL_OUT="${HOME}/.claude/.skill-release-evidence-${SHA_BEFORE}.json"
+    jq -n --arg cand "$SHA_BEFORE" --arg after "$SHA_AFTER" --arg base "$POLICY_BASE" \
+          --arg vyb "$REL_VY_BLOB" --arg rpb "$REL_RP_BLOB" --arg decl "$_REL_DECL" \
+          --arg p "$PASSED" --arg f "$FAILED" --arg c "$CNV" --arg gg "$GG_STATUS" \
+          --arg ce "$_REL_CLEAN_END" --arg dp "$(printf '%s\n' "$_REL_END" | head -20)" \
+          --arg st "$REL_STARTED" --arg fin "$TS" '
+      def csv($s): if $s == "" then [] else ($s | split(",")) end;
+      def lines($s): [$s | split("\n")[] | select(. != "")];
+      {schema_version: 2, purpose: "release", writer: "verify-and-record.sh",
+       coverage: "full_declared_gate", discovery_source: "verify-yml", substrate: "local",
+       candidate_sha: $cand, head_after: $after, policy_base_sha: $base,
+       verify_yml_blob: $vyb, release_policy_blob: $rpb,
+       declared: lines($decl), passed: csv($p), failed: csv($f), could_not_verify: csv($c),
+       gate_gaming_status: $gg,
+       tree_clean_start: true, tree_clean_end: ($ce == "true"), dirty_end_paths: lines($dp),
+       started_at: $st, finished_at: $fin}
+    ' > "${REL_OUT}.tmp.$$" || { rm -f "${REL_OUT}.tmp.$$"; echo "verify-and-record: release record write failed" >&2; exit 1; }
+    mv "${REL_OUT}.tmp.$$" "$REL_OUT" || { rm -f "${REL_OUT}.tmp.$$"; echo "verify-and-record: release record write failed" >&2; exit 1; }
+    echo "release record written: ${REL_OUT}"
+    jq -c '{declared,passed,failed,could_not_verify,gate_gaming_status,tree_clean_end,candidate_sha,policy_base_sha}' "$REL_OUT"
+    exit 0
+fi
 
 jq -n --arg sha "$SHA" --arg ts "$TS" --arg ex "$EXCERPT" --arg cmd "$CMDS" --arg disc "$DISCOVERY" \
       --arg p "$PASSED" --arg f "$FAILED" --arg c "$CNV" --arg gg "$GG_STATUS" --arg td "$TEST_DELTA" \

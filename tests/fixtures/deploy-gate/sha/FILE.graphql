@@ -1,7 +1,8 @@
-query($owner:String!,$name:String!,$oid:GitObjectID!,$at:String!,$pr:String!){
+query($owner:String!,$name:String!,$oid:GitObjectID!,$at:String!,$pr:String!,$vy:String!){
   repository(owner:$owner,name:$name){
     commit:object(oid:$oid){__typename oid}
     base:object(expression:$at){__typename ... on Blob{oid byteSize isBinary isTruncated text}}
     head:object(expression:$pr){__typename oid}
+    verify:object(expression:$vy){__typename ... on Blob{oid}}
   }
 }

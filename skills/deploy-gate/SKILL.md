@@ -27,29 +27,30 @@ A thin checklist-runner that checks deployment preconditions before shipping and
 
 Run each check. Report pass/fail with evidence. Do not block on warnings — report them and let the human decide.
 
-**This version never reports GO.** How GitHub itself evaluates required checks, statuses on the test merge commit and local release evidence are not evaluated yet (#462), so the best overall result is **"release readiness unverified"**: no check found a blocker, and the release decision stays with the human.
+**The best overall result is "configured release evidence satisfied"**, naming the candidate (the PR head) and the policy commit. It is an evidence report, not deployment authorization: how GitHub itself evaluates required checks (event eligibility, the latest suite per workflow) and statuses on the test merge commit are not evaluated, and the release decision stays with the human. This skill never reports GO.
 
 ### Required Checks (must pass)
 
-1. **CI Status: reported PR checks** (fail-closed: absent ≠ green)
+1. **CI Status: reported PR checks and the release policy** (fail-closed: no checks ≠ green)
    ```bash
    bash '<PLUGIN_ROOT>/skills/deploy-gate/scripts/reported-checks.sh' [<pr-number>]
    ```
-   Omit the number to check the current branch's PR. The script resolves the PR once, reads every page of its head commit's checks by that commit's SHA, discovers the required contexts configured for the base branch (rulesets and classic protection), reads the repository release policy at the base branch tip (below), then checks that neither the head nor the base moved. It prints `result: <word>` first, then `pr:`, `head:`, `base:`, `surface:`, one `check:` line per check, a `policy:` line, a `release-policy:` line, a `release-policy-change:` line when the PR edits the policy, one `required:` line per requirement and a `required-head:` summary. Act on the exit status:
+   Omit the number to check the current branch's PR. The script resolves the PR once, reads every page of its head commit's checks by that commit's SHA, discovers the required contexts configured for the base branch (rulesets and classic protection), reads the repository release policy at the base branch tip (below), then checks that neither the head nor the base moved. It prints `result: <word>` first, then `pr:`, `head:`, `base:`, `surface:`, one `check:` line per check, a `policy:` line, a `release-policy:` line, a `release-policy-change:` line when the PR edits the policy, one `required:` line per requirement, a `required-head:` summary and, in local mode, the `local-gate` lines (below). Act on the exit status:
 
    | Exit | `result:` | Gate |
    |---|---|---|
-   | 0 | `passed` | PARTIAL, reported as **"reported PR checks passed"** with the head SHA, plus the `required-head:` line. At least one context is required or declared, and each has passing head evidence. Not a release pass: statuses on the test merge commit and how GitHub itself evaluates required checks are not evaluated yet (#462), so the overall result can be at most "release readiness unverified". At least one check succeeded; skipped and neutral ones do not block; name them. |
-   | 1 | `failed`, `missing`, `unconfigured`, `pending` or `skipped` | FAIL. Name each failed, cancelled, timed-out or unfinished check. `missing` means a required or declared context (a `required:` line) has no eligible evidence on the head commit, or only another app reported it (`source-mismatch`); name those contexts. `unconfigured` means the reported checks passed but no context is required or declared: **no release-check policy configured** that this viewer can see, or only a required-workflow or code-scanning rule, which is not evaluated. Say so and suggest a required check (a ruleset) or a `.release-policy.yml`; never report it as a pass. `skipped` means every reported check was skipped or neutral, so nothing ran. |
-   | 2 | `absent` | FAIL: no checks are reported and nothing is required, so no release-check policy is configured either; absent ≠ green. Only this result may be followed by the local verification below. |
-   | 3 | `unavailable` | FAIL with the printed `reason:` (`pr_required`: no PR for this branch; "required-check discovery unavailable": the base branch, its rules or its release policy could not be read; "release policy invalid": the file breaks the rules below, at the line named; auth, network, rate limit, a commit that could not be read, inconsistent pages, a head or base that moved during the read, more than 2,000 checks, a required context that cannot be attributed to the app it is pinned to (`source-unverified`), an unreadable or unrecognised response). If the head or base moved, run the script again. Discovery that could not complete is never "no policy". This is not absence: it never opens the local path. |
+   | 0 | `passed` | PASS as **"configured release evidence satisfied"**, with the candidate and policy SHAs from the `reason:` line, plus the `required-head:` line (and `local-gate:` in local mode). Every required or declared context has passing head evidence, and in local mode the local gate passed. Say that it is an evidence report, not deployment authorization, and name what the `reason:` line says is not evaluated. Skipped and neutral checks do not block; name them. |
+   | 1 | `failed`, `missing`, `unconfigured`, `pending` or `skipped` | FAIL. Name each failed, cancelled, timed-out or unfinished check. `missing` means a required or declared context (a `required:` line) has no eligible evidence on the head commit, or only another app reported it (`source-mismatch`); name those contexts. `unconfigured` means no context is required or declared: **no release-check policy configured** that this viewer can see, or only a required-workflow or code-scanning rule, which is not evaluated. It is also the result when no checks are reported at all; they may not have reported yet, so wait and run the script again. Say so and suggest a required check (a ruleset), `checks.additional` in a `.release-policy.yml`, or opt in to local release evidence with `verification.mode: local` (below); never report it as a pass. `skipped` means every reported check was skipped or neutral, so nothing ran. In local mode `failed` and `missing` can come from the local gate: report its lines. |
+   | 3 | `unavailable` | FAIL with the printed `reason:` (`pr_required`: no PR for this branch; "required-check discovery unavailable": the base branch, its rules or its release policy could not be read; "release policy invalid": the file breaks the rules below, at the line named; auth, network, rate limit, a commit that could not be read, inconsistent pages, a head or base that moved during the read, more than 2,000 checks, a required context that cannot be attributed to the app it is pinned to (`source-unverified`), an unreadable or unrecognised response). If the head or base moved, run the script again. Discovery that could not complete is never "no policy". Local evidence never improves it. |
 
-   Read the `required:` lines as **head evidence**, not as "GitHub would accept this". A context with `source unknown` comes from classic protection that this viewer sees only as names; it is not "any source". It is matched by name and its source is not checked, so its passing evidence reads `passed-by-name`: say so when you report it. If `required-head:` says `none discovered`, report it together with the `policy:` line's classic visibility; it does not prove that no checks are required. Merge-queue, required-workflow and code-scanning rules are reported as present and not evaluated; with a required-workflow or code-scanning rule, a head with no checks is `missing`, never `absent`. The script needs a gh whose `api` supports `--paginate --slurp` and a GitHub that serves the branch-rules endpoint; without either, every run is `unavailable`.
+   Read the `required:` lines as **head evidence**, not as "GitHub would accept this". A context with `source unknown` comes from classic protection that this viewer sees only as names; it is not "any source". It is matched by name and its source is not checked, so its passing evidence reads `passed-by-name`: say so when you report it. If `required-head:` says `none discovered`, report it together with the `policy:` line's classic visibility; it does not prove that no checks are required. Merge-queue, required-workflow and code-scanning rules are reported as present and not evaluated; with a required-workflow or code-scanning rule, a head with no checks is `missing`, never `unconfigured`. The script needs a gh whose `api` supports `--paginate --slurp` and a GitHub that serves the branch-rules endpoint; without either, every run is `unavailable`.
 
    **Release policy (`.release-policy.yml`).** A repository adds checks to what GitHub requires, or defines the set when GitHub requires none, in a committed `.release-policy.yml`:
 
    ```yaml
    version: 1
+   verification:
+     mode: hosted              # hosted (the default) or local (below)
    checks:
      additional:
        - context: build          # the exact check or status name
@@ -58,15 +59,29 @@ Run each check. Report pass/fail with evidence. Do not block on warnings — rep
          app_id: null            # any source, stated explicitly
    ```
 
-   The script reads it from the **base branch tip**, pinned to the commit SHA the `release-policy:` line prints. It is never read from the PR or the merge base. If the head commit's copy differs from the base tip's, the `release-policy-change:` line says so and the base copy still applies. The difference may come from the PR or from changes on the base since the branch was cut: report it for human review without blaming either, and do not treat the head's copy as policy. A missing file means hosted verification with no additional checks. Declared checks are added to GitHub's requirements, never in place of them: a context GitHub pins to an app stays pinned, and each is reported on its own `required:` line, `via release policy`. Parsing is strict, in a small YAML subset: block form only, with spaces, no tabs or anchors. A value that YAML could read as something other than text, such as `on`, `yes` or anything starting with a digit, must be quoted. Unknown keys, another `version`, an invalid or missing `app_id`, and a context listed twice are errors. `verification.mode: hosted` is accepted; `local` is refused until local release evidence is evaluated, and the file never opens the local path below.
+   The script reads it from the **base branch tip**, pinned to the commit SHA the `release-policy:` line prints. It is never read from the PR or the merge base. If the head commit's copy differs from the base tip's, the `release-policy-change:` line says so and the base copy still applies. The difference may come from the PR or from changes on the base since the branch was cut: report it for human review without blaming either, and do not treat the head's copy as policy. A missing file means hosted verification with no additional checks. Declared checks are added to GitHub's requirements, never in place of them: a context GitHub pins to an app stays pinned, and each is reported on its own `required:` line, `via release policy`. Parsing is strict, in a small YAML subset: block form only, with spaces, no tabs or anchors. A value that YAML could read as something other than text, such as `on`, `yes` or anything starting with a digit, must be quoted. Unknown keys, another `version`, an invalid or missing `app_id`, and a context listed twice are errors. `verification.mode` is `hosted` (the default) or `local` (below); `max_age_minutes` is allowed only with `local`.
 
    Never substitute `gh run list` or any other repository-wide run, and never take a pass from `gh pr checks --json`'s exit code, which is 0 even when a check has failed. The newest run in a repository can belong to another branch or commit, and an earlier version of this check fell back to it: a failed, pending, absent or unreadable PR result then printed `success`.
 
-   **Local verification of record:** only when the script exited 2 (`absent`) AND the repository has no hosted CI configured, you MAY accept a local verification in its place. `absent` alone is not enough: checks that are configured but have not reported yet (just after a push, a path-filtered workflow, a run awaiting approval) also read as `absent`. Look for workflow files under `.github/workflows/` at the head commit and ask the user whether another CI reports to GitHub; if CI is configured, wait for it and run the script again instead. Without a pull request the script reports `unavailable` with the reason `pr_required`, so a repository that works without PRs has no local-evidence path in this version; #462 defers those repositories. Under those conditions you MAY accept a fresh `~/.claude/.skill-project-verified-<token>` evidence file as verification performed on substrate `local` ONLY when its `failed` list is empty, its `could_not_verify` list is empty, its `passed` list names at least one check, `gate_gaming_status` is **exactly `clean`**, AND `coverage_adequacy_status` is **not `suspect`**. Any other value for `gate_gaming_status` — `suspect` (a possibly-gamed gate), `unverified` (the gate-gaming check could not run), or the field **absent** — MUST NOT be accepted: require the positive `clean` assertion, because absence is not proof (just as a non-empty `could_not_verify`, a gate that could not run, is not).
+   **Local release evidence (`verification.mode: local`).** A repository that also requires its declared local gate says so on the base branch:
 
-   `coverage_adequacy_status` has a deliberately different acceptance rule than `gate_gaming_status`, in parity with `project-verification`'s own tri-state contract for the field. A `suspect` value (new code shipping below the changed-line coverage floor) BLOCKS acceptance the same way `gate_gaming_status: suspect` does — both are positive evidence of a problem, not mere absence of proof. But `unverified` or an absent `coverage_adequacy_status` does NOT block acceptance, unlike an absent `gate_gaming_status`. This asymmetry is intentional: `project-verification`'s adequacy check is itself fail-open by contract — `unverified` (no coverage tooling present, or an unparseable artifact) MUST NOT block there — so treating an absent or `unverified` field as a rejection here would silently re-impose a block the upstream check explicitly disclaims, penalizing repos that simply lack coverage tooling rather than repos with a demonstrated coverage gap.
+   ```yaml
+   version: 1
+   verification:
+     mode: local
+     max_age_minutes: 60       # optional, 1 to 1440; how old a release record may be
+   ```
 
-   Since absence-of-failure is not proof-of-pass, when rejecting evidence surface the specific reason (which gates could not be verified, that gate-gaming was detected/unverified in the diff, or that `coverage_adequacy_status` was `suspect`) rather than only reporting that hosted CI was absent. Still surface that hosted CI was absent rather than claiming hosted-CI green. This evidence is advisory provenance, not a non-bypassable gate, and accepting it is PARTIAL too: the overall result stays "release readiness unverified".
+   This only adds a requirement, the local gate. It never stands in for a hosted check: a hosted failure, a pending check and an `unavailable` result are never improved by local evidence. When nothing hosted is required or declared, the reported checks are neutral, unless one failed, is pending or holds a value the script does not recognise. The script judges `~/.claude/.skill-release-evidence-<PR head SHA>.json`, written by `verify-and-record.sh --release --policy-base <base tip SHA>`, by seven rules, and prints:
+   - `local-gate: <state>`;
+   - `local-gate-reason:`, the first rule that failed;
+   - `local-gate-base-moved:` when the base has moved since the run but `.verify.yml` and `.release-policy.yml` are unchanged.
+
+   When it prints `local-gate-run:`, there is no eligible record and this checkout is at the PR head. Run that exact line in the background, because the gate can take many minutes and calls over about two minutes are backgrounded; wait until the record file is rewritten (its `finished_at` changes), not for the process, then run the script again. If the reason says to fetch the base branch, fetch it and run the script again first. If `local-gate-reason:` says this checkout is not at the PR head, check out the PR head and run the script again; never run the writer anywhere else.
+
+   The writer runs the commands `.verify.yml` declares at the base, not the PR's copy. It refuses to start on a dirty tree, and it records whether the gate left files behind. A gate that leaves untracked files that are not ignored never produces eligible evidence: add them to .gitignore. Report the `local-gate:` and `local-gate-reason:` lines verbatim.
+
+   These checks establish evidence consistency, not authenticity. The record is a file this machine wrote, and the commands run the PR's own copies of the scripts they call. GitHub enforcement and deployment permissions remain the gates. Never accept the push gate's per-session verification verdict as release evidence. Without a pull request the script reports `unavailable` with the reason `pr_required`, so a repository that works without PRs has no local-evidence path in this version; #462 defers those repositories.
 
 2. **No WIP Commits**
    ```bash
@@ -99,22 +114,16 @@ Run each check. Report pass/fail with evidence. Do not block on warnings — rep
 
 ## Project-Local Override
 
-If `.deploy-checklist.yml` exists in the repo root, read it and use its checklist instead of the defaults above. A command gated on its exit code is pass/no-pass only: a non-zero exit is a FAIL, it cannot tell absent CI from a failed query, and it never opens the local-verification path, which follows only the helper's `absent` result. Format:
+If `.deploy-checklist.yml` exists in the repo root, read it and run its checks in addition to the defaults above. It never replaces check 1: the CI status always comes from `reported-checks.sh`, because only it reads the base-pinned release policy, reports required or declared contexts that are missing, and judges local release evidence. Do not put a CI check in the project checklist; `gh pr checks` and `gh run list` evaluate none of those. A command gated on its exit code is pass/no-pass only: a non-zero exit is a FAIL. Format:
 
 ```yaml
 required:
-  - name: Reported PR checks passed
-    # Gate on the buckets, not on gh's exit code: plain `gh pr checks` exits 0
-    # with a cancelled check or with every check skipped. This prints `true` only
-    # when at least one check passed and every other one passed or was skipped;
-    # a failed query and "no checks" both print nothing. Never add a
-    # `|| gh run list` fallback: the newest run in a repository can belong to
-    # another commit.
-    command: test "$(gh pr checks --json bucket --jq '[.[].bucket] | any(. == "pass") and all(. == "pass" or . == "skipping")')" = true
-    gate: exit_code_zero
   - name: No WIP commits
     command: git log --oneline origin/main..HEAD | grep -iE '(wip|fixup|squash)'
     gate: exit_code_nonzero  # grep returns 1 when no match = good
+  - name: Migrations apply cleanly
+    command: make migrate-check
+    gate: exit_code_zero
 advisory:
   - name: Migration reviewed
     prompt: "Have database migrations been reviewed by the DBA?"
@@ -129,7 +138,7 @@ Report as a structured checklist:
 
 | # | Check | Status | Evidence |
 |---|-------|--------|----------|
-| 1 | CI Status | PARTIAL | Reported PR checks passed on PR #123, head `4f2c1a9` (3 passed, 1 skipped: `CI / docs-only`); required checks not evaluated |
+| 1 | CI Status | PASS | Configured release evidence satisfied on PR #123: candidate `4f2c1a9`, policy `main` at `9e01b7c` (3 passed, 1 skipped: `CI / docs-only`) |
 | 2 | No WIP commits | PASS | 0 WIP-pattern commits found |
 | 3 | Version updated | WARN | No version change detected |
 | 4 | Design intent | PASS | `resolved` (docs-plans): docs/plans/2026-04-15-feature-design.md |
@@ -137,7 +146,7 @@ Report as a structured checklist:
 | 6 | Dependent services | HUMAN | User confirmed: no downstream impact |
 | 7 | Feature flags | SKIP | No feature flags in this change |
 
-**Result: release readiness unverified** (0 failures, 2 warnings). Reported PR checks passed, but required checks were not evaluated (#462), so this is not GO. The release decision is the human's.
+**Result: configured release evidence satisfied** (0 failures, 2 warnings) for candidate `4f2c1a9` and policy `main` at `9e01b7c`. This is an evidence report, not deployment authorization: statuses on the test merge commit and GitHub's own evaluation of required checks are not evaluated. The release decision is the human's.
 ```
 
 ## Staged Rollout & Rollback Plan (advisory)
@@ -171,13 +180,13 @@ baseline — not against zero):**
 diagnose after — do not "wait and see" while widening. Prefer a fast revert path
 (redeploy previous image / flip the flag) over a forward-fix under load.
 
-If any required check FAILS, report the failure clearly and stop. Do not proceed to openspec-ship. If none fails, report "release readiness unverified" (never GO in this version); openspec-ship may follow.
+If any required check FAILS, report the failure clearly and stop. Do not proceed to openspec-ship. If none fails, report the CI result as the script's `reason:` line words it (never GO); openspec-ship may follow.
 
 ## Verification
 
-Before reporting "release readiness unverified", confirm -- with evidence, not assumption. Never report GO: required checks are not evaluated in this version (#462).
+Before reporting "configured release evidence satisfied", confirm -- with evidence, not assumption. Never report GO: this is an evidence report, not deployment authorization.
 
 - Every Required Check ran and its result was observed this session (CI status fetched with `reported-checks.sh`, not presumed green).
-- No checklist item sits in an unknown state being treated as a pass. For CI, only `result: passed` clears the check, and only as PARTIAL; `absent` passes only through accepted local evidence, and `unavailable` never does.
+- No checklist item sits in an unknown state being treated as a pass. For CI, only `result: passed` clears the check; `unconfigured` and `unavailable` never do, and local evidence counts only through the script's `local-gate: passed`.
 - Version and design-artifact checks reference the actual files, not memory.
 - On any required-check FAIL, the verdict is STOP -- openspec-ship is not invoked.
