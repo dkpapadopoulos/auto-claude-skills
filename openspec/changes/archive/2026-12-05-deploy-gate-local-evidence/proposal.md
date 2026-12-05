@@ -26,3 +26,11 @@ Before this slice, a repository without hosted CI reached release through a judg
 - The checks establish that the evidence is consistent, not that it is authentic: the record is a file the agent's shell can write.
 - The commands come from the base, but they call the PR head's copies of the scripts they run. The gate-gaming check and human review are the defences.
 - A gate that leaves an untracked, unignored file can never produce eligible evidence until that file is ignored. This is the owner's clean-tree rule, and the reason says so.
+
+## Retired scenarios (archive note)
+
+Applied by script with `openspec archive --skip-specs`, because the CLI cannot retire a scenario inside a MODIFIED requirement. Each retirement is deliberate:
+- "A failed query is unavailable, not absent" is replaced by "A failed query is unavailable, not unconfigured" (`absent` is retired).
+- "A pass is labelled as reported checks" is replaced by "A pass is labelled as configured release evidence" (the cap is lifted).
+- "Local verification mode is refused for now" is replaced by "Local mode adds a local-gate requirement".
+- The requirement "deploy-gate accepts a fresh local verification as the verification of record" is REMOVED, with its three scenarios. It is replaced by the ADDED requirement "deploy-gate evaluates opted-in local release evidence".
