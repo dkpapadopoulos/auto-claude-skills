@@ -2081,7 +2081,7 @@ _mc c0; STUB_MERGE_RC=1 STUB_MERGE_ERR="HTTP 401" _run "$MC_DIR" 1
 assert_equals "M merge query fails with a head failure: failed" "result: failed" "$(_first)"
 
 # The re-check.
-_mc c1; _mjq "${MC_DIR}/merge.json" '.' ; jq '.data.repository.pullRequest.potentialMergeCommit.oid = "5555555555555555555555555555555555555555"' "${MC_DIR}/merge.json" > "${MC_DIR}/merge-2.json"
+_mc c1; jq '.data.repository.pullRequest.potentialMergeCommit.oid = "5555555555555555555555555555555555555555"' "${MC_DIR}/merge.json" > "${MC_DIR}/merge-2.json"
 _run "$MC_DIR" 2
 assert_equals "M merge commit changed: unavailable" "result: unavailable" "$(_first)"
 assert_contains "M merge commit changed: reason" \
