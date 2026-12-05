@@ -51,74 +51,78 @@ Close the false pass in which GitHub blocks a PR on evidence posted to its test 
 - a conflicting PR, and how long mergeability stays UNKNOWN;
 - GitHub Enterprise Server.
 
+
 ## Approaches
 
 | | Approach | Verdict |
 |---|---|---|
 | A | Apply GitHub's documented rule as written ("a status on the test merge commit must pass") | Dropped. The documentation does not say whether it applies per context or per PR, or whether check runs count. |
-| C | Read the merge commit, and let it only ever block (the owner's first "go with your calls") | Dropped. Codex: a stricter policy presented as GitHub's precedence. |
-| D | Read both commits; on any disagreement or mixed coverage, `unavailable` | Superseded. D was the answer to not knowing the rule. The owner approved a write experiment (public scratch repository), and it measured the rule. |
-| **M** | **The measured selection model, with Codex's scope limits** | **Taken** |
+| D | Read both commits; on any disagreement or mixed coverage, `unavailable` | Superseded. D was the answer to not knowing the rule. The measurement shows GitHub blocks in these cases, so `failed` is the accurate result and D would turn known blocks into "cannot tell". |
+| M | The measured selection model: per required context, merge evidence decides when present, the head otherwise | Not taken. With the head-failure rule kept, M differs from block-only in one case only, c6: it would let evidence that exists only on the test merge commit pass a requirement. See below. |
+| **B** | **Block-only: the head is certified; evidence on the test merge commit can add blockers for GitHub-required contexts, and never passes one** | **Taken (owner, 2026-12-05)** |
 
-**Codex critique of M** (critique mode; the owner approved the package):
+**Why block-only over M.** Every blocking case agrees with the measurement (c2, c7–c9, d1, e5 block; c5, e4 do not). The only difference is c6, where M passes and block-only reports `missing`:
+- **Merge commits are often stale.** 4 of 5 sampled had an older base parent. A pass there is evidence for an older combination, and c6 is the case that would lean on it alone.
+- **The head is the release candidate.** Accepting merge-only evidence would certify the head on another tree's checks.
+- **Asymmetric risk on what was not measured.** For classic protection, strict mode, app pins and GitHub Enterprise Server, a wrong extrapolation under block-only costs an explained `missing`, and under M a false pass.
+- **Smaller.** No per-requirement selection, no "decided by" lines, no worse-of rule for policy contexts, no change to the absent arm.
+- Codex's objection to the earlier "let it only block" option (C) was its framing as GitHub's precedence. Block-only is stated as deploy-gate's policy, and its blocking cases are the measured ones.
 
-Taken:
-- Contexts from `.release-policy.yml` keep head scope.
-- A pinned context with only foreign-source evidence on the merge commit is `unavailable`.
+**Codex critique** (of M; critique mode, the owner approved the package). Taken into block-only:
+- Contexts declared only in `.release-policy.yml` keep head scope: the merge commit is never consulted for them.
+- A pinned context whose merge evidence comes from no matching app is `undetermined`, which is unavailable.
 - A stale merge commit is described as "currently exposed", not "evaluated".
 - A merge-commit problem never hides a definite failure.
-- Wording: a "measured selection model".
-- The negative controls e1–e3 and the collisions e4–e5, run before coding.
+- "Mergeability remained UNKNOWN", not a claimed cause.
+- The negative controls e1–e3 and the collisions e4–e5 were run before coding.
 
 Not taken:
+- c6 passing. Block-only keeps the head as the only source of a pass, for the reasons above; this is a deliberate departure from Codex's answer (c).
 - Retrying the whole observation after a parent mismatch. The head-moved path already says to read again; one rule for both.
-- A per-requirement scope key in `.release-policy.yml`. Head scope is the safe default, and a scope key would change the policy format.
+- A per-requirement scope key in `.release-policy.yml`. Head scope is the safe default.
 
 ## Design
 
-**Read the merge commit.** After the head pages are read, `reported-checks.sh` runs `MERGE_QUERY` by PR number. It reads `state`, `mergeable`, and `potentialMergeCommit { oid parents(first: 3) }`.
+**When the merge commit is read.** Only when at least one context is required by a ruleset or by classic protection. With none, merge evidence could block nothing, so nothing is read and nothing new can go wrong: `merge-commit: not read (no context is required by a ruleset or classic protection)`.
+
+**Read it.** After the rulesets (step 4), `MERGE_QUERY` reads the pull request by number through the resolved identity: `state`, `mergeable`, `headRefOid` and `potentialMergeCommit { oid parents(first: 3) { totalCount nodes { oid } } }`.
 - While `mergeable` is `UNKNOWN`, it reads up to 3 times, with `sleep 2` between reads.
-- Each outcome sets the merge state `MC` and never exits early:
+- A `headRefOid` other than the head is the head moving: unavailable at once, as today.
+- Each other outcome sets the merge state `MC` and never exits early:
 
 | `MC` | When | Effect |
 |---|---|---|
-| `ok <oid>` | open, `MERGEABLE`, exactly two parents, second parent equal to the head | Its pages are read by its SHA with the head's page validator. A validation failure becomes `bad`. |
-| `conflicting` | `CONFLICTING` | No merge commit; the head decides every context. |
-| `closed` | the PR is not open | The head decides. |
+| `ok` | open, `MERGEABLE`, a merge commit with exactly two parents, the second equal to the head | Its pages are read by its SHA with the head's validator. A validation failure becomes `bad`. |
+| `conflicting` | `CONFLICTING` | No merge evidence; the head decides. Reported. |
+| `closed` | the PR is not open | No merge evidence; the head decides. Reported. |
 | `unknown` | still `UNKNOWN` after the retries | Unavailable: "mergeability remained UNKNOWN". |
-| `bad <why>` | any other shape: no merge commit while `MERGEABLE`, a parent count other than two, a second parent that is not the head, or an unreadable rollup | Unavailable. |
+| `bad` | no merge commit while `MERGEABLE`, a parent count other than two, a second parent that is not the head, unreadable pages, or a change found by the re-check | Unavailable. |
 
-**The page reader becomes a function, `_read_pages <sha> <prefix>`.** It returns a reason instead of exiting, so the head and the merge commit share one validator. On the head, a reason is still `_unavailable` at once, as today.
+**The page reader becomes a function, `_read_pages <sha> <prefix> <what>`.** It returns a reason instead of exiting, so the head and the merge commit share one validator. On the head a reason is still `_unavailable` at once, with today's text.
 
-**Selection, per requirement.** Matching is the head's rule: check runs by exact name, statuses by context without case. Let M be the merge commit's nodes that match the requirement.
-- `MC` is not `ok`, M is empty, or the requirement is only declared in `.release-policy.yml`: the head's evidence is used.
-- Any source, or source unknown: `evidence(M)` decides.
-- Pinned to app N, and M includes a check run from app N: `evidence(M)` decides (it already counts only app N's runs).
-- Pinned to app N, and M has nothing from app N: `undetermined`.
-- Required by GitHub and declared in the policy: the worse of the selected evidence and the head evidence. The rank is failed, then unknown, source-unverified and undetermined, then missing and source-mismatch, then pending, then passed-by-name, then passed.
-- Each `required:` line ends with `decided by merge commit` or `decided by head`.
+**Merge blockers, per GitHub-required context.** A context counts as GitHub-required when a ruleset or classic protection names it, whether or not the release policy also declares it. Let M be the merge commit's nodes that match it by the head's rules (check runs by exact name, statuses by context without case). When `MC` is `ok` and M is not empty, `evidence(M)` is computed with the requirement's source constraint and mapped:
+- `failed` → a merge blocker, `failed`;
+- `pending` → a merge blocker, `pending`;
+- `passed`, `passed-by-name` → no effect;
+- anything else (`unknown`, `source-unverified`, `source-mismatch`) → `undetermined`, which is unavailable. For a pin, that is the measured gap: same-named evidence from no matching app.
 
-**The merge commit's checks are printed:**
-- one `merge-check: <outcome> <kind> <name>` line per check;
-- a check that matches no GitHub requirement ends with `(not required: information only)` and never blocks.
-
-**Result.** The head's `$reported` rules are unchanged: any failed or pending check on the head still blocks.
-- `undetermined`, `MC` `unknown` and `MC` `bad` join the unavailable arm, which ranks after failed.
-- c6, where the head reports nothing and every requirement is met on the merge commit, passes. The absent arm applies only when no requirement was met by merge-commit evidence.
+The head's per-requirement evidence and `$reported` are unchanged, so a merge pass never upgrades a head result. The result arms take the merge states as one more input: `failed` joins the failed arm, `undetermined`, `MC` `unknown` and `MC` `bad` join the unavailable arm, and `pending` joins the pending arm. The order is unchanged: failed, unavailable, missing, pending.
 
 **Lines:**
-- `merge-commit: <oid> (base parent <p>)`, or `merge-commit: none (<why>)`.
-- `merge-commit-stale:`, when the base parent is not the tip read in step 3: "GitHub currently exposes this test merge commit; its base parent `<p>` differs from the current base tip `<tip>`. Evidence on it is for that older combination."
-- `surface:` and the pass reason describe the measured selection model.
+- `merge-commit: <oid> (base parent <p>, head <sha>)`, `merge-commit: none (<why>)`, or `merge-commit: not read (<why>)`.
+- `merge-commit-stale: GitHub currently exposes this test merge commit; its base parent <p> differs from the base tip <tip> read for the policy. Its evidence is for that older combination.` Never blocks.
+- One `merge-check: <outcome> <kind> <name>` line per merge-commit check; one matching no GitHub-required context ends `(not required: information only)`.
+- A `required:` line whose context has merge evidence ends `; test merge commit: <failed|pending|passed|undetermined>`.
+- The pass names both commits and says that evidence on the test merge commit can only block, as measured on github.com (any-source ruleset requirements, loose mode, 2026-12-05). A `missing` context that passed only on the merge commit says that such evidence is not accepted in place of the head's.
 
-**Re-check.** Step 5 runs `MERGE_QUERY` once more. A different `state`, `mergeable` or merge commit oid is unavailable: "the test merge commit changed during the read; read the checks again".
+**Re-check.** Step 5 runs `MERGE_QUERY` once more when the first read ended `ok`, `conflicting` or `closed`. A different `state`, `mergeable` or merge commit oid sets `MC` to `bad` ("the test merge commit changed during the read; read the checks again") and drops its blockers, so a head failure still ranks first.
 
-**Skill text and spec.** `SKILL.md` and the canonical requirements drop "statuses on the test merge commit are not evaluated" and state the model and its limits.
+**Skill text and spec.** `SKILL.md` and the canonical requirements drop "statuses on the test merge commit are not evaluated" and state the block-only rule and its limits.
 
 ## Tests
 
 Test-first, in `tests/test-deploy-gate-checks.sh`.
-- The `gh` stub serves `MERGE_QUERY` and the merge commit's pages from fixtures.
-- Each measured case (c0–c10, d1, e1–e5) becomes a cell whose expected result is the selection model's.
-- c3, c4 and c10 stay `failed`, because the head failure blocks.
-- Further cells: conflicting, closed, UNKNOWN with a `sleep` stub, a bad topology, a second parent that is not the head, a merge commit that moved during the read, a stale merge commit, a pinned context whose merge evidence comes only from another app, a policy-declared context, and a failure that must stay `failed` when the merge read is bad.
+- The `gh` stub serves `MERGE_QUERY` and the merge commit's pages; merge page reads are logged apart from the head's, so existing head assertions keep their meaning. With no merge fixture, the stub serves an open, mergeable PR whose merge commit has no checks and whose base parent is the tip.
+- The probe cases become cells from REAL captures of the scratch repository with the helper's own queries: c0–c10, d1, e1–e5. Expected: c2, c7, c9, d1, e5 failed; c8 pending; c0, c3, c4, c10, e2 failed (head); e3 pending (head); e1 missing; c6 missing; c1, c5, e4 passed.
+- Synthesized cells: conflicting, closed, UNKNOWN through the retries (with a `sleep` stub), UNKNOWN then MERGEABLE, no merge commit while mergeable, three parents, a second parent that is not the head, inconsistent merge pages, a merge commit that changed during the read, a stale merge commit, a pinned context with only foreign merge evidence, a pinned context whose app failed on the merge commit, a policy-only context that fails on the merge commit (no effect), no GitHub requirement (nothing read), and a head failure with a bad merge read (still `failed`).
+- A live run of the finished helper against the scratch repository's 18 PRs, compared with the table above.
