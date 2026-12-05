@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`deploy-gate` reads the test merge commit, and evidence there can only block** (#462, sixth slice; `skills/deploy-gate/scripts/reported-checks.sh`, `skills/deploy-gate/SKILL.md`; openspec `deploy-gate-merge-commit`). Before this, a PR whose head was green passed even when a required context failed on its test merge commit, which GitHub blocks on. Measured in a public scratch repository on github.com (ruleset, any source, loose mode): 7 of 18 cases that GitHub blocked read `passed` before this change.
+  - **When:** only if a ruleset or classic protection requires a context. With none, nothing new is read.
+  - **Read:** the merge commit GitHub exposes (`potentialMergeCommit`), by PR number through the resolved identity. Its second parent must be the head. Its pages are read by its SHA with the head's validator.
+  - **Block-only (owner's choice):** a failed or pending GitHub-required context on the merge commit blocks. A pass there never stands in for the head's, so evidence only on the merge commit stays `missing`. GitHub was measured to accept it; this gate does not.
+    - Release-policy-only contexts keep head scope.
+    - A pinned context with same-named merge evidence from no matching app is `undetermined`, which is `unavailable`.
+    - Unrequired merge checks are listed as information.
+  - **Reported, not blocking:** a stale merge commit (`merge-commit-stale:`), and a conflicting or closed PR, where the head decides.
+  - **Unavailable, ranked after any failure:** mergeability still UNKNOWN after 3 reads, an unexpected topology, unreadable pages, or a merge commit that changed during the read.
+  - **One page reader:** the head's page loop is now `_read_pages`, shared with the merge commit. Its reasons for the head are unchanged.
 - **`deploy-gate` local-gate hardening** (#462, after the fifth slice; `skills/deploy-gate/scripts/reported-checks.sh`, `local-gate.jq`, `skills/deploy-gate/SKILL.md`, `scripts/verify-and-record.sh`; openspec `deploy-gate-hardening`). Closes the eight minors deferred in #472.
   - **Dates:** the judge computes epoch seconds itself. `fromdateiso8601` accepted `2026-02-30` as 2 March (jq 1.6 and 1.8.2). On macOS, jq 1.6 read every time an hour late in a summer-time zone, so a fresh record read as "finished in the future".
   - **Reasons:** only a record that does not parse reads "not valid JSON". An unreadable clock or size, and a record that cannot be judged, are named. One private copy of the record is measured, parsed and judged.

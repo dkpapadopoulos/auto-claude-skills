@@ -68,7 +68,12 @@ _go_lines="$(printf '%s\n' "$content" | grep -inE 'result[^a-z]*[: ]+[^a-z]*go([
     | grep -viE 'never (report(s)?|be) .?go|not go|must not be go' || true)"
 assert_equals "no line reports a GO verdict" "" "$_go_lines"
 assert_contains "checks are read by commit SHA" "reads every page of its head commit's checks by that commit's SHA" "$content"
-assert_contains "a moved head or base means run again" "If the head or base moved, run the script again." "$content"
+assert_contains "a moved head or base means run again" "If the head, base or merge commit moved, or mergeability remained UNKNOWN, run the script again." "$content"
+# Sixth slice (#462): the test merge commit can only block.
+assert_contains "the merge commit can only block" "**The test merge commit: it can only block.**" "$content"
+assert_contains "a merge pass never stands in for the head" "A pass there never stands in for the head's evidence" "$content"
+assert_contains "policy-only contexts keep head scope" "a context declared only in \`.release-policy.yml\` is judged on the head alone" "$content"
+assert_not_contains "the old disclaimer is gone" "statuses on the test merge commit are not evaluated" "$content"
 assert_not_contains "the 100-check limit is gone" "more than 100 checks" "$content"
 assert_contains "missing is a blocking result" "| 1 | \`failed\`, \`missing\`, \`unconfigured\`, \`pending\` or \`skipped\` |" "$content"
 # Fourth slice (#462): the release policy, and no vacuous pass.

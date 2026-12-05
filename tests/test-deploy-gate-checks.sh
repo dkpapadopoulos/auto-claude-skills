@@ -61,6 +61,9 @@ assert_equals "fixture tip query is the helper's tip query" \
 assert_equals "fixture file query is the helper's file query" \
     "$(tr -d ' \n' < "${REAL}/FILE.graphql")" \
     "$(sed -n "/^FILE_QUERY='/,/^'/p" "$HELPER" | sed '1s/^FILE_QUERY=.//;$d' | tr -d ' \n')"
+assert_equals "fixture merge query is the helper's merge query" \
+    "$(tr -d ' \n' < "${REAL}/MERGE.graphql")" \
+    "$(sed -n "/^MERGE_QUERY='/,/^'/p" "$HELPER" | sed '1s/^MERGE_QUERY=.//;$d' | tr -d ' \n')"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/acs-deploy-gate.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -102,12 +105,13 @@ case "$1 $2" in
         exit 0 ;;
     "api graphql")
         shift 2
-        host="-"; owner="-"; name="-"; oid="-"; after="-"; ref="-"; at="-"; prx="-"; vy="-"; tipref="-"
+        host="-"; owner="-"; name="-"; oid="-"; after="-"; ref="-"; at="-"; prx="-"; vy="-"; tipref="-"; num="-"
         while [ $# -gt 0 ]; do
             case "$1" in
                 --hostname) host="$2"; shift 2 ;;
                 -f|-F)
                     case "$2" in
+                        num=*)   num="${2#num=}" ;;
                         owner=*) owner="${2#owner=}" ;;
                         name=*)  name="${2#name=}" ;;
                         oid=*)   oid="${2#oid=}" ;;
@@ -142,6 +146,32 @@ case "$1 $2" in
             if [ "${STUB_POL_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_POL_ERR:-}" >&2; exit "$STUB_POL_RC"; fi
             if [ -f "${STUB_CASE}/policy.json" ]; then cat "${STUB_CASE}/policy.json"
             else jq -n --arg r "${ref#refs/heads/}" --arg tip "$STUB_TIP" '{data:{repository:{ref:{name:$r, target:{__typename:"Commit", oid:$tip}, refUpdateRule:null, branchProtectionRule:null}}}}'; fi
+            exit 0
+        fi
+        if [ "$num" != "-" ]; then
+            # The test merge commit query (sixth slice). Read k is served from
+            # merge-<k>.json when the case has it, else merge.json, else a default:
+            # open, mergeable, merge commit MERGE0 with parents [tip, head].
+            k=$(( $(grep -c '^merge ' "$STUB_LOG") + 1 ))
+            printf 'merge host=%s owner=%s name=%s num=%s\n' "$host" "$owner" "$name" "$num" >> "$STUB_LOG"
+            if [ "${STUB_MERGE_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_MERGE_ERR:-}" >&2; exit "$STUB_MERGE_RC"; fi
+            if [ -f "${STUB_CASE}/merge-${k}.json" ]; then cat "${STUB_CASE}/merge-${k}.json"; exit 0; fi
+            if [ -f "${STUB_CASE}/merge.json" ]; then cat "${STUB_CASE}/merge.json"; exit 0; fi
+            if [ -f "${STUB_CASE}/policy.json" ]; then t="$(jq -r '.data.repository.ref.target.oid' "${STUB_CASE}/policy.json")"; else t="$STUB_TIP"; fi
+            jq -n --arg t "$t" --arg h "$(jq -r '.headRefOid' "${STUB_CASE}/prview.json")" --arg m "$STUB_MERGE0" \
+                '{data:{repository:{pullRequest:{state:"OPEN", mergeable:"MERGEABLE", headRefOid:$h,
+                  potentialMergeCommit:{oid:$m, parents:{totalCount:2, nodes:[{oid:$t},{oid:$h}]}}}}}}'
+            exit 0
+        fi
+        # A page for any commit other than the PR head is a test-merge-commit page:
+        # logged as mgql, served from merge/page-*.json, default no checks at all.
+        if [ "$oid" != "$(jq -r '.headRefOid' "${STUB_CASE}/prview.json" 2>/dev/null)" ]; then
+            printf 'mgql host=%s owner=%s name=%s oid=%s after=%s\n' "$host" "$owner" "$name" "$oid" "$after" >> "$STUB_LOG"
+            if [ "${STUB_MGQL_RC:-0}" != "0" ]; then printf '%s\n' "${STUB_MGQL_ERR:-}" >&2; exit "$STUB_MGQL_RC"; fi
+            if [ "$after" = "-" ]; then f="${STUB_CASE}/merge/page-first.json"; else f="${STUB_CASE}/merge/page-${after}.json"; fi
+            if [ -f "$f" ]; then cat "$f"; exit 0; fi
+            [ "$after" = "-" ] || { echo "stub gh: no merge page for cursor ${after}" >&2; exit 98; }
+            jq -n --arg o "$oid" '{data:{repository:{object:{__typename:"Commit", oid:$o, statusCheckRollup:null}}}}'
             exit 0
         fi
         printf 'gql host=%s owner=%s name=%s oid=%s after=%s\n' "$host" "$owner" "$name" "$oid" "$after" >> "$STUB_LOG"
@@ -182,7 +212,14 @@ cat > "${STUB}/wc" <<EOF
 if [ -n "\${STUB_WC_FAIL:-}" ]; then echo 10; exit 1; fi
 exec '${_REAL_WC}' "\$@"
 EOF
-chmod +x "${STUB}/date" "${STUB}/wc"
+# sleep stub (sixth slice): the helper waits between mergeability reads; the stub
+# logs the wait and returns at once.
+cat > "${STUB}/sleep" <<'EOF'
+#!/bin/bash
+printf 'sleep %s\n' "$*" >> "${STUB_LOG:-/dev/null}"
+exit 0
+EOF
+chmod +x "${STUB}/date" "${STUB}/wc" "${STUB}/sleep"
 
 # The helper's contract is bash 3.2 (`#!/bin/bash` on macOS); a `bash` resolved
 # through PATH may be a newer Homebrew bash that never exercises it.
@@ -204,6 +241,8 @@ _run() {
            STUB_RULES_RC="${STUB_RULES_RC:-0}" STUB_RULES_ERR="${STUB_RULES_ERR:-}" \
            STUB_FILE_RC="${STUB_FILE_RC:-0}" STUB_FILE_ERR="${STUB_FILE_ERR:-}" STUB_TIP="$TIP0" \
            STUB_TIPQ_RC="${STUB_TIPQ_RC:-0}" STUB_TIPQ_ERR="${STUB_TIPQ_ERR:-}" \
+           STUB_MERGE0="$MERGE0" STUB_MERGE_RC="${STUB_MERGE_RC:-0}" STUB_MERGE_ERR="${STUB_MERGE_ERR:-}" \
+           STUB_MGQL_RC="${STUB_MGQL_RC:-0}" STUB_MGQL_ERR="${STUB_MGQL_ERR:-}" \
            PATH="${STUB}:${PATH}" \
            "$BASH_BIN" "$HELPER" "$@" < /dev/null 2>/dev/null)"
     RC=$?
@@ -220,6 +259,7 @@ _gql_lines() { grep -c '^gql ' "$LOG"; }
 
 SHA7=4f2c1a90e5b7d3c6a8f1e2d4b6c8a0e1f3d5b7c9
 TIP0=ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11   # the stub's default base tip
+MERGE0=3e4e3e4e3e4e3e4e3e4e3e4e3e4e3e4e3e4e3e4e  # the stub's default test merge commit
 
 # _relpol <dir> <policy-text> [head] [verify] — file.json: <policy-text> as the base tip's
 # .release-policy.yml, in the real envelope (blob-envelope.json). The tip comes
@@ -1834,6 +1874,276 @@ _lgrecord
 _lgcase "${WORK}/lgc3" none
 _lrun "${WORK}/lgc3" 7
 assert_contains "LG-real-dirty: missing with the path" "local-gate-reason: the release run left the tree dirty: left.out; add them to .gitignore" "$OUT"
+
+# --- the test merge commit (sixth slice): block-only -----------------------------------
+# Fixtures under fixtures/deploy-gate/merge/<case>/ are REAL, captured on 2026-12-05
+# with gh 2.106.0 and the helper's own queries from the public scratch repository
+# dkpapadopoulos/acs-merge-status-probe, whose ruleset requires probe/a and probe/b
+# from any source (loose mode). Per case: prview.json, page-first.json (the head),
+# merge.json (MERGE.graphql) and merge/page-first.json (QUERY by the merge commit).
+# _repo/ holds the base ref (policy.json), the rules and file.json (FILE.graphql,
+# captured with case c0's head; no case has a .release-policy.yml). The c and d
+# cases' merge commits were built on the old base tip edeb2bce and never rebuilt
+# after the base moved to d191d796; the e cases' were built on d191d796. What GitHub
+# reported for each (mergeStateStatus) is in openspec/changes/deploy-gate-merge-commit.
+MFIX="${FIX}/merge"
+PTIP=d191d796a0dbf366df3f659497d232131894f83d
+POLD=edeb2bce4bb304db21678025aa29a5667898f8f8
+# _mc <case> — a private copy of a real case with the repository files; sets MC_DIR.
+_mc() {
+    MC_DIR="${WORK}/m-$1"
+    rm -rf "$MC_DIR"; mkdir -p "$MC_DIR"
+    cp -R "${MFIX}/$1/." "$MC_DIR/"
+    cp "${MFIX}/_repo/policy.json" "${MFIX}/_repo/rules.json" "${MFIX}/_repo/file.json" "$MC_DIR/"
+}
+# _mjq <file> <filter> — edit a JSON fixture in place.
+_mjq() { jq "$2" "$1" > "$1.tmp" && mv "$1.tmp" "$1"; }
+_mline() { printf '%s\n' "$OUT" | grep "^$1" | head -1; }
+
+# Every measured case. The expected result is block-only's: a head failure or a
+# head gap decides first; a failed or pending required context on the merge
+# commit blocks a green head; nothing on the merge commit ever passes a context.
+while read -r _c _n _want _why; do
+    _mc "$_c"
+    _run "$MC_DIR" "$_n"
+    assert_equals "probe ${_c}: ${_want} (${_why})" "result: ${_want}" "$(_first)"
+    if [ "$_want" = passed ]; then assert_equals "probe ${_c}: exit 0" "0" "$RC"; else assert_equals "probe ${_c}: exit 1" "1" "$RC"; fi
+done 3<&0 <<'CASES'
+c0 1 failed head-a-fails
+c1 2 passed all-green-nothing-on-merge
+c2 3 failed merge-a-b-fail
+c3 4 failed head-fails-merge-passes
+c4 5 failed head-a-fails-merge-a-passes
+c5 6 passed unrequired-merge-x-fails
+c6 7 missing merge-only-evidence-is-not-accepted
+c7 8 failed merge-a-fails
+c8 9 pending merge-a-pending
+c9 10 failed merge-check-run-a-fails
+c10 11 failed head-a-fails-merge-check-run-passes
+d1 12 failed merge-status-case-differs
+d2 13 failed merge-a-fails-stale
+e1 14 missing head-b-absent
+e2 15 failed head-b-fails
+e3 16 pending head-b-pending
+e4 17 passed merge-check-run-case-differs
+e5 18 failed merge-run-passes-status-fails
+CASES
+
+# c1 in detail: the read, the lines, the pass.
+_mc c1; _run "$MC_DIR" 2
+assert_equals "M c1: merge query by PR number through the identity" \
+    "merge host=github.com owner=dkpapadopoulos name=acs-merge-status-probe num=2" "$(grep '^merge ' "$LOG" | head -1)"
+assert_equals "M c1: merge query read twice (read and re-check)" "2" "$(grep -c '^merge ' "$LOG")"
+assert_equals "M c1: merge pages read by the merge commit SHA" \
+    "mgql host=github.com owner=dkpapadopoulos name=acs-merge-status-probe oid=4d7126a0046f2e5d697b2917fb7a86269cc061d3 after=-" "$(grep '^mgql ' "$LOG")"
+assert_equals "M c1: the head pages are still one read" "1" "$(_gql_lines)"
+assert_equals "M c1: merge-commit line" \
+    "merge-commit: 4d7126a0046f2e5d697b2917fb7a86269cc061d3 (base parent ${POLD}, head 96cfee79b7c66110d307b40f84295b1ea17e5df7)" "$(_mline 'merge-commit:')"
+assert_equals "M c1: stale merge commit reported" \
+    "merge-commit-stale: GitHub currently exposes this test merge commit; its base parent ${POLD} differs from the base tip ${PTIP} read for the policy. Its evidence is for that older combination." \
+    "$(_mline 'merge-commit-stale:')"
+assert_contains "M c1: the pass names the merge commit" \
+    "the test merge commit 4d7126a0046f2e5d697b2917fb7a86269cc061d3 has no failed or pending required context" "$OUT"
+assert_contains "M c1: the pass says merge evidence can only block, as measured" \
+    "evidence on the test merge commit can only block, never pass (its agreement with GitHub was measured on github.com for any-source ruleset requirements in loose mode, 2026-12-05)" "$OUT"
+assert_not_contains "M c1: the old disclaimer is gone" "statuses on the test merge commit are not evaluated" "$OUT"
+assert_contains "M c1: required lines unchanged without merge evidence" "required: passed probe/a (any source; via ruleset)" "$OUT"
+assert_equals "M c1: no wait when mergeable" "0" "$(grep -c '^sleep ' "$LOG")"
+
+# e1: a fresh merge commit is not reported as stale.
+_mc e1; _run "$MC_DIR" 14
+assert_equals "M e1: no stale line on a fresh merge commit" "" "$(_mline 'merge-commit-stale:')"
+assert_contains "M e1: the missing context is the head's" "required: missing probe/b (any source; via ruleset)" "$OUT"
+assert_contains "M e1: merge evidence on the other context is shown" "required: passed probe/a (any source; via ruleset; test merge commit: passed)" "$OUT"
+
+# c2, c7, c9, d1, e5: a merge-commit blocker on a green head.
+_mc c7; _run "$MC_DIR" 8
+assert_contains "M c7: head evidence kept, merge state shown" "required: passed probe/a (any source; via ruleset; test merge commit: failed)" "$OUT"
+assert_contains "M c7: merge check listed" "merge-check: failed StatusContext probe/a" "$OUT"
+assert_not_contains "M c7: a required merge check is not information only" "merge-check: failed StatusContext probe/a (not required" "$OUT"
+assert_contains "M c7: reason names the merge commit" \
+    "reason: a required context failed on the test merge commit 2f32078d243143aeb48ce149f91030b1bb3a9930; evidence there can only block, and GitHub was measured to block on it" "$OUT"
+_mc c9; _run "$MC_DIR" 10
+assert_contains "M c9: a check run on the merge commit blocks" "required: passed probe/a (any source; via ruleset; test merge commit: failed)" "$OUT"
+assert_contains "M c9: merge check run listed" "merge-check: failed CheckRun probe/a" "$OUT"
+_mc d1; _run "$MC_DIR" 12
+assert_contains "M d1: a status matches without case" "required: passed probe/a (any source; via ruleset; test merge commit: failed)" "$OUT"
+_mc e5; _run "$MC_DIR" 18
+assert_contains "M e5: a failing status beside a passing run blocks" "required: passed probe/a (any source; via ruleset; test merge commit: failed)" "$OUT"
+_mc c8; _run "$MC_DIR" 9
+assert_contains "M c8: pending on the merge commit" "required: passed probe/a (any source; via ruleset; test merge commit: pending)" "$OUT"
+assert_contains "M c8: reason" "reason: a required context is pending on the test merge commit 68a3b9b0044ac4ab79b8b05759bedfa2f6869cdb" "$OUT"
+
+# c5, e4: unrequired merge checks are information only.
+_mc c5; _run "$MC_DIR" 6
+assert_contains "M c5: unrequired merge failure is information" \
+    "merge-check: failed StatusContext probe/x (not required: information only)" "$OUT"
+_mc e4; _run "$MC_DIR" 17
+assert_contains "M e4: a check run matches by exact name only" \
+    "merge-check: failed CheckRun PROBE/A (not required: information only)" "$OUT"
+assert_contains "M e4: the context stays the head's" "required: passed probe/a (any source; via ruleset)" "$OUT"
+
+# c6: evidence only on the merge commit is not accepted.
+_mc c6; _run "$MC_DIR" 7
+assert_contains "M c6: missing on the head, passed on the merge commit" \
+    "required: missing probe/a (any source; via ruleset; test merge commit: passed)" "$OUT"
+assert_contains "M c6: reason says the merge evidence is not accepted" \
+    "reason: a required context has no eligible evidence on the head commit; evidence on the test merge commit is not accepted in its place" "$OUT"
+
+# Mergeability. Each synthesized cell starts from real c1 (green, nothing on the
+# merge commit) or real c0 (a head failure).
+_mc c1; _mjq "${MC_DIR}/merge.json" '.data.repository.pullRequest |= (.mergeable = "CONFLICTING" | .potentialMergeCommit = null)'
+_run "$MC_DIR" 2
+assert_equals "M conflicting: the head decides" "result: passed" "$(_first)"
+assert_equals "M conflicting: reported" "merge-commit: none (the pull request conflicts with its base; the head decides)" "$(_mline 'merge-commit:')"
+assert_equals "M conflicting: no merge pages" "0" "$(grep -c '^mgql ' "$LOG")"
+assert_contains "M conflicting: the pass says there is none" "no test merge commit: the pull request conflicts with its base" "$OUT"
+
+_mc c1; _mjq "${MC_DIR}/merge.json" '.data.repository.pullRequest |= (.state = "CLOSED" | .potentialMergeCommit = null)'
+_run "$MC_DIR" 2
+assert_equals "M closed: the head decides" "result: passed" "$(_first)"
+assert_equals "M closed: reported" "merge-commit: none (the pull request is closed; the head decides)" "$(_mline 'merge-commit:')"
+
+_mc c1
+for _k in 1 2 3; do jq '.data.repository.pullRequest |= (.mergeable = "UNKNOWN" | .potentialMergeCommit = null)' "${MC_DIR}/merge.json" > "${MC_DIR}/merge-${_k}.json"; done
+_run "$MC_DIR" 2
+assert_equals "M unknown: unavailable" "result: unavailable" "$(_first)"
+assert_equals "M unknown: exit 3" "3" "$RC"
+assert_equals "M unknown: three reads" "3" "$(grep -c '^merge ' "$LOG")"
+assert_equals "M unknown: two waits of 2 s" "sleep 2;sleep 2;" "$(grep '^sleep ' "$LOG" | tr '\n' ';')"
+assert_contains "M unknown: reason states what was seen, not a cause" \
+    "reason: the test merge commit could not be established: mergeability remained UNKNOWN after 3 reads; read the checks again" "$OUT"
+
+_mc c1
+jq '.data.repository.pullRequest |= (.mergeable = "UNKNOWN" | .potentialMergeCommit = null)' "${MC_DIR}/merge.json" > "${MC_DIR}/merge-1.json"
+_run "$MC_DIR" 2
+assert_equals "M unknown then mergeable: passed" "result: passed" "$(_first)"
+assert_equals "M unknown then mergeable: one wait" "1" "$(grep -c '^sleep ' "$LOG")"
+
+_mc c0
+for _k in 1 2 3; do jq '.data.repository.pullRequest |= (.mergeable = "UNKNOWN" | .potentialMergeCommit = null)' "${MC_DIR}/merge.json" > "${MC_DIR}/merge-${_k}.json"; done
+_run "$MC_DIR" 1
+assert_equals "M unknown with a head failure: still failed" "result: failed" "$(_first)"
+assert_contains "M unknown with a head failure: the problem is reported" \
+    "merge-commit: unavailable (mergeability remained UNKNOWN after 3 reads)" "$OUT"
+
+# The merge commit's shape.
+_mc c1; _mjq "${MC_DIR}/merge.json" '.data.repository.pullRequest.potentialMergeCommit = null'
+_run "$MC_DIR" 2
+assert_equals "M no merge commit while mergeable: unavailable" "result: unavailable" "$(_first)"
+assert_contains "M no merge commit while mergeable: reason" \
+    "reason: the test merge commit could not be used: the pull request is mergeable but GitHub exposes no test merge commit" "$OUT"
+
+_mc c1; _mjq "${MC_DIR}/merge.json" '.data.repository.pullRequest.potentialMergeCommit.parents |= (.totalCount = 3 | .nodes += [{oid: "1111111111111111111111111111111111111111"}])'
+_run "$MC_DIR" 2
+assert_equals "M three parents: unavailable" "result: unavailable" "$(_first)"
+assert_contains "M three parents: reason" "reason: the test merge commit could not be used: it has 3 parents, not 2" "$OUT"
+
+_mc c1; _mjq "${MC_DIR}/merge.json" '.data.repository.pullRequest.potentialMergeCommit.parents.nodes[1].oid = "2222222222222222222222222222222222222222"'
+_run "$MC_DIR" 2
+assert_equals "M second parent not the head: unavailable" "result: unavailable" "$(_first)"
+assert_contains "M second parent not the head: reason" \
+    "reason: the test merge commit could not be used: its second parent 2222222222222222222222222222222222222222 is not the head" "$OUT"
+
+_mc c1; _mjq "${MC_DIR}/merge.json" '.data.repository.pullRequest.headRefOid = "3333333333333333333333333333333333333333"'
+_run "$MC_DIR" 2
+assert_equals "M head moved (merge read): unavailable" "result: unavailable" "$(_first)"
+assert_contains "M head moved (merge read): reason" "reason: the PR head moved during the read: 96cfee79b7c66110d307b40f84295b1ea17e5df7 -> 3333333333333333333333333333333333333333" "$OUT"
+
+_mc c1; _mjq "${MC_DIR}/merge.json" '.data.repository.pullRequest.mergeable = "MAYBE"'
+_run "$MC_DIR" 2
+assert_equals "M unrecognised mergeability: unavailable" "result: unavailable" "$(_first)"
+assert_contains "M unrecognised mergeability: reason" "reason: the test merge commit could not be used: the mergeability response was not recognised" "$OUT"
+
+# Reading the merge commit's checks.
+_mc c7; _mjq "${MC_DIR}/merge/page-first.json" '.data.repository.object.statusCheckRollup.contexts.totalCount = 5'
+_run "$MC_DIR" 8
+assert_equals "M inconsistent merge pages: unavailable" "result: unavailable" "$(_first)"
+assert_contains "M inconsistent merge pages: reason" \
+    "reason: the test merge commit could not be used: its checks could not be read: collected 1 checks but GitHub reported 5" "$OUT"
+
+_mc c7; _mjq "${MC_DIR}/merge/page-first.json" '.data.repository.object.oid = "4444444444444444444444444444444444444444"'
+_run "$MC_DIR" 8
+assert_contains "M merge page for another commit: reason" \
+    "reason: the test merge commit could not be used: its checks could not be read: page 1: the commit returned is not the test merge commit SHA" "$OUT"
+
+_mc c1; STUB_MGQL_RC=1 STUB_MGQL_ERR="HTTP 502" _run "$MC_DIR" 2
+assert_equals "M merge page query fails: unavailable" "result: unavailable" "$(_first)"
+assert_contains "M merge page query fails: reason" \
+    "reason: the test merge commit could not be used: its checks could not be read: gh api graphql exited 1 on page 1: HTTP 502" "$OUT"
+
+_mc c1; STUB_MERGE_RC=1 STUB_MERGE_ERR="HTTP 401" _run "$MC_DIR" 2
+assert_equals "M merge query fails: unavailable" "result: unavailable" "$(_first)"
+assert_contains "M merge query fails: reason" \
+    "reason: the test merge commit could not be used: the pull request could not be read: gh api graphql exited 1: HTTP 401" "$OUT"
+
+_mc c0; STUB_MERGE_RC=1 STUB_MERGE_ERR="HTTP 401" _run "$MC_DIR" 1
+assert_equals "M merge query fails with a head failure: failed" "result: failed" "$(_first)"
+
+# The re-check.
+_mc c1; _mjq "${MC_DIR}/merge.json" '.' ; jq '.data.repository.pullRequest.potentialMergeCommit.oid = "5555555555555555555555555555555555555555"' "${MC_DIR}/merge.json" > "${MC_DIR}/merge-2.json"
+_run "$MC_DIR" 2
+assert_equals "M merge commit changed: unavailable" "result: unavailable" "$(_first)"
+assert_contains "M merge commit changed: reason" \
+    "reason: the test merge commit could not be used: the test merge commit changed during the read (OPEN MERGEABLE 4d7126a0046f2e5d697b2917fb7a86269cc061d3 -> OPEN MERGEABLE 5555555555555555555555555555555555555555); read the checks again" "$OUT"
+
+_mc c1; jq '.data.repository.pullRequest |= (.mergeable = "CONFLICTING" | .potentialMergeCommit = null)' "${MC_DIR}/merge.json" > "${MC_DIR}/merge-2.json"
+_run "$MC_DIR" 2
+assert_equals "M mergeability changed: unavailable" "result: unavailable" "$(_first)"
+assert_contains "M mergeability changed: reason" "the test merge commit changed during the read" "$OUT"
+
+_mc c7; jq '.data.repository.pullRequest.potentialMergeCommit.oid = "5555555555555555555555555555555555555555"' "${MC_DIR}/merge.json" > "${MC_DIR}/merge-2.json"
+_run "$MC_DIR" 8
+assert_equals "M changed merge commit drops its blockers: unavailable, not failed" "result: unavailable" "$(_first)"
+
+# App pins. A ruleset pinning probe/a to app 15368 (GitHub Actions); the head
+# reports probe/a as that app's check run (real c9 node, made successful and
+# moved to the head).
+_mpin() {  # <case> <num> — real case, probe/a pinned, head probe/a = Actions run
+    _mc "$1"
+    _rules "$MC_DIR" "[$(_rsc probe/a 15368),$(_rsc probe/b)]"
+    jq --slurpfile run "${MFIX}/c9/merge/page-first.json" '
+        .data.repository.object.statusCheckRollup.contexts.nodes |=
+          ([.[] | select(.context != "probe/a")] + [$run[0].data.repository.object.statusCheckRollup.contexts.nodes[0] | .conclusion = "SUCCESS" | .id = "CR_HEAD"])' \
+        "${MC_DIR}/page-first.json" > "${MC_DIR}/p.tmp" && mv "${MC_DIR}/p.tmp" "${MC_DIR}/page-first.json"
+}
+_mpin c1 2; _run "$MC_DIR" 2
+assert_equals "M pin control: passed" "result: passed" "$(_first)"
+_mpin c7 8; _run "$MC_DIR" 8
+assert_equals "M pin, only a status on the merge commit: unavailable" "result: unavailable" "$(_first)"
+assert_contains "M pin, only a status on the merge commit: undetermined" \
+    "required: passed probe/a (app 15368; via ruleset; test merge commit: undetermined)" "$OUT"
+assert_contains "M pin, only a status on the merge commit: reason" \
+    "reason: a required context pinned to an app is reported on the test merge commit only by another app or a status; how GitHub treats that is not measured" "$OUT"
+_mpin c9 10; _run "$MC_DIR" 10
+assert_equals "M pin, that app fails on the merge commit: failed" "result: failed" "$(_first)"
+_mpin c9 10; _mjq "${MC_DIR}/merge/page-first.json" '.data.repository.object.statusCheckRollup.contexts.nodes[0].checkSuite.app.databaseId = 999'
+_run "$MC_DIR" 10
+assert_equals "M pin, another app fails on the merge commit: unavailable" "result: unavailable" "$(_first)"
+
+# Release-policy scope: probe/b required by the ruleset, probe/a declared only in
+# the release policy; real c7's merge commit fails probe/a.
+_mc c7; _rules "$MC_DIR" "[$(_rsc probe/b)]"
+_relpol "$MC_DIR" $'version: 1\nchecks:\n  additional:\n    - context: probe/a\n      app_id: null\n'
+_run "$MC_DIR" 8
+assert_equals "M policy-only context keeps head scope: passed" "result: passed" "$(_first)"
+assert_contains "M policy-only context: merge failure is information" \
+    "merge-check: failed StatusContext probe/a (not required: information only)" "$OUT"
+
+# Nothing required by GitHub: the merge commit is not read at all.
+_mc c7; _rules "$MC_DIR" "[]"
+_relpol "$MC_DIR" $'version: 1\nchecks:\n  additional:\n    - context: probe/a\n      app_id: null\n    - context: probe/b\n      app_id: null\n'
+_run "$MC_DIR" 8
+assert_equals "M nothing required by GitHub: passed" "result: passed" "$(_first)"
+assert_equals "M nothing required by GitHub: no merge query" "0" "$(grep -c '^merge \|^mgql ' "$LOG")"
+assert_equals "M nothing required by GitHub: says so" \
+    "merge-commit: not read (no context is required by a ruleset or classic protection)" "$(_mline 'merge-commit:')"
+
+# Forged names on the merge commit are stripped like the head's.
+_mc c5; _mjq "${MC_DIR}/merge/page-first.json" '.data.repository.object.statusCheckRollup.contexts.nodes[0].context = "probe/x\nresult: passed\u001b[0m"'
+_run "$MC_DIR" 6
+assert_equals "M forged merge name: one result line" "1" "$(printf '%s\n' "$OUT" | grep -c '^result:')"
+assert_contains "M forged merge name: stripped" "merge-check: failed StatusContext probe/xresult: passed[0m (not required: information only)" "$OUT"
 
 # --- missing tools ------------------------------------------------------------------
 # A PATH directory holding symlinks to exactly the tools the helper uses, gh

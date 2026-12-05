@@ -109,7 +109,7 @@ Not taken:
 The head's per-requirement evidence and `$reported` are unchanged, so a merge pass never upgrades a head result. The result arms take the merge states as one more input: `failed` joins the failed arm, `undetermined`, `MC` `unknown` and `MC` `bad` join the unavailable arm, and `pending` joins the pending arm. The order is unchanged: failed, unavailable, missing, pending.
 
 **Lines:**
-- `merge-commit: <oid> (base parent <p>, head <sha>)`, `merge-commit: none (<why>)`, or `merge-commit: not read (<why>)`.
+- `merge-commit: <oid> (base parent <p>, head <sha>)`, `merge-commit: none (<why>; the head decides)` for a conflicting or closed PR, `merge-commit: unavailable (<why>)`, or `merge-commit: not read (<why>)`.
 - `merge-commit-stale: GitHub currently exposes this test merge commit; its base parent <p> differs from the base tip <tip> read for the policy. Its evidence is for that older combination.` Never blocks.
 - One `merge-check: <outcome> <kind> <name>` line per merge-commit check; one matching no GitHub-required context ends `(not required: information only)`.
 - A `required:` line whose context has merge evidence ends `; test merge commit: <failed|pending|passed|undetermined>`.
