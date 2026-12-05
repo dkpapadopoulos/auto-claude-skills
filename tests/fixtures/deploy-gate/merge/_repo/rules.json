@@ -1,0 +1,1 @@
+[[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"do_not_enforce_on_create":false,"required_status_checks":[{"context":"probe/a"},{"context":"probe/b"}]},"ruleset_source_type":"Repository","ruleset_source":"dkpapadopoulos/acs-merge-status-probe","ruleset_id":28809810}]]

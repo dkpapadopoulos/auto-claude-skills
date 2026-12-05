@@ -189,6 +189,10 @@ if [ "$RELEASE" = "true" ] || [ -n "$POLICY_BASE" ]; then
     [ "$(awk -F': *' '$1=="substrate"{print $2; exit}' "$REL_VY")" = "local" ] \
         || _rel_fail ".verify.yml at the base ${POLICY_BASE} does not declare substrate: local"
     grep -qE '^[[:space:]]*-[[:space:]]*name:' "$REL_VY" || _rel_fail ".verify.yml at the base ${POLICY_BASE} declares no command"
+    # The record carries the passed/failed lists as comma-joined text, so a name with
+    # a comma could never be shown to pass: refuse before the gate runs (#462).
+    _REL_COMMA="$(awk '/^[[:space:]]*-[[:space:]]*name:/ { sub(/^[[:space:]]*-[[:space:]]*name:[[:space:]]*/, ""); if (index($0, ",")) { print; exit } }' "$REL_VY")"
+    [ -z "$_REL_COMMA" ] || _rel_fail "the command ${_REL_COMMA} declared in .verify.yml at the base ${POLICY_BASE} has a comma in its name, which a release record cannot carry; rename it on the base branch"
     _REL_DIRTY="$(_rel_status)" || _rel_fail "git status failed, so the tree cannot be shown clean"
     [ -z "$_REL_DIRTY" ] || _rel_fail "the working tree is not clean (tracked changes, or untracked files that are not ignored): $(printf '%s' "$_REL_DIRTY" | head -10 | tr '\n' ' ')- commit or remove them, or add them to .gitignore, then run again"
     REL_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

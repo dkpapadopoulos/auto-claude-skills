@@ -1,0 +1,10 @@
+query($owner:String!,$name:String!,$num:Int!){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$num){
+      state
+      mergeable
+      headRefOid
+      potentialMergeCommit{oid parents(first:3){totalCount nodes{oid}}}
+    }
+  }
+}

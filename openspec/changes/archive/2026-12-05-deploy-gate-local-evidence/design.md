@@ -108,6 +108,7 @@ Record, version 2:
   6. the declared set is non-empty and `passed` equals it as a set, with `failed` and `could_not_verify` empty;
   7. `gate_gaming_status` is exactly `clean`.
 - Local gate states: `passed` (all rules hold); `failed` (rules 1-5 hold, and a declared command failed or gate-gaming is `suspect`: the record is valid evidence of a failure); `missing` (no record, or any of rules 1-5 fails, or the gate is incomplete: `could_not_verify` non-empty, a declared name absent from all lists, gate-gaming `unverified`); `unavailable` (the record exists but cannot be read, or local HEAD cannot be read).
+  - **Correction (2026-12-05, `deploy-gate-hardening`):** as built and as specified, a local HEAD that cannot be read is `missing` ("this directory is not a git checkout"), with no run line, not `unavailable`. The sentence above is left as written; this note supersedes it.
 - The local gate joins the result ordering as one more requirement: failed > unavailable > missing > pending > skipped > passed. Local mode makes the effective set non-empty, so `unconfigured` cannot occur in local mode. A hosted `failed`, `unavailable` (including any discovery failure) or `pending` is never improved by local evidence.
 - The hosted half in local mode, when no hosted context is required or declared (the local-only repository this slice is for):
   - no checks reported: neutral; the local gate alone decides;

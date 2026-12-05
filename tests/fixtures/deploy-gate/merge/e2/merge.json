@@ -1,0 +1,1 @@
+{"data":{"repository":{"pullRequest":{"state":"OPEN","mergeable":"MERGEABLE","headRefOid":"366e129eb4c0ce80c509154bd6483a8d6f7f6ef1","potentialMergeCommit":{"oid":"cf37fc187f6cfbef02e447b837c147abf3a34a00","parents":{"totalCount":2,"nodes":[{"oid":"d191d796a0dbf366df3f659497d232131894f83d"},{"oid":"366e129eb4c0ce80c509154bd6483a8d6f7f6ef1"}]}}}}}}
