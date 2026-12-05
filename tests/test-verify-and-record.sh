@@ -634,6 +634,17 @@ _mkbase "${TEST_HOME}/r42d" 'printf "substrate: local\ncommands: []\n" > .verify
 _relrefuses "${TEST_HOME}/r42d" "T42 base declares no command" --release --policy-base "$RB"
 _mkbase "${TEST_HOME}/r42e" 'printf "substrate: local\ncommands:\n  - name: t\n    run: true\n" > .verify.yml && git rm -q --cached .release-policy.yml && rm .release-policy.yml'
 _relrefuses "${TEST_HOME}/r42e" "T42 base has no .release-policy.yml" --release --policy-base "$RB"
+# A declared name with a comma: the record carries passed/failed as comma-joined
+# text, so the run could never be shown to pass. Refused before the gate runs
+# (#462 hardening); measured before the fix, the writer ran it and wrote a record.
+_mkbase "${TEST_HOME}/r42h" 'printf "substrate: local\ncommands:\n  - name: unit,lint\n    run: true\n" > .verify.yml'
+_relrefuses "${TEST_HOME}/r42h" "T42 base declares a command name with a comma" --release --policy-base "$RB"
+assert_contains "T42 comma: names the command" "unit,lint" "$_rr_err"
+assert_contains "T42 comma: says why" "has a comma in its name, which a release record cannot carry" "$_rr_err"
+# ...and refused BEFORE the gate runs: the declared command would leave a marker.
+_mkbase "${TEST_HOME}/r42i" 'printf "substrate: local\ncommands:\n  - name: a,b\n    run: touch ran.marker\n" > .verify.yml'
+_relrefuses "${TEST_HOME}/r42i" "T42 comma refused before the gate" --release --policy-base "$RB"
+if [ -e "${TEST_HOME}/r42i/ran.marker" ]; then _record_fail "T42 comma: the gate never ran" "ran.marker exists"; else _record_pass "T42 comma: the gate never ran"; fi
 R42f="${TEST_HOME}/r42f"; rm -rf "$R42f"; mkdir -p "$R42f"
 ( cd "$R42f" && git init -q -b main . && git config user.email t@t && git config user.name t \
   && printf 'version: 1\n' > .release-policy.yml && printf 'substrate: local\ncommands:\n  - name: t\n    run: true\n' > .verify.yml \

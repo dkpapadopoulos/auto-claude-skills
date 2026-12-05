@@ -1,0 +1,1 @@
+{"data":{"repository":{"object":{"__typename":"Commit","oid":"96fb0946562c723e258b243e6e5121a933072562","statusCheckRollup":{"contexts":{"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":"MQ"},"nodes":[{"__typename":"StatusContext","id":"SC_kwDOWHtsI88AAAAOJGMpuQ","context":"probe/a","state":"SUCCESS"}]}}}}}}
