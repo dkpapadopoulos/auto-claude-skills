@@ -166,17 +166,37 @@ exit 99
 EOF
 chmod +x "${STUB}/gh"
 
+# date and wc stubs (#462 hardening). The helper reads the clock with `date -u +%s`
+# and the record's size with `wc -c`. STUB_NOW fixes the clock for one run (it
+# replaced the DEPLOY_GATE_NOW seam that shipped in the helper); STUB_DATE_RC makes
+# date exit non-zero after printing; STUB_WC_FAIL makes wc print a size and fail.
+# Anything else goes to the real tool, by the absolute path captured here.
+_REAL_DATE="$(command -v date)"; _REAL_WC="$(command -v wc)"
+cat > "${STUB}/date" <<EOF
+#!/bin/bash
+if [ -n "\${STUB_NOW:-}" ] && [ "\$*" = "-u +%s" ]; then printf '%s\n' "\$STUB_NOW"; exit "\${STUB_DATE_RC:-0}"; fi
+exec '${_REAL_DATE}' "\$@"
+EOF
+cat > "${STUB}/wc" <<EOF
+#!/bin/bash
+if [ -n "\${STUB_WC_FAIL:-}" ]; then echo 10; exit 1; fi
+exec '${_REAL_WC}' "\$@"
+EOF
+chmod +x "${STUB}/date" "${STUB}/wc"
+
 # The helper's contract is bash 3.2 (`#!/bin/bash` on macOS); a `bash` resolved
 # through PATH may be a newer Homebrew bash that never exercises it.
 BASH_BIN=/bin/bash
 [ -x "$BASH_BIN" ] || BASH_BIN="$(command -v bash)"
 
 # _run <case-dir> [helper args...] — sets OUT and RC. RUN_DIR (working directory),
-# RUN_HOME and RUN_NOW (the helper's DEPLOY_GATE_NOW clock seam) are optional.
+# RUN_HOME and RUN_NOW (the date stub's fixed clock) are optional; HELPER may be
+# overridden for one call (a mutant copy).
 _run() {
     local c="$1"; shift
     : > "$LOG"
-    OUT="$(cd "${RUN_DIR:-.}" && HOME="${RUN_HOME:-$HOME}" DEPLOY_GATE_NOW="${RUN_NOW:-}" STUB_LOG="$LOG" STUB_CASE="$c" \
+    OUT="$(cd "${RUN_DIR:-.}" && HOME="${RUN_HOME:-$HOME}" STUB_NOW="${RUN_NOW:-}" STUB_DATE_RC="${STUB_DATE_RC:-0}" \
+           STUB_WC_FAIL="${STUB_WC_FAIL:-}" STUB_LOG="$LOG" STUB_CASE="$c" \
            STUB_PR_RC="${STUB_PR_RC:-0}" STUB_PR_ERR="${STUB_PR_ERR:-}" \
            STUB_HEAD_RC="${STUB_HEAD_RC:-0}" STUB_HEAD_ERR="${STUB_HEAD_ERR:-}" \
            STUB_GQL_RC="${STUB_GQL_RC:-0}" STUB_GQL_ERR="${STUB_GQL_ERR:-}" \
@@ -1340,6 +1360,19 @@ _lgcase() {  # <casedir> <rollup.json|none> — PR 7 at LGH, base main at LGB
 _lrun() { RUN_DIR="${LGRUN_DIR:-$LGR}" RUN_HOME="$LGHOME" _run "$@"; }
 _tamper() { jq "$1" "$(LGREC)" > "${WORK}/x" && mv "${WORK}/x" "$(LGREC)"; }
 _lgline() { printf '%s\n' "$OUT" | grep "^$1" | head -1; }
+# _exec_runline <label> <case> — run the printed local-gate-run: line as printed, in
+# the checkout, then judge again (#462 hardening): a printed line must not be refused,
+# and the record it writes must pass. Not refusing alone would not show that.
+_exec_runline() {
+    local _l _rc
+    _l="$(_lgline 'local-gate-run:')"; _l="${_l#local-gate-run: }"
+    if [ -z "$_l" ]; then _record_fail "run line works ($1)" "no local-gate-run: line was printed"; return; fi
+    ( cd "$LGR" && HOME="$LGHOME" /bin/bash -c "$_l" ) > "${WORK}/rl.out" 2>&1 < /dev/null; _rc=$?
+    assert_equals "run line works ($1): exit 0" "0" "$_rc"
+    assert_contains "run line works ($1): the record is written" "release record written:" "$(cat "${WORK}/rl.out")"
+    _lrun "$2" 7
+    assert_equals "run line works ($1): the new record passes" "local-gate: passed" "$(_lgline 'local-gate:' | cut -d' ' -f1-2)"
+}
 
 _lgrepo "${WORK}/lg1" true
 _lgrecord
@@ -1403,6 +1436,19 @@ assert_equals "LG-missing: reason" "local-gate-reason: no release record for ${L
 assert_equals "LG-missing: run line" \
     "local-gate-run: bash '${PROJECT_ROOT}/scripts/verify-and-record.sh' --release --policy-base ${LGB}" "$(_lgline 'local-gate-run:')"
 assert_contains "LG-missing: reason line" "reason: the local gate has no eligible release record" "$OUT"
+_exec_runline "no record" "${WORK}/lgc-none"
+mv "${WORK}/rec.saved" "$(LGREC)"
+
+# The base tip already contains the PR head (merged or fast-forwarded): the writer
+# refuses a policy base at or after HEAD, so no run line (#462 hardening).
+mkdir -p "${WORK}/lgc-headtip"; cp "${WORK}/lgc-none/"*.json "${WORK}/lgc-headtip/"
+jq --arg t "$LGH" '.data.repository.ref.target.oid = $t' "${WORK}/lgc-none/policy.json" > "${WORK}/lgc-headtip/policy.json"
+_relpol "${WORK}/lgc-headtip" "$LGPOL" same "$(git -C "$LGR" rev-parse "${LGH}:.verify.yml")"
+mv "$(LGREC)" "${WORK}/rec.saved"
+_lrun "${WORK}/lgc-headtip" 7
+assert_equals "LG-head-in-tip: missing" "result: missing" "$(_first)"
+assert_contains "LG-head-in-tip: says the tip contains the PR head" "already contains the PR head" "$(_lgline 'local-gate-reason:')"
+assert_equals "LG-head-in-tip: no run line" "" "$(_lgline 'local-gate-run:')"
 mv "${WORK}/rec.saved" "$(LGREC)"
 
 # The checkout must be at the PR head; otherwise no run line (it would test the wrong commit).
@@ -1467,6 +1513,29 @@ assert_equals "LG-base-unknown: missing" "result: missing" "$(_first)"
 assert_contains "LG-base-unknown: fetch the base" "local-gate-reason: main is at ${FAKETIP}, not the release run's base ${LGB}, and this clone cannot show that the run's base is an ancestor of it; fetch the base branch, then run deploy-gate again" "$OUT"
 assert_equals "LG-base-unknown: no run line" "" "$(_lgline 'local-gate-run:')"
 assert_equals "LG-base-unknown: no base-moved line" "" "$(_lgline 'local-gate-base-moved:')"
+# Any record state, while this clone lacks the tip: the writer would refuse that
+# tip, so no run line, and the reason says to fetch (#462 hardening).
+_tamper '.schema_version = 1'
+_lrun "${WORK}/lgc-fake" 7
+assert_contains "LG-tip-absent-bad-record: names the record rule" "local-gate-reason: the release record is not a version 2 release record" "$OUT"
+assert_contains "LG-tip-absent-bad-record: says to fetch" "this clone does not have main at ${FAKETIP}; fetch the base branch" "$(_lgline 'local-gate-reason:')"
+assert_equals "LG-tip-absent-bad-record: no run line" "" "$(_lgline 'local-gate-run:')"
+_restore
+# A shallow clone cannot show ancestry: the run's base (the tip's parent here) was
+# cut off, so "not an ancestor" would be a guess. It is reported as undetermined,
+# with advice to fetch more history, and no run line (#462 hardening).
+LGSH="${WORK}/lgsh"; rm -rf "$LGSH"
+git clone -q --depth 1 --no-single-branch "file://${LGR}" "$LGSH" >/dev/null 2>&1 && git -C "$LGSH" checkout -q feat >/dev/null 2>&1
+mkdir -p "${WORK}/lgc-shallow"; cp "${WORK}/lgc-none/"*.json "${WORK}/lgc-shallow/"
+jq --arg t "$NEWTIP" '.data.repository.ref.target.oid = $t' "${WORK}/lgc-none/policy.json" > "${WORK}/lgc-shallow/policy.json"
+_relpol "${WORK}/lgc-shallow" "$LGPOL" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
+assert_equals "LG-shallow: precondition (shallow, at the PR head, without the run's base)" "true ${LGH} no" \
+    "$(git -C "$LGSH" rev-parse --is-shallow-repository) $(git -C "$LGSH" rev-parse HEAD) $(git -C "$LGSH" cat-file -e "${LGB}^{commit}" 2>/dev/null && echo yes || echo no)"
+LGRUN_DIR="$LGSH" _lrun "${WORK}/lgc-shallow" 7
+assert_equals "LG-shallow: missing" "result: missing" "$(_first)"
+assert_contains "LG-shallow: says the clone is shallow" "this clone is shallow" "$(_lgline 'local-gate-reason:')"
+assert_not_contains "LG-shallow: does not claim non-ancestry" "is not an ancestor" "$(_lgline 'local-gate-reason:')"
+assert_equals "LG-shallow: no run line" "" "$(_lgline 'local-gate-run:')"
 # A record whose base is the PR head (or any commit that is not an ancestor of the tip).
 _tamper ".policy_base_sha = \"${LGH}\""
 _lrun "${WORK}/lgc-none" 7
@@ -1536,7 +1605,9 @@ assert_contains "LG-dirty-start: missing" "local-gate-reason: the release run di
 _restore
 
 # Timestamps.
-FIN="$(jq -r '.finished_at | fromdateiso8601' "$(LGREC)")"
+# TZ=UTC: jq 1.6 on macOS converts an hour late in a summer-time zone, and the
+# test's own clock arithmetic must not inherit the defect the helper no longer has.
+FIN="$(TZ=UTC jq -r '.finished_at | fromdateiso8601' "$(LGREC)")"
 RUN_NOW=$((FIN + 3600)) _lrun "${WORK}/lgc-none" 7
 assert_equals "LG-ts-age: exactly 60 minutes passes" "result: passed" "$(_first)"
 RUN_NOW=$((FIN + 3601)) _lrun "${WORK}/lgc-none" 7
@@ -1544,6 +1615,8 @@ assert_equals "LG-ts-age: 60 minutes and a second is missing" "result: missing" 
 assert_contains "LG-ts-age: names the limit" "local-gate-reason: the release record is older than 60 minutes" "$OUT"
 assert_equals "LG-ts-age: a stale record gets the run line" \
     "local-gate-run: bash '${PROJECT_ROOT}/scripts/verify-and-record.sh' --release --policy-base ${LGB}" "$(_lgline 'local-gate-run:')"
+_exec_runline "stale record" "${WORK}/lgc-none"
+_restore
 mkdir -p "${WORK}/lgc-age"; cp "${WORK}/lgc-none/"*.json "${WORK}/lgc-age/"
 _relpol "${WORK}/lgc-age" "$(printf '%s  max_age_minutes: 120\n' "$LGPOL")" same "$(git -C "$LGR" rev-parse "${LGB}:.verify.yml")"
 _tamper --arg x x '.'
@@ -1557,14 +1630,56 @@ _tamper '.started_at = "2099-01-01T00:00:00Z"'
 _lrun "${WORK}/lgc-none" 7
 assert_contains "LG-ts-order: start after finish" "local-gate-reason: the release record started after it finished" "$OUT"
 _restore
-for _ts in '2026-12-04T10:00:00.5Z' '2026-12-04T10:00:00+00:00' '2026-12-04 10:00:00Z' ''; do
+# Shapes and impossible values. A value that fails to parse used to throw and read
+# as "not valid JSON"; 2026-02-30 used to be read as 2026-03-02 and accepted
+# (measured on jq 1.6 and 1.8.2, #462 hardening).
+for _ts in '2026-12-04T10:00:00.5Z' '2026-12-04T10:00:00+00:00' '2026-12-04 10:00:00Z' '' \
+           '2026-13-01T10:00:00Z' '2026-00-10T10:00:00Z' '2026-01-00T10:00:00Z' '2026-02-29T10:00:00Z' \
+           '2026-04-31T10:00:00Z' '2026-12-04T24:00:00Z' '2026-12-04T10:60:00Z' '2026-12-04T10:00:60Z' '1969-12-31T23:59:59Z'; do
     _tamper ".finished_at = \"${_ts}\""
     _lrun "${WORK}/lgc-none" 7
-    assert_contains "LG-ts-format: '${_ts}' is refused" "local-gate-reason: the release record's times are not UTC timestamps" "$OUT"
+    assert_equals "LG-ts-format: '${_ts}' is missing" "local-gate: missing" "$(_lgline 'local-gate:' | cut -d' ' -f1-2)"
+    assert_contains "LG-ts-format: '${_ts}' is refused" "local-gate-reason: the release record's times are not valid UTC timestamps" "$OUT"
     _restore
 done
+# An impossible date the C library would normalise, judged at a clock where its
+# normalised value would be fresh: still refused.
+_tamper '.started_at = "2026-02-30T09:00:00Z" | .finished_at = "2026-02-30T10:00:00Z"'
+RUN_NOW=1772447400 _lrun "${WORK}/lgc-none" 7
+assert_contains "LG-ts-feb30: refused even where it would be fresh" "local-gate-reason: the release record's times are not valid UTC timestamps" "$OUT"
+_restore
+# Controls: a real leap day, the epoch itself and the end of 9999 are valid.
+for _pair in '2028-02-29T10:00:00Z 1835431200' '1970-01-01T00:00:00Z 0' '9999-12-31T23:59:59Z 253402300799'; do
+    set -- $_pair
+    _tamper ".started_at = \"$1\" | .finished_at = \"$1\""
+    RUN_NOW="$2" _lrun "${WORK}/lgc-none" 7
+    assert_equals "LG-ts-valid: $1 is a valid time" "local-gate: passed" "$(_lgline 'local-gate:' | cut -d' ' -f1-2)"
+    _restore
+done
+# The judge reads times without the host's time zone: jq 1.6 on macOS reads them an
+# hour late in a zone on summer time (measured, Pacific/Auckland in December), so a
+# fresh record read as "finished in the future".
+FINNOW="$(TZ=UTC jq -r '.finished_at | fromdateiso8601' "$(LGREC)")"
+export TZ=Pacific/Auckland
+RUN_NOW="$FINNOW" _lrun "${WORK}/lgc-none" 7
+unset TZ
+assert_equals "LG-ts-tz: a record judged at its own finish passes in a summer-time zone" "local-gate: passed" "$(_lgline 'local-gate:' | cut -d' ' -f1-2)"
+
+# The clock is the system's (#462 hardening): DEPLOY_GATE_NOW no longer exists, and
+# a clock that cannot be read is named, not reported as a bad record.
+export DEPLOY_GATE_NOW=$((FIN + 999999))
+_lrun "${WORK}/lgc-none" 7
+unset DEPLOY_GATE_NOW
+assert_equals "LG-clock: DEPLOY_GATE_NOW is ignored" "result: passed" "$(_first)"
 RUN_NOW=abc _lrun "${WORK}/lgc-none" 7
-assert_equals "the clock seam takes digits only" "result: passed" "$(_first)"
+assert_equals "LG-clock: a clock that is not digits is unavailable" "result: unavailable" "$(_first)"
+assert_equals "LG-clock: says the clock could not be read" "local-gate-reason: the clock could not be read" "$(_lgline 'local-gate-reason:')"
+STUB_DATE_RC=1 RUN_NOW="$FIN" _lrun "${WORK}/lgc-none" 7
+assert_equals "LG-clock: a date that fails after printing digits is unavailable" "result: unavailable" "$(_first)"
+assert_equals "LG-clock: failing date: says the clock could not be read" "local-gate-reason: the clock could not be read" "$(_lgline 'local-gate-reason:')"
+STUB_WC_FAIL=1 _lrun "${WORK}/lgc-none" 7
+assert_equals "LG-size: a size that cannot be measured is unavailable" "result: unavailable" "$(_first)"
+assert_equals "LG-size: says so" "local-gate-reason: the size of the release record could not be measured" "$(_lgline 'local-gate-reason:')"
 
 # Record content.
 while IFS='|' read -r _what _jq _want _why; do
@@ -1591,6 +1706,18 @@ wrong type|.passed = "tests"|unavailable|the release record could not be read: p
 missing field|del(.verify_yml_blob)|unavailable|the release record could not be read: verify_yml_blob has the wrong type
 TABLE
 
+# A declared name with a comma: the writer carries the passed and failed lists as
+# comma-joined text, so such a name can never be shown to pass. The record is what
+# the writer wrote before it refused such names (#462 hardening): named, no run line.
+_tamper '. + {declared: ["unit,lint"], passed: ["unit", "lint"]}'
+_lrun "${WORK}/lgc-none" 7
+assert_equals "LG-comma: missing" "result: missing" "$(_first)"
+assert_equals "LG-comma: names the command and the remedy" \
+    "local-gate-reason: the declared command unit,lint has a comma in its name, which a release record cannot carry; rename it in .verify.yml on main" \
+    "$(_lgline 'local-gate-reason:')"
+assert_equals "LG-comma: no run line (the writer refuses such a name)" "" "$(_lgline 'local-gate-run:')"
+_restore
+
 # Unreadable records are unavailable, never passed.
 _garbage() {  # <label> — the record is already replaced
     _lrun "${WORK}/lgc-none" 7
@@ -1599,12 +1726,36 @@ _garbage() {  # <label> — the record is already replaced
     _restore
 }
 { cat "${WORK}/rec.good"; cat "${WORK}/rec.good"; } > "$(LGREC)"; _garbage "two objects"
+assert_equals "LG-garbage two objects: reason" "local-gate-reason: the release record could not be read: it is not exactly one JSON object" "$(_lgline 'local-gate-reason:')"
 printf '"text"\n' > "$(LGREC)"; _garbage "a string"
+: > "$(LGREC)"; _garbage "an empty file"
+assert_equals "LG-garbage empty: reason" "local-gate-reason: the release record could not be read: it is not exactly one JSON object" "$(_lgline 'local-gate-reason:')"
 printf '{"schema_version":2,' > "$(LGREC)"; _garbage "truncated"
+assert_equals "LG-garbage truncated: only a parse failure says not valid JSON" "local-gate-reason: the release record could not be read: it is not valid JSON" "$(_lgline 'local-gate-reason:')"
 rm -f "$(LGREC)"; ln -s "${WORK}/rec.good" "$(LGREC)"; _garbage "a symlink"
 rm -f "$(LGREC)"; mkdir "$(LGREC)"; _lrun "${WORK}/lgc-none" 7
 assert_equals "LG-garbage a directory: unavailable" "result: unavailable" "$(_first)"; rmdir "$(LGREC)"; _restore
 jq --arg pad "$(head -c 65600 /dev/zero | tr '\0' 'a')" '. + {pad: $pad}' "${WORK}/rec.good" > "$(LGREC)"; _garbage "over 64 KB"
+
+# Whether the local gate counts comes from the base's policy, not from what the
+# judge returned (#462 hardening). A judge (here a mutant copy beside a copy of the
+# helper) that returns no state or an unknown one, or fails, makes the result
+# unavailable: it never drops the local gate or passes it.
+MUT="${WORK}/mut/skills/deploy-gate/scripts"; mkdir -p "$MUT"
+cp "${PROJECT_ROOT}/skills/deploy-gate/scripts/reported-checks.sh" "${PROJECT_ROOT}/skills/deploy-gate/scripts/release-policy.jq" "$MUT/"
+_n_judge=0
+while IFS='|' read -r _what _prog _why; do
+    _n_judge=$((_n_judge + 1))
+    printf '%s\n' "$_prog" > "${MUT}/local-gate.jq"
+    HELPER="${MUT}/reported-checks.sh" _lrun "${WORK}/lgc-none" 7
+    assert_equals "LG-judge ${_what}: unavailable" "result: unavailable" "$(_first)"
+    assert_equals "LG-judge ${_what}: reason" "local-gate-reason: ${_why}" "$(_lgline 'local-gate-reason:')"
+done <<'TABLE'
+no state|{state: null}|the local gate returned no recognised state
+unknown state|{state: "weird", reason: null}|the local gate returned no recognised state
+fails|error("boom")|the release record could not be judged
+TABLE
+assert_equals "LG-judge: every mutant ran" "3" "$_n_judge"
 
 # The helper finds local-gate.jq beside itself, and under zsh too.
 _restore

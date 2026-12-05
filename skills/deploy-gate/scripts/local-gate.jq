@@ -10,8 +10,12 @@
 #   --arg rpb   the base tip's .release-policy.yml blob id
 #   --arg tip   the base tip SHA;  --arg base  the base branch name
 #   --arg baserel  how the record's policy base relates to the tip in this clone:
-#               same | ancestor | stale | not | unknown | "" (no readable base)
+#               same | ancestor | stale | not | unknown | undetermined | ""
+#               (unknown: the tip is not here; undetermined: a shallow clone, or a
+#               failed ancestry query, cannot show it; "": no readable base)
 #   --arg tiphere  yes | no: whether this clone has the tip
+#   --arg headintip  yes | no: whether the tip already contains HEAD (the PR head)
+#   --arg shallow  "true" when this clone is shallow
 #   --arg mbrec / --arg mbtip  merge base of HEAD with the record's base / the tip
 #               (set when baserel is ancestor or stale)
 #   --argjson max  max_age_minutes;  --argjson now  the clock, epoch seconds
@@ -20,7 +24,8 @@
 #          show_run: bool}
 #
 # The rules are the design's, checked in order, and `reason` names the first that
-# fails (openspec/changes/deploy-gate-local-evidence/design.md, section 3):
+# fails (openspec/changes/archive/2026-12-05-deploy-gate-local-evidence/design.md,
+# section 3; hardened in openspec/changes/deploy-gate-hardening):
 #   1. one JSON object: schema 2, purpose release, full declared gate, verify-yml
 #   2. candidate == PR head == local HEAD == HEAD at the end of the run
 #   3. the record's base is today's tip, or an ancestor of it that gives the same
@@ -37,7 +42,26 @@
 
 def txt: if type == "string" then strip | .[0:120] else "?" end;
 def sha: type == "string" and test("\\A[0-9a-f]{40}\\z");
-def utc: type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z");
+# Epoch seconds of a strict YYYY-MM-DDTHH:MM:SSZ time, or null when it is not one or
+# names no real moment from 1970 to 9999. Computed here (days from civil), never with
+# fromdateiso8601: that accepts 2026-02-30 as 2 March (jq 1.6 and 1.8.2), and jq 1.6
+# on macOS reads it an hour late when the host time zone is on summer time.
+def utc_epoch:
+  if type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z") then
+    (.[0:4] | tonumber) as $y | (.[5:7] | tonumber) as $m | (.[8:10] | tonumber) as $d
+    | (.[11:13] | tonumber) as $hh | (.[14:16] | tonumber) as $mi | (.[17:19] | tonumber) as $ss
+    | (if $m == 2 then (if $y % 4 == 0 and ($y % 100 != 0 or $y % 400 == 0) then 29 else 28 end)
+       elif $m == 4 or $m == 6 or $m == 9 or $m == 11 then 30 else 31 end) as $dim
+    | if $y < 1970 or $m < 1 or $m > 12 or $d < 1 or $d > $dim or $hh > 23 or $mi > 59 or $ss > 59 then null
+      else
+        (if $m <= 2 then $y - 1 else $y end) as $yy
+        | ($yy / 400 | floor) as $era
+        | ($yy - $era * 400) as $yoe
+        | ((153 * (if $m > 2 then $m - 3 else $m + 9 end) + 2) / 5 | floor) as $mp
+        | ($yoe * 365 + ($yoe / 4 | floor) - ($yoe / 100 | floor) + $mp + $d - 1) as $doe
+        | ($era * 146097 + $doe - 719468) * 86400 + $hh * 3600 + $mi * 60 + $ss
+      end
+  else null end;
 def names: type == "array" and all(.[]; type == "string");
 def list: map(txt) | join(" ");
 def r($state; $why): {state: $state, reason: $why};
@@ -72,6 +96,8 @@ def minus($b): [.[] | select(. as $x | ($b | any(.[]; . == $x)) | not)];
       | {base_moved: ($moved and $baserel == "ancestor"), finished_at: ($rec.finished_at | txt), policy_base: $rec.policy_base_sha} as $meta
       | (if $rec.candidate_sha != $head then r("missing"; "the release record is for \($rec.candidate_sha), not the PR head \($head)")
          elif $rec.head_after != $rec.candidate_sha then r("missing"; "HEAD moved during the release run (\($rec.candidate_sha) -> \($rec.head_after)); run it again on a settled HEAD")
+         elif $moved and $baserel == "undetermined" then
+           r("missing"; "\(if $shallow == "true" then "this clone is shallow, so it" else "git" end) cannot show whether the release run's base \($rec.policy_base_sha) is an ancestor of \($base | txt) at \($tip); fetch more history of \($base | txt) (for example git fetch --unshallow <remote>), then run deploy-gate again") + {show_run: false}
          elif $moved and $baserel == "unknown" then
            r("missing"; "\($base | txt) is at \($tip), not the release run's base \($rec.policy_base_sha), and this clone cannot show that the run's base is an ancestor of it; fetch the base branch, then run deploy-gate again") + {show_run: false}
          elif $moved and $baserel == "stale" then
@@ -83,12 +109,15 @@ def minus($b): [.[] | select(. as $x | ($b | any(.[]; . == $x)) | not)];
          elif $rec.tree_clean_start != true then r("missing"; "the release run did not start from a clean tree")
          elif $rec.tree_clean_end != true then
            r("missing"; "the release run left the tree dirty: \($rec.dirty_end_paths | .[0:20] | list); add them to .gitignore (or stop the gate leaving them), then run the release again")
-         elif ($rec.started_at | utc | not) or ($rec.finished_at | utc | not) then r("missing"; "the release record's times are not UTC timestamps (YYYY-MM-DDTHH:MM:SSZ)")
-         elif ($rec.started_at | fromdateiso8601) > ($rec.finished_at | fromdateiso8601) then r("missing"; "the release record started after it finished")
-         elif ($rec.finished_at | fromdateiso8601) > $now then r("missing"; "the release record finished in the future (\($rec.finished_at)); check the clock and run the release again")
-         elif $now - ($rec.finished_at | fromdateiso8601) > $max * 60 then r("missing"; "the release record is older than \($max) minutes (finished \($rec.finished_at)); run the release again")
+         elif ($rec.started_at | utc_epoch) == null or ($rec.finished_at | utc_epoch) == null then
+           r("missing"; "the release record's times are not valid UTC timestamps (YYYY-MM-DDTHH:MM:SSZ, a real date from 1970)")
+         elif ($rec.started_at | utc_epoch) > ($rec.finished_at | utc_epoch) then r("missing"; "the release record started after it finished")
+         elif ($rec.finished_at | utc_epoch) > $now then r("missing"; "the release record finished in the future (\($rec.finished_at)); check the clock and run the release again")
+         elif $now - ($rec.finished_at | utc_epoch) > $max * 60 then r("missing"; "the release record is older than \($max) minutes (finished \($rec.finished_at)); run the release again")
          elif ($rec.failed | length) > 0 then r("failed"; "declared commands failed: \($rec.failed | list)")
          elif $rec.gate_gaming_status == "suspect" then r("failed"; "the gate-gaming check found weakened tests (suspect)")
+         elif ($rec.declared | any(.[]; contains(","))) then
+           r("missing"; "the declared command \([$rec.declared[] | select(contains(","))][0] | txt) has a comma in its name, which a release record cannot carry; rename it in .verify.yml on \($base | txt)") + {show_run: false}
          elif ($rec.declared | length) == 0 then r("missing"; "the record declares no command")
          elif ($rec.could_not_verify | length) > 0 then r("missing"; "the gate did not complete: could not verify \($rec.could_not_verify | list)")
          elif ($rec.declared | minus($rec.passed) | length) > 0 then r("missing"; "declared commands without a pass: \($rec.declared | minus($rec.passed) | list)")
@@ -100,7 +129,17 @@ def minus($b): [.[] | select(. as $x | ($b | any(.[]; . == $x)) | not)];
     end
   end
 # The writer command is offered for every missing state it can fix: not for a wrong
-# checkout, a tip with no .verify.yml, or a base this clone has not fetched.
-| {state, reason: (.reason // null), base_moved: (.base_moved // false), finished_at: (.finished_at // null),
-   policy_base: (.policy_base // null),
-   show_run: (if has("show_run") then .show_run else .state == "missing" end)}
+# checkout, a tip with no .verify.yml, a base this clone has not fetched or cannot
+# trace (shallow), or a comma in a command name. Two more are checked here, for every
+# record state (#462 hardening): a tip this clone lacks (the writer refuses a base it
+# does not have) and a tip that already contains the PR head (the writer refuses a
+# policy base that contains HEAD). The reason then says why no run is offered.
+| (if has("show_run") then .show_run else .state == "missing" end) as $sr
+| (if $sr and $tiphere != "yes" then
+     {show: false, why: "this clone does not have \($base | txt) at \($tip); fetch the base branch, then run deploy-gate again"}
+   elif $sr and $headintip == "yes" then
+     {show: false, why: "\($base | txt) at \($tip) already contains the PR head, and the writer refuses a policy base that contains HEAD, so no release run can be made against it"}
+   else {show: $sr, why: null} end) as $run
+| {state, reason: (if $run.why == null then (.reason // null) else "\(.reason // "no release run is possible"); \($run.why)" end),
+   base_moved: (.base_moved // false), finished_at: (.finished_at // null),
+   policy_base: (.policy_base // null), show_run: $run.show}

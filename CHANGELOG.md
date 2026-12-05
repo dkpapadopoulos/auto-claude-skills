@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`deploy-gate` local-gate hardening** (#462, after the fifth slice; `skills/deploy-gate/scripts/reported-checks.sh`, `local-gate.jq`, `skills/deploy-gate/SKILL.md`, `scripts/verify-and-record.sh`; openspec `deploy-gate-hardening`). Closes the eight minors deferred in #472.
+  - **Dates:** the judge computes epoch seconds itself. `fromdateiso8601` accepted `2026-02-30` as 2 March (jq 1.6 and 1.8.2). On macOS, jq 1.6 read every time an hour late in a summer-time zone, so a fresh record read as "finished in the future".
+  - **Reasons:** only a record that does not parse reads "not valid JSON". An unreadable clock or size, and a record that cannot be judged, are named. One private copy of the record is measured, parsed and judged.
+  - **Local mode comes from the base policy**, not from the judge's output: a judge result outside the four states is `unavailable`.
+  - **`DEPLOY_GATE_NOW` is removed** from the helper; the tests stub `date`.
+  - **A comma in a `.verify.yml` command name** is refused by the release writer before the gate runs, and named by the judge.
+  - **The run line is no longer printed** where the writer would refuse or a rerun cannot help:
+    - a tip this clone lacks, whatever the record;
+    - a tip that already contains the PR head;
+    - a comma in a command name;
+    - a shallow clone that cannot show ancestry, now "undetermined" rather than "not an ancestor".
+  - **Skill text:** the agent waits for the writer run to exit, not for the record file, and stops on a non-zero exit.
 - **`deploy-gate` reads a repository release policy from the base branch tip and no longer passes vacuously** (#462, fourth slice; `skills/deploy-gate/scripts/reported-checks.sh`, new `skills/deploy-gate/scripts/release-policy.jq`, `skills/deploy-gate/SKILL.md`; openspec `deploy-gate-release-policy`). Before this, a head whose checks all passed with nothing required read as `passed`, and a repository could not declare the checks a release needs.
   - **`.release-policy.yml`:** `version: 1` with `checks.additional: [{context, app_id}]`. An `app_id` of null accepts any source and must be stated explicitly.
     - The file is read from the base branch tip, pinned to the commit the base ref returned, and that SHA is printed. It is never read from the PR head or the merge base.

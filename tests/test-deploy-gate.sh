@@ -108,7 +108,13 @@ assert_not_contains "no gh call at all in the override example" "gh " "$override
 
 section "deploy-gate local release evidence (#462 slice 5)"
 assert_contains "the writer flag is named" "verify-and-record.sh --release --policy-base" "$content"
-assert_contains "wait on the rewritten file"      "wait until the record file is rewritten (its \`finished_at\` changes), not for the process" "$content"
+# #462 hardening: the writer can refuse at once and write nothing, so waiting for
+# the record file could wait forever; the agent waits for the run to exit instead.
+assert_not_contains "no wait on the record file"  "wait until the record file is rewritten" "$content"
+assert_contains "wait for the run to exit"        "Wait for that run to exit, never for the record file" "$content"
+assert_contains "a non-zero exit stops"           "Any other exit is a refusal or a failed run: report its output and stop." "$content"
+assert_contains "comma names are refused"         "A command name in \`.verify.yml\` must not contain a comma" "$content"
+assert_contains "shallow clones are named"        "In a shallow clone" "$content"
 assert_contains "consistency, not authenticity"   "evidence consistency, not authenticity" "$content"
 assert_contains "untracked artifacts remedy"      "add them to .gitignore" "$content"
 assert_contains "report local lines verbatim"     "Report the \`local-gate:\` and \`local-gate-reason:\` lines verbatim" "$content"

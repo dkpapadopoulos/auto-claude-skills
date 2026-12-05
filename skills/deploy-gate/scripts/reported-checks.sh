@@ -516,51 +516,90 @@ LG_REC=""; LG_RUN=""
 if [ "$(jq -r '.mode' "${TMPD}/relpol.json" 2>/dev/null)" = "local" ]; then
     [ -r "$LG_JQ" ] || _unavailable "local-gate.jq is missing next to this script; reinstall the plugin"
     LG_REC="${HOME}/.claude/.skill-release-evidence-${SHA}.json"
+    # One private copy is measured, parsed and judged, so the bytes cannot change
+    # between those steps. A step that cannot run is named here, and the judge is not
+    # run (#462 hardening: every such failure used to read "not valid JSON").
+    LG_COPY="${TMPD}/record.json"
+    LG_FAIL=""
     if [ -L "$LG_REC" ]; then LG_KIND=symlink
     elif [ ! -e "$LG_REC" ]; then LG_KIND=none
     elif [ ! -f "$LG_REC" ]; then LG_KIND=notfile
-    elif [ "$(wc -c < "$LG_REC" | tr -d ' ')" -gt 65536 ]; then LG_KIND=big
-    else LG_KIND=ok
+    elif ! cp "$LG_REC" "$LG_COPY" 2>/dev/null; then LG_KIND=unread; LG_FAIL="the release record could not be copied for reading"
+    elif ! LG_SIZE="$(wc -c < "$LG_COPY" 2>/dev/null)"; then LG_KIND=unread; LG_FAIL="the size of the release record could not be measured"
+    else
+        LG_SIZE="${LG_SIZE//[[:space:]]/}"
+        case "$LG_SIZE" in
+            ''|*[!0-9]*) LG_KIND=unread; LG_FAIL="the size of the release record could not be measured" ;;
+            *) if [ "${#LG_SIZE}" -gt 9 ] || [ "$LG_SIZE" -gt 65536 ]; then LG_KIND=big; else LG_KIND=ok; fi ;;
+        esac
+    fi
+    if [ -z "$LG_FAIL" ] && [ "$LG_KIND" = "ok" ] && ! jq -s 'length' "$LG_COPY" >/dev/null 2>&1; then
+        LG_FAIL="the release record could not be read: it is not valid JSON"
     fi
     LG_LOCAL="$(git rev-parse --verify --quiet HEAD 2>/dev/null)" || LG_LOCAL=""
-    case "${DEPLOY_GATE_NOW:-}" in
-        ''|*[!0-9]*) LG_NOW="$(date -u +%s)" ;;
-        *) LG_NOW="$DEPLOY_GATE_NOW" ;;   # test seam: a fixed clock, digits only
+    # The system clock, checked by exit status and shape. No environment variable
+    # sets it: tests put a date stub on PATH instead.
+    LG_NOW="$(date -u +%s 2>/dev/null)" || LG_NOW=""
+    case "$LG_NOW" in
+        ''|*[!0-9]*) LG_FAIL="${LG_FAIL:-the clock could not be read}" ;;
+        *) [ "${#LG_NOW}" -le 12 ] || LG_FAIL="${LG_FAIL:-the clock could not be read}" ;;
     esac
-    LG_IN=/dev/null; [ "$LG_KIND" = "ok" ] && LG_IN="$LG_REC"
+    LG_IN=/dev/null; [ "$LG_KIND" = "ok" ] && LG_IN="$LG_COPY"
+    LG_SHALLOW="$(git rev-parse --is-shallow-repository 2>/dev/null)" || LG_SHALLOW=""
     # How the record's base relates to today's tip, from this clone's history: the
     # tip itself; an ancestor of it whose gate-gaming start (merge base with HEAD) is
     # the one the tip gives; stale (an ancestor older than the branch point: its
     # gate-gaming diff would include the base's own later commits); not an ancestor
     # (a missing base included: fetching cannot supply it); or unknown (the tip is
     # not in this clone, or a merge base could not be computed). Only an ancestor
-    # reads as "moved". Every git failure lands on not, unknown or missing.
+    # reads as "moved". In a shallow clone a missing base or a negative answer may
+    # only mean cut history, and a failed ancestry query (exit other than 1) answers
+    # nothing: both are undetermined, never "not an ancestor".
     LG_TIPHERE=no
     [ -n "$LG_LOCAL" ] && git cat-file -e "${TIP}^{commit}" 2>/dev/null && LG_TIPHERE=yes
+    # A tip that already contains the PR head: the writer refuses that base.
+    LG_HEADINTIP=no
+    [ "$LG_TIPHERE" = "yes" ] && [ "$LG_LOCAL" = "$SHA" ] && git merge-base --is-ancestor HEAD "$TIP" 2>/dev/null && LG_HEADINTIP=yes
     LG_BASEREL=""; LG_MBREC=""; LG_MBTIP=""
-    if [ "$LG_KIND" = "ok" ]; then
+    if [ -z "$LG_FAIL" ] && [ "$LG_KIND" = "ok" ]; then
         LG_PB="$(jq -rs 'if length == 1 and (.[0] | type) == "object" and (.[0].policy_base_sha | type) == "string"
-                         and (.[0].policy_base_sha | test("\\A[0-9a-f]{40}\\z")) then .[0].policy_base_sha else "" end' "$LG_REC" 2>/dev/null)" || LG_PB=""
+                         and (.[0].policy_base_sha | test("\\A[0-9a-f]{40}\\z")) then .[0].policy_base_sha else "" end' "$LG_COPY" 2>/dev/null)" || LG_PB=""
         if [ -z "$LG_PB" ]; then :
         elif [ "$LG_PB" = "$TIP" ]; then LG_BASEREL=same
         elif [ "$LG_TIPHERE" != "yes" ]; then LG_BASEREL=unknown
-        elif ! git cat-file -e "${LG_PB}^{commit}" 2>/dev/null; then LG_BASEREL=not
-        elif ! git merge-base --is-ancestor "$LG_PB" "$TIP" 2>/dev/null; then LG_BASEREL=not
+        elif ! git cat-file -e "${LG_PB}^{commit}" 2>/dev/null; then
+            if [ "$LG_SHALLOW" = "true" ]; then LG_BASEREL=undetermined; else LG_BASEREL=not; fi
         else
-            LG_MBREC="$(git merge-base "$LG_PB" HEAD 2>/dev/null)" || LG_MBREC=""
-            LG_MBTIP="$(git merge-base "$TIP" HEAD 2>/dev/null)" || LG_MBTIP=""
-            if [ -z "$LG_MBREC" ] || [ -z "$LG_MBTIP" ]; then LG_BASEREL=unknown
-            elif [ "$LG_MBREC" != "$LG_MBTIP" ]; then LG_BASEREL=stale
-            else LG_BASEREL=ancestor
+            git merge-base --is-ancestor "$LG_PB" "$TIP" 2>/dev/null; LG_ANC=$?
+            if [ "$LG_ANC" -eq 1 ] && [ "$LG_SHALLOW" != "true" ]; then LG_BASEREL=not
+            elif [ "$LG_ANC" -ne 0 ]; then LG_BASEREL=undetermined
+            else
+                LG_MBREC="$(git merge-base "$LG_PB" HEAD 2>/dev/null)" || LG_MBREC=""
+                LG_MBTIP="$(git merge-base "$TIP" HEAD 2>/dev/null)" || LG_MBTIP=""
+                if [ -z "$LG_MBREC" ] || [ -z "$LG_MBTIP" ]; then
+                    if [ "$LG_SHALLOW" = "true" ]; then LG_BASEREL=undetermined; else LG_BASEREL=unknown; fi
+                elif [ "$LG_MBREC" != "$LG_MBTIP" ]; then LG_BASEREL=stale
+                else LG_BASEREL=ancestor
+                fi
             fi
         fi
     fi
-    jq -cs --arg kind "$LG_KIND" --arg head "$SHA" --arg local "$LG_LOCAL" --arg tip "$TIP" --arg base "$BASE" --arg baserel "$LG_BASEREL" \
-        --arg tiphere "$LG_TIPHERE" --arg mbrec "$LG_MBREC" --arg mbtip "$LG_MBTIP" \
-        --arg vy "$(jq -r '.verify_blob // ""' "${TMPD}/relpol.json")" --arg rpb "$(jq -r '.blob // ""' "${TMPD}/relpol.json")" \
-        --argjson max "$(jq -r '.max_age_minutes' "${TMPD}/relpol.json")" --argjson now "$LG_NOW" \
-        "${JQ_STRIP} $(cat "$LG_JQ")" "$LG_IN" > "${TMPD}/local.json" 2>/dev/null \
-        || jq -cn '{state: "unavailable", reason: "the release record could not be read: it is not valid JSON"}' > "${TMPD}/local.json"
+    if [ -n "$LG_FAIL" ]; then
+        jq -cn --arg r "$LG_FAIL" '{state: "unavailable", reason: $r}' > "${TMPD}/local.json"
+    else
+        jq -cs --arg kind "$LG_KIND" --arg head "$SHA" --arg local "$LG_LOCAL" --arg tip "$TIP" --arg base "$BASE" --arg baserel "$LG_BASEREL" \
+            --arg tiphere "$LG_TIPHERE" --arg headintip "$LG_HEADINTIP" --arg shallow "$LG_SHALLOW" --arg mbrec "$LG_MBREC" --arg mbtip "$LG_MBTIP" \
+            --arg vy "$(jq -r '.verify_blob // ""' "${TMPD}/relpol.json")" --arg rpb "$(jq -r '.blob // ""' "${TMPD}/relpol.json")" \
+            --argjson max "$(jq -r '.max_age_minutes' "${TMPD}/relpol.json")" --argjson now "$LG_NOW" \
+            "${JQ_STRIP} $(cat "$LG_JQ")" "$LG_IN" > "${TMPD}/local.json" 2>/dev/null \
+            || jq -cn '{state: "unavailable", reason: "the release record could not be judged"}' > "${TMPD}/local.json"
+    fi
+    # Only the four states are a verdict; anything else (no state, an unknown one, a
+    # stream of objects) is unavailable, so it can neither drop nor pass the gate.
+    jq -se 'length == 1 and (.[0] | type) == "object"
+            and (.[0].state == "passed" or .[0].state == "failed" or .[0].state == "missing" or .[0].state == "unavailable")' \
+        "${TMPD}/local.json" >/dev/null 2>&1 \
+        || jq -cn '{state: "unavailable", reason: "the local gate returned no recognised state"}' > "${TMPD}/local.json"
     # The command that writes the record, for the policy tip just read. The plugin
     # root is three directories above this script; single-quoted for pasting.
     LG_ROOT="$(cd "${RP_JQ%/*}/../../.." 2>/dev/null && pwd)" || LG_ROOT=""
@@ -677,14 +716,18 @@ REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg base "$BASE" --arg page
   # The local gate (fifth slice): one more requirement in local mode. When nothing
   # hosted is required, reported checks that passed, were skipped or are absent
   # are neutral; a failure, a pending check or an unrecognised value still blocks.
+  # Whether the local gate counts is decided by the base policy, never by the output
+  # of the judge (#462 hardening): in local mode a state outside the four is
+  # unavailable. (No apostrophes here: this program is a single-quoted shell string.)
   | ($local[0]) as $lg
-  | ($lg.state != null) as $lm
+  | ($rp.mode == "local") as $lm
+  | ($lm and (($lg.state // "") | oneof(["passed", "failed", "missing", "unavailable"]) | not)) as $lgbad
   | (if $inconsistent != "" then "unavailable"
      elif $reported == "failed" or ($rs | index("failed")) or $lg.state == "failed" then "failed"
-     elif $reported == "unavailable" or ($rs | index("source-unverified")) or ($rs | index("unknown")) or $lg.state == "unavailable" then "unavailable"
+     elif $reported == "unavailable" or ($rs | index("source-unverified")) or ($rs | index("unknown")) or $lg.state == "unavailable" or $lgbad then "unavailable"
      elif ($rs | index("missing")) or ($rs | index("source-mismatch")) or $lg.state == "missing" then "missing"
      elif $reported == "absent" and ($wf or $cs) then "missing"
-     elif $lm and $nothing and ($reported | oneof(["absent", "skipped", "passed"])) then "passed"
+     elif $lm and $nothing and $lg.state == "passed" and ($reported | oneof(["absent", "skipped", "passed"])) then "passed"
      elif $reported == "absent" then "unconfigured"
      elif $reported == "pending" or ($rs | index("pending")) then "pending"
      elif $reported == "passed" and $nothing then "unconfigured"
