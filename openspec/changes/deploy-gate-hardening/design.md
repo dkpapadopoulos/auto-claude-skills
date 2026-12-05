@@ -39,6 +39,21 @@ Codex's suggestions not taken:
 - `verify-and-record.sh --release`: refuses a base `.verify.yml` that declares a name containing a comma, before the clean-tree check.
 - `SKILL.md`: the background run's exit decides; a comma rule; a shallow-clone sentence.
 
+## Review of b212ef39 (Claude reviewer, fresh context)
+
+Verdict "with fixes"; no path to a false pass or to a run line on the wrong commit. Taken:
+
+- A comma name is now detected in the tip's own `.verify.yml` (`git show <tip>:.verify.yml`, with the writer's awk rule), so no run line is offered for any record state, or with no record. Before, only an otherwise eligible record reached the comma rule.
+- The classifier's guard (`$lm` from the policy, `$lgbad`) is pinned by a cell that disables the shell normalisation in a copy. It has its own `reason:` line.
+- The record is copied with `head -c 65537`, so a huge file is not copied whole before it is rejected.
+- "Undetermined" outside a shallow clone (a failed ancestry query) no longer suggests `--unshallow`.
+- New cells:
+  - a shallow clone where the base is present but the history to the tip is cut;
+  - the writer refusing a comma name before the gate runs, shown with a marker file.
+- The time-zone cell says it guards only jq 1.6 on macOS.
+
+Stated, not changed: a clock that cannot be read takes precedence over every other local reason (wrong checkout, symlink, size), because the state is `unavailable` either way. The failed-query (exit 2 or more) path is not exercised by a test.
+
 ## Tests
 
 Test-first, in `tests/test-deploy-gate-checks.sh`, `tests/test-deploy-gate.sh` and `tests/test-verify-and-record.sh`. Records still come from the real writer, tampered where a cell needs a shape. Each new cell was seen red before its fix. The jq 1.6 replay runs both deploy-gate files on macOS (the official 1.6 binary, checksum-verified) and on Ubuntu 22.04 (its packaged 1.6).

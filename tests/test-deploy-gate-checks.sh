@@ -1536,6 +1536,19 @@ assert_equals "LG-shallow: missing" "result: missing" "$(_first)"
 assert_contains "LG-shallow: says the clone is shallow" "this clone is shallow" "$(_lgline 'local-gate-reason:')"
 assert_not_contains "LG-shallow: does not claim non-ancestry" "is not an ancestor" "$(_lgline 'local-gate-reason:')"
 assert_equals "LG-shallow: no run line" "" "$(_lgline 'local-gate-run:')"
+# Shallow with the run's base present, but the history between it and the tip cut:
+# git answers "not an ancestor" (exit 1), which a shallow clone cannot trust (review
+# of b212ef39). The failed-query case (exit 2 or more) is not exercised here.
+LGSH2="${WORK}/lgsh2"; rm -rf "$LGSH2"
+git clone -q --depth 1 --branch main "file://${LGR}" "$LGSH2" >/dev/null 2>&1 \
+    && git -C "$LGSH2" fetch -q --depth 2 origin feat:feat >/dev/null 2>&1 && git -C "$LGSH2" checkout -q feat >/dev/null 2>&1
+git -C "$LGSH2" merge-base --is-ancestor "$LGB" "$NEWTIP" 2>/dev/null; _anc=$?
+assert_equals "LG-shallow-cut: precondition (shallow, at the PR head, base present, git says not an ancestor)" "true ${LGH} yes 1" \
+    "$(git -C "$LGSH2" rev-parse --is-shallow-repository) $(git -C "$LGSH2" rev-parse HEAD) $(git -C "$LGSH2" cat-file -e "${LGB}^{commit}" 2>/dev/null && echo yes || echo no) ${_anc}"
+LGRUN_DIR="$LGSH2" _lrun "${WORK}/lgc-shallow" 7
+assert_contains "LG-shallow-cut: says the clone is shallow" "this clone is shallow" "$(_lgline 'local-gate-reason:')"
+assert_not_contains "LG-shallow-cut: does not claim non-ancestry" "is not an ancestor" "$(_lgline 'local-gate-reason:')"
+assert_equals "LG-shallow-cut: no run line" "" "$(_lgline 'local-gate-run:')"
 # A record whose base is the PR head (or any commit that is not an ancestor of the tip).
 _tamper ".policy_base_sha = \"${LGH}\""
 _lrun "${WORK}/lgc-none" 7
@@ -1658,7 +1671,9 @@ for _pair in '2028-02-29T10:00:00Z 1835431200' '1970-01-01T00:00:00Z 0' '9999-12
 done
 # The judge reads times without the host's time zone: jq 1.6 on macOS reads them an
 # hour late in a zone on summer time (measured, Pacific/Auckland in December), so a
-# fresh record read as "finished in the future".
+# fresh record read as "finished in the future". This cell catches a revert ONLY under
+# jq 1.6 on macOS (jq 1.7+ and Linux jq 1.6 convert correctly); it was seen red there
+# against the old judge. On other jq versions it is a control, not a guard.
 FINNOW="$(TZ=UTC jq -r '.finished_at | fromdateiso8601' "$(LGREC)")"
 export TZ=Pacific/Auckland
 RUN_NOW="$FINNOW" _lrun "${WORK}/lgc-none" 7
@@ -1717,6 +1732,32 @@ assert_equals "LG-comma: names the command and the remedy" \
     "$(_lgline 'local-gate-reason:')"
 assert_equals "LG-comma: no run line (the writer refuses such a name)" "" "$(_lgline 'local-gate-run:')"
 _restore
+# A tip whose .verify.yml declares a comma name: the writer refuses that declaration,
+# so no run line is offered whatever the record's state, nor with no record (review
+# of b212ef39: a stale comma record still offered one).
+_save_lg="$LGR $LGB $LGH"
+LGC="${WORK}/lgcomma"; rm -rf "$LGC"; mkdir -p "$LGC"
+( cd "$LGC" && git init -q -b main . && git config user.email t@t && git config user.name t \
+  && printf 'substrate: local\ncommands:\n  - name: unit,lint\n    run: true\n' > .verify.yml \
+  && printf '%s' "$LGPOL" > .release-policy.yml && git add . && git commit -qm base \
+  && git checkout -q -b feat && echo y > f.txt && git add f.txt && git commit -qm feat ) >/dev/null 2>&1
+LGR="$LGC"; LGB="$(git -C "$LGC" rev-parse main)"; LGH="$(git -C "$LGC" rev-parse HEAD)"
+_lgcase "${WORK}/lgc-comma" none
+# The real record, rebound to this repository as the writer wrote such records
+# before it refused comma names.
+jq --arg h "$LGH" --arg b "$LGB" --arg vy "$(git -C "$LGC" rev-parse "${LGB}:.verify.yml")" \
+   --arg rp "$(jq -r .data.repository.base.oid "${WORK}/lgc-comma/file.json")" \
+   '. + {candidate_sha: $h, head_after: $h, policy_base_sha: $b, verify_yml_blob: $vy, release_policy_blob: $rp, declared: ["unit,lint"], passed: ["unit", "lint"]}' \
+   "${WORK}/rec.good" > "$(LGREC)"
+RUN_NOW=$((FIN + 3601)) _lrun "${WORK}/lgc-comma" 7
+assert_contains "LG-comma-tip stale record: the first failing rule is named" "local-gate-reason: the release record is older than 60 minutes" "$OUT"
+assert_contains "LG-comma-tip stale record: says the writer refuses the name" "the declared command unit,lint on main at ${LGB} has a comma in its name" "$OUT"
+assert_equals "LG-comma-tip stale record: no run line" "" "$(_lgline 'local-gate-run:')"
+rm -f "$(LGREC)"
+_lrun "${WORK}/lgc-comma" 7
+assert_contains "LG-comma-tip no record: names the comma" "has a comma in its name" "$(_lgline 'local-gate-reason:')"
+assert_equals "LG-comma-tip no record: no run line" "" "$(_lgline 'local-gate-run:')"
+set -- $_save_lg; LGR="$1"; LGB="$2"; LGH="$3"
 
 # Unreadable records are unavailable, never passed.
 _garbage() {  # <label> — the record is already replaced
@@ -1756,6 +1797,21 @@ unknown state|{state: "weird", reason: null}|the local gate returned no recognis
 fails|error("boom")|the release record could not be judged
 TABLE
 assert_equals "LG-judge: every mutant ran" "3" "$_n_judge"
+# The classifier's own guard, behind the shell's normalisation (review of b212ef39):
+# with that normalisation disabled in the copy, a judge that returns no state must
+# still make the result unavailable, with its own reason, never drop the local gate.
+_src="$(cat "${PROJECT_ROOT}/skills/deploy-gate/scripts/reported-checks.sh")"
+_pat="jq -se 'length == 1"
+_mut="${_src/"$_pat"/true || $_pat}"
+if [ "$_mut" = "$_src" ]; then
+    _record_fail "LG-classifier guard: mutant applied" "the normalisation line was not found"
+else
+    printf '%s\n' "$_mut" > "${MUT}/reported-checks.sh"
+    printf '%s\n' '{state: null}' > "${MUT}/local-gate.jq"
+    HELPER="${MUT}/reported-checks.sh" _lrun "${WORK}/lgc-none" 7
+    assert_equals "LG-classifier guard: no state is unavailable" "result: unavailable" "$(_first)"
+    assert_equals "LG-classifier guard: says why" "reason: the local gate returned no recognised state, so it cannot be dropped or passed" "$(_lgline 'reason:')"
+fi
 
 # The helper finds local-gate.jq beside itself, and under zsh too.
 _restore

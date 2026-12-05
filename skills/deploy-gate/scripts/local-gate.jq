@@ -16,6 +16,8 @@
 #   --arg tiphere  yes | no: whether this clone has the tip
 #   --arg headintip  yes | no: whether the tip already contains HEAD (the PR head)
 #   --arg shallow  "true" when this clone is shallow
+#   --arg vycomma  the first command name with a comma in the tip's .verify.yml, as
+#               this clone shows it, or "" (the writer refuses such a declaration)
 #   --arg mbrec / --arg mbtip  merge base of HEAD with the record's base / the tip
 #               (set when baserel is ancestor or stale)
 #   --argjson max  max_age_minutes;  --argjson now  the clock, epoch seconds
@@ -97,7 +99,11 @@ def minus($b): [.[] | select(. as $x | ($b | any(.[]; . == $x)) | not)];
       | (if $rec.candidate_sha != $head then r("missing"; "the release record is for \($rec.candidate_sha), not the PR head \($head)")
          elif $rec.head_after != $rec.candidate_sha then r("missing"; "HEAD moved during the release run (\($rec.candidate_sha) -> \($rec.head_after)); run it again on a settled HEAD")
          elif $moved and $baserel == "undetermined" then
-           r("missing"; "\(if $shallow == "true" then "this clone is shallow, so it" else "git" end) cannot show whether the release run's base \($rec.policy_base_sha) is an ancestor of \($base | txt) at \($tip); fetch more history of \($base | txt) (for example git fetch --unshallow <remote>), then run deploy-gate again") + {show_run: false}
+           (if $shallow == "true" then
+              r("missing"; "this clone is shallow, so it cannot show whether the release run's base \($rec.policy_base_sha) is an ancestor of \($base | txt) at \($tip); fetch more history of \($base | txt) (for example git fetch --unshallow <remote>), then run deploy-gate again")
+            else
+              r("missing"; "git could not determine whether the release run's base \($rec.policy_base_sha) is an ancestor of \($base | txt) at \($tip) (the ancestry query failed); check this clone (git fsck), then run deploy-gate again")
+            end) + {show_run: false}
          elif $moved and $baserel == "unknown" then
            r("missing"; "\($base | txt) is at \($tip), not the release run's base \($rec.policy_base_sha), and this clone cannot show that the run's base is an ancestor of it; fetch the base branch, then run deploy-gate again") + {show_run: false}
          elif $moved and $baserel == "stale" then
@@ -139,6 +145,8 @@ def minus($b): [.[] | select(. as $x | ($b | any(.[]; . == $x)) | not)];
      {show: false, why: "this clone does not have \($base | txt) at \($tip); fetch the base branch, then run deploy-gate again"}
    elif $sr and $headintip == "yes" then
      {show: false, why: "\($base | txt) at \($tip) already contains the PR head, and the writer refuses a policy base that contains HEAD, so no release run can be made against it"}
+   elif $sr and $vycomma != "" then
+     {show: false, why: "the declared command \($vycomma | txt) on \($base | txt) at \($tip) has a comma in its name, which a release record cannot carry, so the writer refuses it; rename it in .verify.yml on \($base | txt)"}
    else {show: $sr, why: null} end) as $run
 | {state, reason: (if $run.why == null then (.reason // null) else "\(.reason // "no release run is possible"); \($run.why)" end),
    base_moved: (.base_moved // false), finished_at: (.finished_at // null),

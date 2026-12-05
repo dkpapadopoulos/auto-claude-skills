@@ -524,7 +524,8 @@ if [ "$(jq -r '.mode' "${TMPD}/relpol.json" 2>/dev/null)" = "local" ]; then
     if [ -L "$LG_REC" ]; then LG_KIND=symlink
     elif [ ! -e "$LG_REC" ]; then LG_KIND=none
     elif [ ! -f "$LG_REC" ]; then LG_KIND=notfile
-    elif ! cp "$LG_REC" "$LG_COPY" 2>/dev/null; then LG_KIND=unread; LG_FAIL="the release record could not be copied for reading"
+    # At most one byte past the 64 KB limit is copied, so a huge file costs nothing.
+    elif ! head -c 65537 "$LG_REC" > "$LG_COPY" 2>/dev/null; then LG_KIND=unread; LG_FAIL="the release record could not be copied for reading"
     elif ! LG_SIZE="$(wc -c < "$LG_COPY" 2>/dev/null)"; then LG_KIND=unread; LG_FAIL="the size of the release record could not be measured"
     else
         LG_SIZE="${LG_SIZE//[[:space:]]/}"
@@ -560,6 +561,11 @@ if [ "$(jq -r '.mode' "${TMPD}/relpol.json" 2>/dev/null)" = "local" ]; then
     # A tip that already contains the PR head: the writer refuses that base.
     LG_HEADINTIP=no
     [ "$LG_TIPHERE" = "yes" ] && [ "$LG_LOCAL" = "$SHA" ] && git merge-base --is-ancestor HEAD "$TIP" 2>/dev/null && LG_HEADINTIP=yes
+    # A command name with a comma in the tip's .verify.yml, by the writer's own rule:
+    # the writer refuses that declaration, so no run line is offered, whatever the record.
+    LG_VYCOMMA=""
+    [ "$LG_TIPHERE" = "yes" ] && LG_VYCOMMA="$(git show "${TIP}:.verify.yml" 2>/dev/null \
+        | awk '/^[[:space:]]*-[[:space:]]*name:/ { sub(/^[[:space:]]*-[[:space:]]*name:[[:space:]]*/, ""); if (index($0, ",")) { print; exit } }')"
     LG_BASEREL=""; LG_MBREC=""; LG_MBTIP=""
     if [ -z "$LG_FAIL" ] && [ "$LG_KIND" = "ok" ]; then
         LG_PB="$(jq -rs 'if length == 1 and (.[0] | type) == "object" and (.[0].policy_base_sha | type) == "string"
@@ -588,7 +594,8 @@ if [ "$(jq -r '.mode' "${TMPD}/relpol.json" 2>/dev/null)" = "local" ]; then
         jq -cn --arg r "$LG_FAIL" '{state: "unavailable", reason: $r}' > "${TMPD}/local.json"
     else
         jq -cs --arg kind "$LG_KIND" --arg head "$SHA" --arg local "$LG_LOCAL" --arg tip "$TIP" --arg base "$BASE" --arg baserel "$LG_BASEREL" \
-            --arg tiphere "$LG_TIPHERE" --arg headintip "$LG_HEADINTIP" --arg shallow "$LG_SHALLOW" --arg mbrec "$LG_MBREC" --arg mbtip "$LG_MBTIP" \
+            --arg tiphere "$LG_TIPHERE" --arg headintip "$LG_HEADINTIP" --arg shallow "$LG_SHALLOW" --arg vycomma "$LG_VYCOMMA" \
+            --arg mbrec "$LG_MBREC" --arg mbtip "$LG_MBTIP" \
             --arg vy "$(jq -r '.verify_blob // ""' "${TMPD}/relpol.json")" --arg rpb "$(jq -r '.blob // ""' "${TMPD}/relpol.json")" \
             --argjson max "$(jq -r '.max_age_minutes' "${TMPD}/relpol.json")" --argjson now "$LG_NOW" \
             "${JQ_STRIP} $(cat "$LG_JQ")" "$LG_IN" > "${TMPD}/local.json" 2>/dev/null \
@@ -766,6 +773,7 @@ REPORT="$(jq -rs --arg sha "$SHA" --arg num "$NUM" --arg base "$BASE" --arg page
      elif $result == "missing" then "reason: a required-workflow or code-scanning rule applies to the base branch, but nothing reported on the head commit"
      elif $result == "unavailable" and $reported == "unavailable" then "reason: a reported check has a type or value this script does not recognise"
      elif $result == "unavailable" and ($rs | index("source-unverified")) then "reason: a required context pinned to an app is reported only by a status or a run whose app cannot be established"
+     elif $result == "unavailable" and $lgbad then "reason: the local gate returned no recognised state, so it cannot be dropped or passed"
      elif $result == "unavailable" and $lg.state == "unavailable" then "reason: the local release record could not be judged (see local-gate-reason)"
      elif $result == "unavailable" then "reason: a required context has a state this script does not recognise"
      elif $result == "failed" and $lg.state == "failed" and $reported != "failed" and (($rs | index("failed")) | not) then "reason: the local gate failed (see local-gate-reason)"
