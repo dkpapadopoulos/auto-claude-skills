@@ -1,0 +1,468 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Why an agent push or merge is refused",
+    "output": ".archify/push-gate.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/dkpapadopoulos/auto-claude-skills.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "adaacad81bd2516c11e9c2c52106019713f6cba6"
+    },
+    "legend": {
+      "entries": {
+        "frontend": {
+          "label": "Agent's command"
+        },
+        "security": {
+          "label": "Check, in order"
+        },
+        "messagebus": {
+          "label": "Refused: reason + fix"
+        },
+        "backend": {
+          "label": "Gate lets it run"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "gate",
+      "label": "Push gate (runs before the agent's Bash call)"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "cmd",
+      "lane": "gate",
+      "col": 0,
+      "yOffset": -315,
+      "type": "frontend",
+      "icon": "start",
+      "label": "Agent push or merge",
+      "sublabel": "git push, gh pr merge",
+      "sources": [
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 624,
+          "end_line": 635
+        }
+      ]
+    },
+    {
+      "id": "bypass",
+      "lane": "gate",
+      "col": 0,
+      "yOffset": -225,
+      "type": "security",
+      "icon": "decision",
+      "label": "Bypass set at launch?",
+      "sublabel": "ACSM_SKIP_PUSH_GATE=1",
+      "explanation": "Read from the environment Claude Code was launched with, so only a person can set it. When set, every refusal below is skipped.",
+      "sources": [
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 636,
+          "end_line": 647
+        }
+      ]
+    },
+    {
+      "id": "mutate",
+      "lane": "gate",
+      "col": 0,
+      "yOffset": -135,
+      "type": "security",
+      "icon": "decision",
+      "label": "Commit and push at once?",
+      "sublabel": "in one command",
+      "tag": "push only",
+      "explanation": "deny:mutate-then-push",
+      "sources": [
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 800,
+          "end_line": 810
+        }
+      ]
+    },
+    {
+      "id": "chain",
+      "lane": "gate",
+      "col": 0,
+      "yOffset": -45,
+      "type": "security",
+      "icon": "decision",
+      "label": "Workflow step skipped?",
+      "sublabel": "review or verification",
+      "explanation": "deny:chain-review, deny:chain-verify. Applies when the active workflow includes the step.",
+      "sources": [
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 1335,
+          "end_line": 1336
+        },
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 1472,
+          "end_line": 1473
+        }
+      ]
+    },
+    {
+      "id": "failing",
+      "lane": "gate",
+      "col": 0,
+      "yOffset": 45,
+      "type": "security",
+      "icon": "decision",
+      "label": "Checks failed here?",
+      "sublabel": "this commit, in a workflow",
+      "explanation": "deny:verify-hardening. Only a verdict recorded at exactly this commit counts, and only while the active workflow includes verification.",
+      "sources": [
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 1322,
+          "end_line": 1322
+        },
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 1737,
+          "end_line": 1744
+        }
+      ],
+      "width": 175
+    },
+    {
+      "id": "missing",
+      "lane": "gate",
+      "col": 0,
+      "yOffset": 135,
+      "type": "security",
+      "icon": "decision",
+      "label": "Review or verification missing?",
+      "sublabel": "both needed on this branch",
+      "explanation": "deny:global-failclosed. Applies to every agent push and merge, with or without a workflow.",
+      "sources": [
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 1771,
+          "end_line": 1800
+        },
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 1819,
+          "end_line": 1820
+        }
+      ],
+      "width": 205
+    },
+    {
+      "id": "routing",
+      "lane": "gate",
+      "col": 0,
+      "yOffset": 225,
+      "type": "security",
+      "icon": "decision",
+      "label": "Routing files unverified?",
+      "sublabel": "this plugin's own repo",
+      "tag": "push only",
+      "explanation": "deny:routing-governance. Only in a repository with config/default-triggers.json.",
+      "sources": [
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 1902,
+          "end_line": 1904
+        },
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 1936,
+          "end_line": 1937
+        }
+      ]
+    },
+    {
+      "id": "allowed",
+      "lane": "gate",
+      "col": 0,
+      "yOffset": 315,
+      "type": "backend",
+      "icon": "success",
+      "label": "Allowed",
+      "sublabel": "by this gate",
+      "sources": [
+        {
+          "path": "docs/enforcement-map.md",
+          "line": 25,
+          "end_line": 58
+        }
+      ]
+    },
+    {
+      "id": "skipped",
+      "lane": "gate",
+      "col": 1,
+      "yOffset": -225,
+      "type": "backend",
+      "icon": "neutral",
+      "label": "Not checked",
+      "sublabel": "a person chose this",
+      "sources": [
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 746,
+          "end_line": 746
+        }
+      ],
+      "width": 150
+    },
+    {
+      "id": "r-mutate",
+      "lane": "gate",
+      "col": 1,
+      "yOffset": -135,
+      "type": "messagebus",
+      "icon": "stop",
+      "label": "Refused",
+      "sublabel": "commit, then push",
+      "sources": [
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 807,
+          "end_line": 808
+        }
+      ],
+      "width": 150
+    },
+    {
+      "id": "r-chain",
+      "lane": "gate",
+      "col": 1,
+      "yOffset": -45,
+      "type": "messagebus",
+      "icon": "stop",
+      "label": "Refused",
+      "sublabel": "run that step's skill",
+      "sources": [
+        {
+          "path": "docs/enforcement-map.md",
+          "line": 34,
+          "end_line": 35
+        }
+      ],
+      "width": 150
+    },
+    {
+      "id": "r-failing",
+      "lane": "gate",
+      "col": 1,
+      "yOffset": 45,
+      "type": "messagebus",
+      "icon": "stop",
+      "label": "Refused",
+      "sublabel": "fix, verify again",
+      "sources": [
+        {
+          "path": "docs/enforcement-map.md",
+          "line": 36,
+          "end_line": 36
+        }
+      ],
+      "width": 150
+    },
+    {
+      "id": "r-missing",
+      "lane": "gate",
+      "col": 1,
+      "yOffset": 135,
+      "type": "messagebus",
+      "icon": "stop",
+      "label": "Refused",
+      "sublabel": "run the missing skill",
+      "sources": [
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 1809,
+          "end_line": 1809
+        }
+      ],
+      "width": 150
+    },
+    {
+      "id": "r-routing",
+      "lane": "gate",
+      "col": 1,
+      "yOffset": 225,
+      "type": "messagebus",
+      "icon": "stop",
+      "label": "Refused",
+      "sublabel": "verify until clean",
+      "sources": [
+        {
+          "path": "docs/enforcement-map.md",
+          "line": 38,
+          "end_line": 38
+        }
+      ],
+      "width": 150
+    },
+    {
+      "id": "terminal",
+      "lane": "gate",
+      "col": 1,
+      "yOffset": -315,
+      "type": "frontend",
+      "icon": "person",
+      "label": "Your own terminal",
+      "sublabel": "never reaches this gate",
+      "sources": [
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 636,
+          "end_line": 638
+        }
+      ],
+      "width": 150
+    },
+    {
+      "id": "cantrun",
+      "lane": "gate",
+      "col": 1,
+      "yOffset": 315,
+      "type": "backend",
+      "icon": "neutral",
+      "label": "Gate could not run",
+      "sublabel": "no jq or library: warns",
+      "explanation": "Infrastructure failures fall open and are announced, never silent.",
+      "sources": [
+        {
+          "path": "docs/enforcement-map.md",
+          "line": 52,
+          "end_line": 54
+        }
+      ],
+      "width": 150
+    }
+  ],
+  "edges": [
+    {
+      "id": "e-cmd",
+      "from": "cmd",
+      "to": "bypass"
+    },
+    {
+      "id": "e-bypass-no",
+      "from": "bypass",
+      "to": "mutate",
+      "label": "no"
+    },
+    {
+      "id": "e-bypass-yes",
+      "from": "bypass",
+      "to": "skipped",
+      "label": "yes",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "e-mutate-no",
+      "from": "mutate",
+      "to": "chain",
+      "label": "no"
+    },
+    {
+      "id": "e-mutate-yes",
+      "from": "mutate",
+      "to": "r-mutate",
+      "label": "yes",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "e-chain-no",
+      "from": "chain",
+      "to": "failing",
+      "label": "no"
+    },
+    {
+      "id": "e-chain-yes",
+      "from": "chain",
+      "to": "r-chain",
+      "label": "yes",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "e-failing-no",
+      "from": "failing",
+      "to": "missing",
+      "label": "no"
+    },
+    {
+      "id": "e-failing-yes",
+      "from": "failing",
+      "to": "r-failing",
+      "label": "yes",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "e-missing-no",
+      "from": "missing",
+      "to": "routing",
+      "label": "no"
+    },
+    {
+      "id": "e-missing-yes",
+      "from": "missing",
+      "to": "r-missing",
+      "label": "yes",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "e-routing-no",
+      "from": "routing",
+      "to": "allowed",
+      "label": "no"
+    },
+    {
+      "id": "e-routing-yes",
+      "from": "routing",
+      "to": "r-routing",
+      "label": "yes",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "e-cantrun",
+      "from": "cantrun",
+      "to": "allowed",
+      "label": "falls open",
+      "variant": "dashed",
+      "role": "branch"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "First failure stops",
+      "items": [
+        "Checks run top to bottom; fixing one refusal can reveal the next",
+        "Each refusal tells Claude the reason and the fix"
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "Outside this gate",
+      "items": [
+        "Your own terminal never reaches it",
+        "A missing jq or gate library lets the call through, with a warning"
+      ]
+    }
+  ]
+}

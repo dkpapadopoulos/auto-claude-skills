@@ -19,3 +19,6 @@ tests/artifacts/
 
 # Subagent-driven-development scratch (briefs, reports, diffs, ledger)
 .superpowers/
+
+# Archify render scratch (README diagrams regenerate here; see docs/diagrams/README.md)
+.archify/
