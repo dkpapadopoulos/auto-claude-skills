@@ -122,6 +122,25 @@ ${emitted}
 EOF
 [ "${bad}" -eq 0 ] && _record_pass "every deny label the guard emits is drawn (or allowlisted)"
 
+# --- Check 3b: visible wording must not overstate or misstate a check --------
+# Only label, sublabel and tag reach the exported SVG (explanation does not).
+# global-failclosed denies when EITHER record is missing (openspec-guard.sh,
+# `_g_review = false || _g_verify = false`), so the node must say both are needed;
+# verify-hardening runs only inside an active workflow that includes verification
+# (`-f _COMP_STATE` and `_verif_in_chain`), so the node must say so.
+_visible() { jq -r --arg id "$1" '.nodes[] | select(.id == $id) | [.label, .sublabel, .tag] | map(select(. != null)) | join(" ")' "${CAND_B}" 2>/dev/null; }
+case "$(_visible missing)" in
+    *both*) _record_pass "fail-closed node says both records are needed" ;;
+    *) _record_fail "fail-closed node does not say both records are needed" "visible text: $(_visible missing)" ;;
+esac
+case "$(_visible failing)" in
+    *workflow*) _record_pass "verify-hardening node is scoped to a workflow" ;;
+    *) _record_fail "verify-hardening node overstates its scope (runs only in a workflow)" "visible text: $(_visible failing)" ;;
+esac
+grep -q '_verif_in_chain}" = "true" \]' "${GUARD}" 2>/dev/null \
+    && _record_pass "guard still scopes verify-hardening to the workflow (premise of the check above)" \
+    || _record_fail "guard no longer scopes verify-hardening by _verif_in_chain" "Re-read the leg and update the failing node's wording."
+
 # --- Check 4: README <-> SVGs, both directions --------------------------------
 refs="$(grep -oE 'docs/diagrams/[a-z0-9-]+\.svg' "${README}" 2>/dev/null | sort -u)"
 files="$(cd "${DIAGRAMS}" 2>/dev/null && ls -1 *.svg 2>/dev/null | sed 's|^|docs/diagrams/|' | sort -u)"

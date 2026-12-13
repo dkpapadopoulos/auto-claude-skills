@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg viewBox="0 0 887 896" data-reader-fit="width-first" data-layout-contract="readable-v2" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="" style="--flow-cycle: 5.840s; width: 887px; height: 896px; min-width: 0px;" width="887" height="896" xmlns="http://www.w3.org/2000/svg" data-theme="dark"><style>
+<svg viewBox="0 0 920 896" data-reader-fit="width-first" data-layout-contract="readable-v2" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="" style="--flow-cycle: 5.840s; width: 920px; height: 896px; min-width: 0px;" width="920" height="896" xmlns="http://www.w3.org/2000/svg" data-theme="dark"><style>
 /*
 JetBrains Mono variable WOFF2 subsets from Google Fonts service revision v24.
 These fixed bytes are shared by the viewer and its SVG/raster exports.
@@ -709,7 +709,7 @@ svg[data-node-ui] g[data-edge-from] &gt; rect.c-mask { rx: 7px; stroke: var(--la
 svg[data-node-ui][data-preset="blueprint"] :is([data-graph-role="structural-frame-label-mask"], g[data-edge-from] &gt; rect.c-mask, .phase-chip) { rx: 2px; }
 svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-frame-label-mask"], g[data-edge-from] &gt; rect.c-mask, .phase-chip) { rx: 3px; }
 :root, svg { --bg: #020617; --grid: #1e293b; --canvas-dot: rgba(148, 163, 184, 0.16); --text: #ffffff; --text-muted: #94a3b8; --text-dim: #475569; --text-faint: #7d8da1; --panel: rgba(15, 23, 42, 0.5); --panel-border: #1e293b; --lane-fill: rgba(15, 23, 42, 0.22); --lane-stroke: #334155; --arrow: #94a3b8; --arrow-emphasis: #34d399; --arrow-security: #e28295; --arrow-dashed: #9d8df1; --edge-label: #94a3b8; --mask: #0f172a; --frontend-fill: rgba(8, 51, 68, 0.4); --frontend-stroke: #22d3ee; --backend-fill: rgba(6, 78, 59, 0.4); --backend-stroke: #34d399; --database-fill: rgba(76, 29, 149, 0.4); --database-stroke: #a78bfa; --cloud-fill: rgba(120, 53, 15, 0.3); --cloud-stroke: #fbbf24; --security-fill: rgba(136, 19, 55, 0.4); --security-stroke: #fb7185; --messagebus-fill: rgba(251, 146, 60, 0.3); --messagebus-stroke: #fb923c; --external-fill: rgba(30, 41, 59, 0.5); --external-stroke: #94a3b8; --toolbar-bg: rgba(15, 23, 42, 0.8); --toolbar-border: #334155; --toolbar-text: #e2e8f0; --toolbar-hover: rgba(15, 23, 42, 0.95); --toolbar-menu-bg: #0f172a; --reader-accent: ; --flow-cycle: ; --flow-halo-peak: ; --flow-glow-peak: ; --flow-tail-peak: ; --flow-head-peak: ; --flow-wake-peak: ; --flow-ripple-peak: ; --flow-peak: ; }
-</style><rect x="0" y="0" width="887" height="896" fill="#020617"/><metadata id="archify-software-notices">NOTICE
+</style><rect x="0" y="0" width="920" height="896" fill="#020617"/><metadata id="archify-software-notices">NOTICE
 Archify
 Copyright (c) 2026 tt-a1i (Archify)
 Copyright (c) 2025 Cocoon AI
@@ -1121,7 +1121,7 @@ opened. The complete license is preserved in
         <rect width="100%" height="100%" fill="url(#grid)"/>
 
         <!-- Swimlanes -->
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-0" x="40" y="52" width="831" height="720" rx="10" class="c-lane" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-0" x="40" y="52" width="864" height="720" rx="10" class="c-lane" stroke-width="1"/>
         <text x="54" y="74" class="t-muted" font-size="10" font-weight="600">01 / Push gate (runs before the agent's Bash call)</text>
 
         <!-- Phase headers -->
@@ -1131,262 +1131,262 @@ opened. The complete license is preserved in
 
 
         <!-- Edge paths -->
-        <path data-edge-from="bypass" data-edge-to="mutate" data-edge-label="no" data-edge-key="0" data-edge-id="e-bypass-no" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="134,228;134,258" d="M 134 228 L 134 258" class="a-default" data-animate="edge" style="--step: 0;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="bypass" data-edge-to="skipped" data-edge-label="yes" data-edge-key="1" data-edge-id="e-bypass-yes" data-composition-routing="workflow-v2-auto" data-edge-role="branch" data-composition-points="204,202;258,202" d="M 204 202 L 258 202" class="a-dashed" data-animate="edge" style="--step: 1;" stroke-width="1.4" marker-end="url(#arrowhead-dashed)"/>
-        <path data-edge-from="cantrun" data-edge-to="allowed" data-edge-label="falls open" data-edge-key="2" data-edge-id="e-cantrun" data-composition-routing="workflow-v2-auto" data-edge-role="branch" data-composition-points="258,742;180,742" d="M 258 742 L 180 742" class="a-dashed" data-animate="edge" style="--step: 2;" stroke-width="1.4" marker-end="url(#arrowhead-dashed)"/>
-        <path data-edge-from="chain" data-edge-to="failing" data-edge-label="no" data-edge-key="3" data-edge-id="e-chain-no" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="134,408;134,446" d="M 134 408 L 134 446" class="a-default" data-animate="edge" style="--step: 3;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="chain" data-edge-to="r-chain" data-edge-label="yes" data-edge-key="4" data-edge-id="e-chain-yes" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="206,382;258,382" d="M 206 382 L 258 382" class="a-security" data-animate="edge" style="--step: 4;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
-        <path data-edge-from="cmd" data-edge-to="bypass" data-edge-key="5" data-edge-id="e-cmd" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="134,138;134,176" d="M 134 138 L 134 176" class="a-default" data-animate="edge" style="--step: 5;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="failing" data-edge-to="missing" data-edge-label="no" data-edge-key="6" data-edge-id="e-failing-no" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="134,498;134,536" d="M 134 498 L 134 536" class="a-default" data-animate="edge" style="--step: 6;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="failing" data-edge-to="r-failing" data-edge-label="yes" data-edge-key="7" data-edge-id="e-failing-yes" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="196,472;258,472" d="M 196 472 L 258 472" class="a-security" data-animate="edge" style="--step: 7;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
-        <path data-edge-from="missing" data-edge-to="routing" data-edge-label="no" data-edge-key="8" data-edge-id="e-missing-no" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="134,588;134,618" d="M 134 588 L 134 618" class="a-default" data-animate="edge" style="--step: 8;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="missing" data-edge-to="r-missing" data-edge-label="yes" data-edge-key="9" data-edge-id="e-missing-yes" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="220,562;258,562" d="M 220 562 L 258 562" class="a-security" data-animate="edge" style="--step: 9;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
-        <path data-edge-from="mutate" data-edge-to="chain" data-edge-label="no" data-edge-key="10" data-edge-id="e-mutate-no" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="134,326;134,356" d="M 134 326 L 134 356" class="a-default" data-animate="edge" style="--step: 10;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="mutate" data-edge-to="r-mutate" data-edge-label="yes" data-edge-key="11" data-edge-id="e-mutate-yes" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="214,292;258,292" d="M 214 292 L 258 292" class="a-security" data-animate="edge" style="--step: 11;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
-        <path data-edge-from="routing" data-edge-to="allowed" data-edge-label="no" data-edge-key="12" data-edge-id="e-routing-no" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="134,686;134,716" d="M 134 686 L 134 716" class="a-default" data-animate="edge" style="--step: 12;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="routing" data-edge-to="r-routing" data-edge-label="yes" data-edge-key="13" data-edge-id="e-routing-yes" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="216,652;258,652" d="M 216 652 L 258 652" class="a-security" data-animate="edge" style="--step: 12;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+        <path data-edge-from="bypass" data-edge-to="mutate" data-edge-label="no" data-edge-key="0" data-edge-id="e-bypass-no" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="150.5,228;150.5,258" d="M 150.5 228 L 150.5 258" class="a-default" data-animate="edge" style="--step: 0;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="bypass" data-edge-to="skipped" data-edge-label="yes" data-edge-key="1" data-edge-id="e-bypass-yes" data-composition-routing="workflow-v2-auto" data-edge-role="branch" data-composition-points="220.5,202;291,202" d="M 220.5 202 L 291 202" class="a-dashed" data-animate="edge" style="--step: 1;" stroke-width="1.4" marker-end="url(#arrowhead-dashed)"/>
+        <path data-edge-from="cantrun" data-edge-to="allowed" data-edge-label="falls open" data-edge-key="2" data-edge-id="e-cantrun" data-composition-routing="workflow-v2-auto" data-edge-role="branch" data-composition-points="291,742;196.5,742" d="M 291 742 L 196.5 742" class="a-dashed" data-animate="edge" style="--step: 2;" stroke-width="1.4" marker-end="url(#arrowhead-dashed)"/>
+        <path data-edge-from="chain" data-edge-to="failing" data-edge-label="no" data-edge-key="3" data-edge-id="e-chain-no" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="150.5,408;150.5,446" d="M 150.5 408 L 150.5 446" class="a-default" data-animate="edge" style="--step: 3;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="chain" data-edge-to="r-chain" data-edge-label="yes" data-edge-key="4" data-edge-id="e-chain-yes" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="222.5,382;291,382" d="M 222.5 382 L 291 382" class="a-security" data-animate="edge" style="--step: 4;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+        <path data-edge-from="cmd" data-edge-to="bypass" data-edge-key="5" data-edge-id="e-cmd" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="150.5,138;150.5,176" d="M 150.5 138 L 150.5 176" class="a-default" data-animate="edge" style="--step: 5;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="failing" data-edge-to="missing" data-edge-label="no" data-edge-key="6" data-edge-id="e-failing-no" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="150.5,498;150.5,536" d="M 150.5 498 L 150.5 536" class="a-default" data-animate="edge" style="--step: 6;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="failing" data-edge-to="r-failing" data-edge-label="yes" data-edge-key="7" data-edge-id="e-failing-yes" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="238,472;291,472" d="M 238 472 L 291 472" class="a-security" data-animate="edge" style="--step: 7;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+        <path data-edge-from="missing" data-edge-to="routing" data-edge-label="no" data-edge-key="8" data-edge-id="e-missing-no" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="150.5,588;150.5,618" d="M 150.5 588 L 150.5 618" class="a-default" data-animate="edge" style="--step: 8;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="missing" data-edge-to="r-missing" data-edge-label="yes" data-edge-key="9" data-edge-id="e-missing-yes" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="253,562;291,562" d="M 253 562 L 291 562" class="a-security" data-animate="edge" style="--step: 9;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+        <path data-edge-from="mutate" data-edge-to="chain" data-edge-label="no" data-edge-key="10" data-edge-id="e-mutate-no" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="150.5,326;150.5,356" d="M 150.5 326 L 150.5 356" class="a-default" data-animate="edge" style="--step: 10;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="mutate" data-edge-to="r-mutate" data-edge-label="yes" data-edge-key="11" data-edge-id="e-mutate-yes" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="230.5,292;291,292" d="M 230.5 292 L 291 292" class="a-security" data-animate="edge" style="--step: 11;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+        <path data-edge-from="routing" data-edge-to="allowed" data-edge-label="no" data-edge-key="12" data-edge-id="e-routing-no" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="150.5,686;150.5,716" d="M 150.5 686 L 150.5 716" class="a-default" data-animate="edge" style="--step: 12;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="routing" data-edge-to="r-routing" data-edge-label="yes" data-edge-key="13" data-edge-id="e-routing-yes" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="232.5,652;291,652" d="M 232.5 652 L 291 652" class="a-security" data-animate="edge" style="--step: 12;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
 
         <!-- Nodes -->
         <g id="node-allowed" data-node-id="allowed" data-node-label="Allowed" tabindex="0" role="button" aria-label="Focus Allowed, by this gate, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="by this gate" data-node-context="Push gate (runs before the agent's Bash call)">
           <title>Allowed · by this gate · Push gate (runs before the agent's Bash call)</title>
-          <rect x="88" y="716" width="92" height="52" rx="8" class="c-mask"/>
-          <rect x="88" y="716" width="92" height="52" rx="8" class="c-backend" data-animate="node" style="--step: 0; --flow-node-name: archify-relay-node-2;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="success" class="semantic-sigil s-backend" transform="translate(94 722) scale(0.6875)">
+          <rect x="104.5" y="716" width="92" height="52" rx="8" class="c-mask"/>
+          <rect x="104.5" y="716" width="92" height="52" rx="8" class="c-backend" data-animate="node" style="--step: 0; --flow-node-name: archify-relay-node-2;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="success" class="semantic-sigil s-backend" transform="translate(110.5 722) scale(0.6875)">
             <circle cx="8" cy="8" r="5.3"/>
             <path d="m5.2 8 1.8 1.8 3.8-4"/>
           </g>
-          <text data-node-label="" x="134" y="748" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Allowed</text>
-          <text x="134" y="760.3" class="t-muted" font-size="8" text-anchor="middle">by this gate</text>
+          <text data-node-label="" x="150.5" y="748" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Allowed</text>
+          <text x="150.5" y="760.3" class="t-muted" font-size="8" text-anchor="middle">by this gate</text>
         </g>
 
         <g id="node-bypass" data-node-id="bypass" data-node-label="Bypass set at launch?" tabindex="0" role="button" aria-label="Focus Bypass set at launch?, ACSM_SKIP_PUSH_GATE=1, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="security" data-node-sublabel="ACSM_SKIP_PUSH_GATE=1" data-node-context="Push gate (runs before the agent's Bash call)">
           <title>Bypass set at launch? · ACSM_SKIP_PUSH_GATE=1 · Push gate (runs before the agent's Bash call)</title>
-          <rect x="64" y="176" width="140" height="52" rx="8" class="c-mask"/>
-          <rect x="64" y="176" width="140" height="52" rx="8" class="c-security" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-3;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(70 182) scale(0.6875)">
+          <rect x="80.5" y="176" width="140" height="52" rx="8" class="c-mask"/>
+          <rect x="80.5" y="176" width="140" height="52" rx="8" class="c-security" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-3;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(86.5 182) scale(0.6875)">
             <path d="M8 2.2 13.8 8 8 13.8 2.2 8Z"/>
           </g>
-          <text data-node-label="" x="134" y="207.4" class="t-primary" font-size="10.4" font-weight="600" text-anchor="middle">Bypass set at launch?</text>
-          <text x="134" y="219.6" class="t-muted" font-size="8" text-anchor="middle">ACSM_SKIP_PUSH_GATE=1</text>
+          <text data-node-label="" x="150.5" y="207.4" class="t-primary" font-size="10.4" font-weight="600" text-anchor="middle">Bypass set at launch?</text>
+          <text x="150.5" y="219.6" class="t-muted" font-size="8" text-anchor="middle">ACSM_SKIP_PUSH_GATE=1</text>
         </g>
 
         <g id="node-chain" data-node-id="chain" data-node-label="Workflow step skipped?" tabindex="0" role="button" aria-label="Focus Workflow step skipped?, review or verification, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="security" data-node-sublabel="review or verification" data-node-context="Push gate (runs before the agent's Bash call)">
           <title>Workflow step skipped? · review or verification · Push gate (runs before the agent's Bash call)</title>
-          <rect x="62" y="356" width="144" height="52" rx="8" class="c-mask"/>
-          <rect x="62" y="356" width="144" height="52" rx="8" class="c-security" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-6;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(68 362) scale(0.6875)">
+          <rect x="78.5" y="356" width="144" height="52" rx="8" class="c-mask"/>
+          <rect x="78.5" y="356" width="144" height="52" rx="8" class="c-security" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-6;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(84.5 362) scale(0.6875)">
             <path d="M8 2.2 13.8 8 8 13.8 2.2 8Z"/>
           </g>
-          <text data-node-label="" x="134" y="387.3" class="t-primary" font-size="10.3" font-weight="600" text-anchor="middle">Workflow step skipped?</text>
-          <text x="134" y="399.4" class="t-muted" font-size="8" text-anchor="middle">review or verification</text>
+          <text data-node-label="" x="150.5" y="387.3" class="t-primary" font-size="10.3" font-weight="600" text-anchor="middle">Workflow step skipped?</text>
+          <text x="150.5" y="399.4" class="t-muted" font-size="8" text-anchor="middle">review or verification</text>
         </g>
 
         <g id="node-cmd" data-node-id="cmd" data-node-label="Agent push or merge" tabindex="0" role="button" aria-label="Focus Agent push or merge, git push, gh pr merge, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="git push, gh pr merge" data-node-context="Push gate (runs before the agent's Bash call)">
           <title>Agent push or merge · git push, gh pr merge · Push gate (runs before the agent's Bash call)</title>
-          <rect x="72" y="86" width="124" height="52" rx="8" class="c-mask"/>
-          <rect x="72" y="86" width="124" height="52" rx="8" class="c-frontend" data-animate="node" style="--step: 3; --flow-node-name: archify-relay-node-1;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="start" class="semantic-sigil s-frontend" transform="translate(78 92) scale(0.6875)">
+          <rect x="88.5" y="86" width="124" height="52" rx="8" class="c-mask"/>
+          <rect x="88.5" y="86" width="124" height="52" rx="8" class="c-frontend" data-animate="node" style="--step: 3; --flow-node-name: archify-relay-node-1;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="start" class="semantic-sigil s-frontend" transform="translate(94.5 92) scale(0.6875)">
             <circle cx="8" cy="8" r="5"/>
             <path d="m7 5.4 3.6 2.6L7 10.6Z" class="sigil-fill"/>
           </g>
-          <text data-node-label="" x="134" y="117.1" class="t-primary" font-size="10.1" font-weight="600" text-anchor="middle">Agent push or merge</text>
-          <text x="134" y="129.2" class="t-muted" font-size="8" text-anchor="middle">git push, gh pr merge</text>
+          <text data-node-label="" x="150.5" y="117.1" class="t-primary" font-size="10.1" font-weight="600" text-anchor="middle">Agent push or merge</text>
+          <text x="150.5" y="129.2" class="t-muted" font-size="8" text-anchor="middle">git push, gh pr merge</text>
         </g>
 
-        <g id="node-failing" data-node-id="failing" data-node-label="Checks failed here?" tabindex="0" role="button" aria-label="Focus Checks failed here?, verdict at this commit, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="security" data-node-sublabel="verdict at this commit" data-node-context="Push gate (runs before the agent's Bash call)">
-          <title>Checks failed here? · verdict at this commit · Push gate (runs before the agent's Bash call)</title>
-          <rect x="72" y="446" width="124" height="52" rx="8" class="c-mask"/>
-          <rect x="72" y="446" width="124" height="52" rx="8" class="c-security" data-animate="node" style="--step: 4; --flow-node-name: archify-relay-node-8;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(78 452) scale(0.6875)">
+        <g id="node-failing" data-node-id="failing" data-node-label="Checks failed here?" tabindex="0" role="button" aria-label="Focus Checks failed here?, this commit, in a workflow, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="security" data-node-sublabel="this commit, in a workflow" data-node-context="Push gate (runs before the agent's Bash call)">
+          <title>Checks failed here? · this commit, in a workflow · Push gate (runs before the agent's Bash call)</title>
+          <rect x="63" y="446" width="175" height="52" rx="8" class="c-mask"/>
+          <rect x="63" y="446" width="175" height="52" rx="8" class="c-security" data-animate="node" style="--step: 4; --flow-node-name: archify-relay-node-8;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(69 452) scale(0.6875)">
             <path d="M8 2.2 13.8 8 8 13.8 2.2 8Z"/>
           </g>
-          <text data-node-label="" x="134" y="477.1" class="t-primary" font-size="10.1" font-weight="600" text-anchor="middle">Checks failed here?</text>
-          <text x="134" y="489.2" class="t-muted" font-size="8" text-anchor="middle">verdict at this commit</text>
+          <text data-node-label="" x="150.5" y="478" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Checks failed here?</text>
+          <text x="150.5" y="490.3" class="t-muted" font-size="8" text-anchor="middle">this commit, in a workflow</text>
         </g>
 
-        <g id="node-missing" data-node-id="missing" data-node-label="No review or verification?" tabindex="0" role="button" aria-label="Focus No review or verification?, on record for this branch, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="security" data-node-sublabel="on record for this branch" data-node-context="Push gate (runs before the agent's Bash call)">
-          <title>No review or verification? · on record for this branch · Push gate (runs before the agent's Bash call)</title>
-          <rect x="48" y="536" width="172" height="52" rx="8" class="c-mask"/>
-          <rect x="48" y="536" width="172" height="52" rx="8" class="c-security" data-animate="node" style="--step: 5; --flow-node-name: archify-relay-node-10;" stroke-width="1.5"/>
+        <g id="node-missing" data-node-id="missing" data-node-label="Review or verification missing?" tabindex="0" role="button" aria-label="Focus Review or verification missing?, both needed on this branch, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="security" data-node-sublabel="both needed on this branch" data-node-context="Push gate (runs before the agent's Bash call)">
+          <title>Review or verification missing? · both needed on this branch · Push gate (runs before the agent's Bash call)</title>
+          <rect x="48" y="536" width="205" height="52" rx="8" class="c-mask"/>
+          <rect x="48" y="536" width="205" height="52" rx="8" class="c-security" data-animate="node" style="--step: 5; --flow-node-name: archify-relay-node-10;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(54 542) scale(0.6875)">
             <path d="M8 2.2 13.8 8 8 13.8 2.2 8Z"/>
           </g>
-          <text data-node-label="" x="134" y="567.5" class="t-primary" font-size="10.5" font-weight="600" text-anchor="middle">No review or verification?</text>
-          <text x="134" y="579.7" class="t-muted" font-size="8" text-anchor="middle">on record for this branch</text>
+          <text data-node-label="" x="150.5" y="567.5" class="t-primary" font-size="10.5" font-weight="600" text-anchor="middle">Review or verification missing?</text>
+          <text x="150.5" y="579.7" class="t-muted" font-size="8" text-anchor="middle">both needed on this branch</text>
         </g>
 
         <g id="node-mutate" data-node-id="mutate" data-node-label="Commit and push at once?" tabindex="0" role="button" aria-label="Focus Commit and push at once?, in one command, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="security" data-node-sublabel="in one command" data-node-tag="push only" data-node-context="Push gate (runs before the agent's Bash call)">
           <title>Commit and push at once? · in one command · Push gate (runs before the agent's Bash call) · push only</title>
-          <rect x="54" y="258" width="160" height="68" rx="8" class="c-mask"/>
-          <rect x="54" y="258" width="160" height="68" rx="8" class="c-security" data-animate="node" style="--step: 6; --flow-node-name: archify-relay-node-4;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(60 264) scale(0.6875)">
+          <rect x="70.5" y="258" width="160" height="68" rx="8" class="c-mask"/>
+          <rect x="70.5" y="258" width="160" height="68" rx="8" class="c-security" data-animate="node" style="--step: 6; --flow-node-name: archify-relay-node-4;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(76.5 264) scale(0.6875)">
             <path d="M8 2.2 13.8 8 8 13.8 2.2 8Z"/>
           </g>
-          <text data-node-label="" x="134" y="291.6" class="t-primary" font-size="10.5" font-weight="600" text-anchor="middle">Commit and push at once?</text>
-          <text x="134" y="306.4" class="t-muted" font-size="8" text-anchor="middle">in one command</text>
-        <text x="134" y="319.2" class="t-security" font-size="7" text-anchor="middle">push only</text>
+          <text data-node-label="" x="150.5" y="291.6" class="t-primary" font-size="10.5" font-weight="600" text-anchor="middle">Commit and push at once?</text>
+          <text x="150.5" y="306.4" class="t-muted" font-size="8" text-anchor="middle">in one command</text>
+        <text x="150.5" y="319.2" class="t-security" font-size="7" text-anchor="middle">push only</text>
         </g>
 
         <g id="node-routing" data-node-id="routing" data-node-label="Routing files unverified?" tabindex="0" role="button" aria-label="Focus Routing files unverified?, this plugin's own repo, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="security" data-node-sublabel="this plugin's own repo" data-node-tag="push only" data-node-context="Push gate (runs before the agent's Bash call)">
           <title>Routing files unverified? · this plugin's own repo · Push gate (runs before the agent's Bash call) · push only</title>
-          <rect x="52" y="618" width="164" height="68" rx="8" class="c-mask"/>
-          <rect x="52" y="618" width="164" height="68" rx="8" class="c-security" data-animate="node" style="--step: 7; --flow-node-name: archify-relay-node-12;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(58 624) scale(0.6875)">
+          <rect x="68.5" y="618" width="164" height="68" rx="8" class="c-mask"/>
+          <rect x="68.5" y="618" width="164" height="68" rx="8" class="c-security" data-animate="node" style="--step: 7; --flow-node-name: archify-relay-node-12;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(74.5 624) scale(0.6875)">
             <path d="M8 2.2 13.8 8 8 13.8 2.2 8Z"/>
           </g>
-          <text data-node-label="" x="134" y="651.5" class="t-primary" font-size="10.4" font-weight="600" text-anchor="middle">Routing files unverified?</text>
-          <text x="134" y="666.3" class="t-muted" font-size="8" text-anchor="middle">this plugin's own repo</text>
-        <text x="134" y="679.1" class="t-security" font-size="7" text-anchor="middle">push only</text>
+          <text data-node-label="" x="150.5" y="651.5" class="t-primary" font-size="10.4" font-weight="600" text-anchor="middle">Routing files unverified?</text>
+          <text x="150.5" y="666.3" class="t-muted" font-size="8" text-anchor="middle">this plugin's own repo</text>
+        <text x="150.5" y="679.1" class="t-security" font-size="7" text-anchor="middle">push only</text>
         </g>
 
         <g id="node-cantrun" data-node-id="cantrun" data-node-label="Gate could not run" tabindex="0" role="button" aria-label="Focus Gate could not run, no jq or library: warns, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="no jq or library: warns" data-node-context="Push gate (runs before the agent's Bash call)">
           <title>Gate could not run · no jq or library: warns · Push gate (runs before the agent's Bash call)</title>
-          <rect x="258" y="716" width="150" height="52" rx="8" class="c-mask"/>
-          <rect x="258" y="716" width="150" height="52" rx="8" class="c-backend" data-animate="node" style="--step: 8; --flow-node-name: archify-relay-node-0;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="neutral" class="semantic-sigil s-backend" transform="translate(264 722) scale(0.6875)">
+          <rect x="291" y="716" width="150" height="52" rx="8" class="c-mask"/>
+          <rect x="291" y="716" width="150" height="52" rx="8" class="c-backend" data-animate="node" style="--step: 8; --flow-node-name: archify-relay-node-0;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="neutral" class="semantic-sigil s-backend" transform="translate(297 722) scale(0.6875)">
             <rect x="3" y="3" width="10" height="10" rx="2"/>
             <circle cx="8" cy="8" r="1.2" class="sigil-fill"/>
           </g>
-          <text data-node-label="" x="333" y="748" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Gate could not run</text>
-          <text x="333" y="760.3" class="t-muted" font-size="8" text-anchor="middle">no jq or library: warns</text>
+          <text data-node-label="" x="366" y="748" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Gate could not run</text>
+          <text x="366" y="760.3" class="t-muted" font-size="8" text-anchor="middle">no jq or library: warns</text>
         </g>
 
         <g id="node-r-chain" data-node-id="r-chain" data-node-label="Refused" tabindex="0" role="button" aria-label="Focus Refused, run that step's skill, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="run that step's skill" data-node-context="Push gate (runs before the agent's Bash call)">
           <title>Refused · run that step's skill · Push gate (runs before the agent's Bash call)</title>
-          <rect x="258" y="356" width="150" height="52" rx="8" class="c-mask"/>
-          <rect x="258" y="356" width="150" height="52" rx="8" class="c-messagebus" data-animate="node" style="--step: 9; --flow-node-name: archify-relay-node-9;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-messagebus" transform="translate(264 362) scale(0.6875)">
+          <rect x="291" y="356" width="150" height="52" rx="8" class="c-mask"/>
+          <rect x="291" y="356" width="150" height="52" rx="8" class="c-messagebus" data-animate="node" style="--step: 9; --flow-node-name: archify-relay-node-9;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-messagebus" transform="translate(297 362) scale(0.6875)">
             <circle cx="8" cy="8" r="5.3"/>
             <rect x="6.1" y="6.1" width="3.8" height="3.8" rx=".5" class="sigil-fill"/>
           </g>
-          <text data-node-label="" x="333" y="377" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Refused</text>
-          <text x="333" y="394" class="t-muted" font-size="8" text-anchor="middle">run that step's skill</text>
+          <text data-node-label="" x="366" y="377" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Refused</text>
+          <text x="366" y="394" class="t-muted" font-size="8" text-anchor="middle">run that step's skill</text>
         </g>
 
         <g id="node-r-failing" data-node-id="r-failing" data-node-label="Refused" tabindex="0" role="button" aria-label="Focus Refused, fix, verify again, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="fix, verify again" data-node-context="Push gate (runs before the agent's Bash call)">
           <title>Refused · fix, verify again · Push gate (runs before the agent's Bash call)</title>
-          <rect x="258" y="446" width="150" height="52" rx="8" class="c-mask"/>
-          <rect x="258" y="446" width="150" height="52" rx="8" class="c-messagebus" data-animate="node" style="--step: 10; --flow-node-name: archify-relay-node-11;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-messagebus" transform="translate(264 452) scale(0.6875)">
+          <rect x="291" y="446" width="150" height="52" rx="8" class="c-mask"/>
+          <rect x="291" y="446" width="150" height="52" rx="8" class="c-messagebus" data-animate="node" style="--step: 10; --flow-node-name: archify-relay-node-11;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-messagebus" transform="translate(297 452) scale(0.6875)">
             <circle cx="8" cy="8" r="5.3"/>
             <rect x="6.1" y="6.1" width="3.8" height="3.8" rx=".5" class="sigil-fill"/>
           </g>
-          <text data-node-label="" x="333" y="467" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Refused</text>
-          <text x="333" y="484" class="t-muted" font-size="8" text-anchor="middle">fix, verify again</text>
+          <text data-node-label="" x="366" y="467" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Refused</text>
+          <text x="366" y="484" class="t-muted" font-size="8" text-anchor="middle">fix, verify again</text>
         </g>
 
         <g id="node-r-missing" data-node-id="r-missing" data-node-label="Refused" tabindex="0" role="button" aria-label="Focus Refused, run the missing skill, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="run the missing skill" data-node-context="Push gate (runs before the agent's Bash call)">
           <title>Refused · run the missing skill · Push gate (runs before the agent's Bash call)</title>
-          <rect x="258" y="536" width="150" height="52" rx="8" class="c-mask"/>
-          <rect x="258" y="536" width="150" height="52" rx="8" class="c-messagebus" data-animate="node" style="--step: 11; --flow-node-name: archify-relay-node-13;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-messagebus" transform="translate(264 542) scale(0.6875)">
+          <rect x="291" y="536" width="150" height="52" rx="8" class="c-mask"/>
+          <rect x="291" y="536" width="150" height="52" rx="8" class="c-messagebus" data-animate="node" style="--step: 11; --flow-node-name: archify-relay-node-13;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-messagebus" transform="translate(297 542) scale(0.6875)">
             <circle cx="8" cy="8" r="5.3"/>
             <rect x="6.1" y="6.1" width="3.8" height="3.8" rx=".5" class="sigil-fill"/>
           </g>
-          <text data-node-label="" x="333" y="557" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Refused</text>
-          <text x="333" y="574" class="t-muted" font-size="8" text-anchor="middle">run the missing skill</text>
+          <text data-node-label="" x="366" y="557" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Refused</text>
+          <text x="366" y="574" class="t-muted" font-size="8" text-anchor="middle">run the missing skill</text>
         </g>
 
         <g id="node-r-mutate" data-node-id="r-mutate" data-node-label="Refused" tabindex="0" role="button" aria-label="Focus Refused, commit, then push, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="commit, then push" data-node-context="Push gate (runs before the agent's Bash call)">
           <title>Refused · commit, then push · Push gate (runs before the agent's Bash call)</title>
-          <rect x="258" y="266" width="150" height="52" rx="8" class="c-mask"/>
-          <rect x="258" y="266" width="150" height="52" rx="8" class="c-messagebus" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-7;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-messagebus" transform="translate(264 272) scale(0.6875)">
+          <rect x="291" y="266" width="150" height="52" rx="8" class="c-mask"/>
+          <rect x="291" y="266" width="150" height="52" rx="8" class="c-messagebus" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-7;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-messagebus" transform="translate(297 272) scale(0.6875)">
             <circle cx="8" cy="8" r="5.3"/>
             <rect x="6.1" y="6.1" width="3.8" height="3.8" rx=".5" class="sigil-fill"/>
           </g>
-          <text data-node-label="" x="333" y="287" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Refused</text>
-          <text x="333" y="304" class="t-muted" font-size="8" text-anchor="middle">commit, then push</text>
+          <text data-node-label="" x="366" y="287" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Refused</text>
+          <text x="366" y="304" class="t-muted" font-size="8" text-anchor="middle">commit, then push</text>
         </g>
 
         <g id="node-r-routing" data-node-id="r-routing" data-node-label="Refused" tabindex="0" role="button" aria-label="Focus Refused, verify until clean, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="verify until clean" data-node-context="Push gate (runs before the agent's Bash call)">
           <title>Refused · verify until clean · Push gate (runs before the agent's Bash call)</title>
-          <rect x="258" y="626" width="150" height="52" rx="8" class="c-mask"/>
-          <rect x="258" y="626" width="150" height="52" rx="8" class="c-messagebus" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-14;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-messagebus" transform="translate(264 632) scale(0.6875)">
+          <rect x="291" y="626" width="150" height="52" rx="8" class="c-mask"/>
+          <rect x="291" y="626" width="150" height="52" rx="8" class="c-messagebus" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-14;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-messagebus" transform="translate(297 632) scale(0.6875)">
             <circle cx="8" cy="8" r="5.3"/>
             <rect x="6.1" y="6.1" width="3.8" height="3.8" rx=".5" class="sigil-fill"/>
           </g>
-          <text data-node-label="" x="333" y="647" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Refused</text>
-          <text x="333" y="664" class="t-muted" font-size="8" text-anchor="middle">verify until clean</text>
+          <text data-node-label="" x="366" y="647" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Refused</text>
+          <text x="366" y="664" class="t-muted" font-size="8" text-anchor="middle">verify until clean</text>
         </g>
 
         <g id="node-skipped" data-node-id="skipped" data-node-label="Not checked" tabindex="0" role="button" aria-label="Focus Not checked, a person chose this, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="a person chose this" data-node-context="Push gate (runs before the agent's Bash call)">
           <title>Not checked · a person chose this · Push gate (runs before the agent's Bash call)</title>
-          <rect x="258" y="176" width="150" height="52" rx="8" class="c-mask"/>
-          <rect x="258" y="176" width="150" height="52" rx="8" class="c-backend" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-5;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="neutral" class="semantic-sigil s-backend" transform="translate(264 182) scale(0.6875)">
+          <rect x="291" y="176" width="150" height="52" rx="8" class="c-mask"/>
+          <rect x="291" y="176" width="150" height="52" rx="8" class="c-backend" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-5;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="neutral" class="semantic-sigil s-backend" transform="translate(297 182) scale(0.6875)">
             <rect x="3" y="3" width="10" height="10" rx="2"/>
             <circle cx="8" cy="8" r="1.2" class="sigil-fill"/>
           </g>
-          <text data-node-label="" x="329.7" y="197" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Not checked</text>
-          <text x="333" y="214" class="t-muted" font-size="8" text-anchor="middle">a person chose this</text>
+          <text data-node-label="" x="362.7" y="197" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Not checked</text>
+          <text x="366" y="214" class="t-muted" font-size="8" text-anchor="middle">a person chose this</text>
         </g>
 
         <g id="node-terminal" data-node-id="terminal" data-node-label="Your own terminal" tabindex="0" role="button" aria-label="Focus Your own terminal, never reaches this gate, Push gate (runs before the agent's Bash call)" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="never reaches this gate" data-node-context="Push gate (runs before the agent's Bash call)">
           <title>Your own terminal · never reaches this gate · Push gate (runs before the agent's Bash call)</title>
-          <rect x="258" y="86" width="150" height="52" rx="8" class="c-mask"/>
-          <rect x="258" y="86" width="150" height="52" rx="8" class="c-frontend" data-animate="node" style="--step: 12;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="person" class="semantic-sigil s-frontend" transform="translate(264 92) scale(0.6875)">
+          <rect x="291" y="86" width="150" height="52" rx="8" class="c-mask"/>
+          <rect x="291" y="86" width="150" height="52" rx="8" class="c-frontend" data-animate="node" style="--step: 12;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="person" class="semantic-sigil s-frontend" transform="translate(297 92) scale(0.6875)">
             <circle cx="8" cy="4.5" r="2.5"/><path d="M3 14v-2a5 5 0 0 1 10 0v2"/>
           </g>
-          <text data-node-label="" x="333" y="118" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Your own terminal</text>
-          <text x="333" y="130.3" class="t-muted" font-size="8" text-anchor="middle">never reaches this gate</text>
+          <text data-node-label="" x="366" y="118" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Your own terminal</text>
+          <text x="366" y="130.3" class="t-muted" font-size="8" text-anchor="middle">never reaches this gate</text>
         </g>
 
         <!-- Edge labels -->
         <g data-edge-from="bypass" data-edge-to="mutate" data-edge-label="no" data-edge-key="0" data-edge-id="e-bypass-no">
-          <rect x="119" y="233" width="30" height="14" rx="3" class="c-mask"/>
-          <text x="134" y="243" class="t-muted" font-size="8" text-anchor="middle">no</text>
+          <rect x="135.5" y="233" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="150.5" y="243" class="t-muted" font-size="8" text-anchor="middle">no</text>
         </g>
         <g data-edge-from="bypass" data-edge-to="skipped" data-edge-label="yes" data-edge-key="1" data-edge-id="e-bypass-yes">
-          <rect x="216" y="182" width="30" height="14" rx="3" class="c-mask"/>
-          <text x="231" y="192" class="t-edge-dashed" font-size="8" text-anchor="middle">yes</text>
+          <rect x="240.75" y="182" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="255.75" y="192" class="t-edge-dashed" font-size="8" text-anchor="middle">yes</text>
         </g>
         <g data-edge-from="cantrun" data-edge-to="allowed" data-edge-label="falls open" data-edge-key="2" data-edge-id="e-cantrun">
-          <rect x="190" y="722" width="58" height="14" rx="3" class="c-mask"/>
-          <text x="219" y="732" class="t-edge-dashed" font-size="8" text-anchor="middle">falls open</text>
+          <rect x="214.75" y="722" width="58" height="14" rx="3" class="c-mask"/>
+          <text x="243.75" y="732" class="t-edge-dashed" font-size="8" text-anchor="middle">falls open</text>
         </g>
         <g data-edge-from="chain" data-edge-to="failing" data-edge-label="no" data-edge-key="3" data-edge-id="e-chain-no">
-          <rect x="119" y="417" width="30" height="14" rx="3" class="c-mask"/>
-          <text x="134" y="427" class="t-muted" font-size="8" text-anchor="middle">no</text>
+          <rect x="135.5" y="417" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="150.5" y="427" class="t-muted" font-size="8" text-anchor="middle">no</text>
         </g>
         <g data-edge-from="chain" data-edge-to="r-chain" data-edge-label="yes" data-edge-key="4" data-edge-id="e-chain-yes">
-          <rect x="217" y="362" width="30" height="14" rx="3" class="c-mask"/>
-          <text x="232" y="372" class="t-edge-security" font-size="8" text-anchor="middle">yes</text>
+          <rect x="241.75" y="362" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="256.75" y="372" class="t-edge-security" font-size="8" text-anchor="middle">yes</text>
         </g>
 
         <g data-edge-from="failing" data-edge-to="missing" data-edge-label="no" data-edge-key="6" data-edge-id="e-failing-no">
-          <rect x="119" y="507" width="30" height="14" rx="3" class="c-mask"/>
-          <text x="134" y="517" class="t-muted" font-size="8" text-anchor="middle">no</text>
+          <rect x="135.5" y="507" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="150.5" y="517" class="t-muted" font-size="8" text-anchor="middle">no</text>
         </g>
         <g data-edge-from="failing" data-edge-to="r-failing" data-edge-label="yes" data-edge-key="7" data-edge-id="e-failing-yes">
-          <rect x="212" y="452" width="30" height="14" rx="3" class="c-mask"/>
-          <text x="227" y="462" class="t-edge-security" font-size="8" text-anchor="middle">yes</text>
+          <rect x="249.5" y="452" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="264.5" y="462" class="t-edge-security" font-size="8" text-anchor="middle">yes</text>
         </g>
         <g data-edge-from="missing" data-edge-to="routing" data-edge-label="no" data-edge-key="8" data-edge-id="e-missing-no">
-          <rect x="119" y="593" width="30" height="14" rx="3" class="c-mask"/>
-          <text x="134" y="603" class="t-muted" font-size="8" text-anchor="middle">no</text>
+          <rect x="135.5" y="593" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="150.5" y="603" class="t-muted" font-size="8" text-anchor="middle">no</text>
         </g>
         <g data-edge-from="missing" data-edge-to="r-missing" data-edge-label="yes" data-edge-key="9" data-edge-id="e-missing-yes">
-          <rect x="224" y="542" width="30" height="14" rx="3" class="c-mask"/>
-          <text x="239" y="552" class="t-edge-security" font-size="8" text-anchor="middle">yes</text>
+          <rect x="257" y="542" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="272" y="552" class="t-edge-security" font-size="8" text-anchor="middle">yes</text>
         </g>
         <g data-edge-from="mutate" data-edge-to="chain" data-edge-label="no" data-edge-key="10" data-edge-id="e-mutate-no">
-          <rect x="119" y="331" width="30" height="14" rx="3" class="c-mask"/>
-          <text x="134" y="341" class="t-muted" font-size="8" text-anchor="middle">no</text>
+          <rect x="135.5" y="331" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="150.5" y="341" class="t-muted" font-size="8" text-anchor="middle">no</text>
         </g>
         <g data-edge-from="mutate" data-edge-to="r-mutate" data-edge-label="yes" data-edge-key="11" data-edge-id="e-mutate-yes">
-          <rect x="221" y="272" width="30" height="14" rx="3" class="c-mask"/>
-          <text x="236" y="282" class="t-edge-security" font-size="8" text-anchor="middle">yes</text>
+          <rect x="245.75" y="272" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="260.75" y="282" class="t-edge-security" font-size="8" text-anchor="middle">yes</text>
         </g>
         <g data-edge-from="routing" data-edge-to="allowed" data-edge-label="no" data-edge-key="12" data-edge-id="e-routing-no">
-          <rect x="119" y="691" width="30" height="14" rx="3" class="c-mask"/>
-          <text x="134" y="701" class="t-muted" font-size="8" text-anchor="middle">no</text>
+          <rect x="135.5" y="691" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="150.5" y="701" class="t-muted" font-size="8" text-anchor="middle">no</text>
         </g>
         <g data-edge-from="routing" data-edge-to="r-routing" data-edge-label="yes" data-edge-key="13" data-edge-id="e-routing-yes">
-          <rect x="222" y="632" width="30" height="14" rx="3" class="c-mask"/>
-          <text x="237" y="642" class="t-edge-security" font-size="8" text-anchor="middle">yes</text>
+          <rect x="246.75" y="632" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="261.75" y="642" class="t-edge-security" font-size="8" text-anchor="middle">yes</text>
         </g>
 
         <!-- Legend -->

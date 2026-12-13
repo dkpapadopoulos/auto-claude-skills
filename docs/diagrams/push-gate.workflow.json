@@ -121,15 +121,21 @@
       "type": "security",
       "icon": "decision",
       "label": "Checks failed here?",
-      "sublabel": "verdict at this commit",
-      "explanation": "deny:verify-hardening. Only a verdict recorded at exactly this commit counts.",
+      "sublabel": "this commit, in a workflow",
+      "explanation": "deny:verify-hardening. Only a verdict recorded at exactly this commit counts, and only while the active workflow includes verification.",
       "sources": [
         {
           "path": "hooks/openspec-guard.sh",
-          "line": 1743,
+          "line": 1322,
+          "end_line": 1322
+        },
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 1737,
           "end_line": 1744
         }
-      ]
+      ],
+      "width": 175
     },
     {
       "id": "missing",
@@ -138,21 +144,22 @@
       "yOffset": 135,
       "type": "security",
       "icon": "decision",
-      "label": "No review or verification?",
-      "sublabel": "on record for this branch",
+      "label": "Review or verification missing?",
+      "sublabel": "both needed on this branch",
       "explanation": "deny:global-failclosed. Applies to every agent push and merge, with or without a workflow.",
       "sources": [
         {
           "path": "hooks/openspec-guard.sh",
           "line": 1771,
-          "end_line": 1798
+          "end_line": 1800
         },
         {
           "path": "hooks/openspec-guard.sh",
           "line": 1819,
           "end_line": 1820
         }
-      ]
+      ],
+      "width": 205
     },
     {
       "id": "routing",
