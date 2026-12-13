@@ -2,6 +2,8 @@
 
 A [Claude Code](https://code.claude.com) plugin that reads each prompt you type and, when it looks like development work, tells Claude which installed skills to use and in what order. It sits on top of [superpowers](https://github.com/obra/superpowers) and your other skill plugins: it routes to their skills, it does not replace them.
 
+Around that routing it does three more things: it ships [skills of its own](#bundled-skills) for the parts of the lifecycle other plugins leave uncovered (discovery, multi-model consultation, security scanning, incident analysis, ship checks, outcome review), it refuses an agent-run `git push` or merge until a review and a verification run are on record for the branch, and it carries workflow state across context compaction so a long session resumes at the step it was on.
+
 ## What It Does to a Session
 
 A prompt-submit hook scores your prompt against trigger patterns. If nothing matches and no workflow is in progress, it adds nothing. If something matches, it adds one block of text to Claude's context for that prompt. Once a prompt has started a workflow, later prompts in that session, even "ok", get the current step repeated until the workflow finishes. For a prompt that asks for a new feature, the block starts like this (trimmed):
@@ -27,6 +29,7 @@ Run `/skill-explain "your prompt"` to see how any prompt is scored and what woul
 
 - An agent-run `git push` or `gh pr merge` is refused unless both a code review and a verification run are recorded for the branch. [docs/enforcement-map.md](docs/enforcement-map.md) lists each push gate and its remedy, and `bash scripts/gate-status.sh` shows what would be refused on your current branch. To bypass, push from your own terminal or start Claude Code with `ACSM_SKIP_PUSH_GATE=1`.
 - An agent-run `gh` issue or pull-request post is refused when its body reproduces text from your private Claude memory files.
+- Sending a prompt to another vendor's model (`panel` and `second-opinion` can consult Codex) is refused until you have approved that exact package in a question Claude asks you. Set `consultation.egress_consent` to `"warn"` in `~/.claude/skill-config.json` to turn the approval check off.
 - Invoking a skill out of sequence produces a warning. It is a block only in this plugin's own repository, or when you set `phase_enforcement.skill_sequencing` to `deny` in `~/.claude/skill-config.json`.
 
 **How to turn it down.** Disable a skill's routing with `"overrides": {"<skill>": {"enabled": false}}` in `~/.claude/skill-config.json` (see [Configuration](#configuration)). This does not turn off the push gate. Remove the plugin with `/plugin uninstall auto-claude-skills@acsm`.
@@ -59,8 +62,8 @@ The plugin turns a loose collection of skills, hooks, and integrations into a ph
   | IMPLEMENT | Drives the execution-plan/TDD workflow; tells Claude to stop if implementation is written before a failing test | `agent-team-execution` for independent tasks, security guidance when installed |
   | REVIEW | Routes into `requesting-code-review` plus security scanning | `agent-team-review`, PR toolkit specialists, runtime validation, and drift checks when applicable |
   | SHIP | Routes through verification, `openspec-ship`, and branch completion | Commit/PR automation and memory consolidation when installed |
-  | LEARN | Routes to `outcome-review` for metrics and follow-up work | PostHog and Jira follow-through when installed |
-  | DEBUG | Overrides the current phase with structured debugging or incident investigation | `incident-analysis`, `alert-hygiene`, and observability context |
+  | LEARN | Routes to `outcome-review` for metrics and follow-up work | `alert-hygiene`, `capture-knowledge`, `improvement-miner`; PostHog and Jira follow-through when installed |
+  | DEBUG | Overrides the current phase with structured debugging or incident investigation | `incident-analysis`, `incident-trend-analyzer`, and observability context |
 
 - **Guardrails that support agentic work.** Phase-specific red flags, required sequences, and selective hard gates for high-risk cases like unverified pushes — most enforcement is in-session guidance, not blocking.
 
@@ -70,19 +73,19 @@ The plugin turns a loose collection of skills, hooks, and integrations into a ph
 
 ## Example Prompts
 
-**"design a secure frontend component"** → DESIGN phase. Activates brainstorming to explore requirements before coding. When `design-debate` is installed and the prompt warrants multi-agent exploration, it can also enter structured debate; `frontend-design` adds UI-specific patterns when installed. Companion tools query library docs for relevant API constraints.
+**"design a secure frontend component"** → DESIGN phase. Activates brainstorming to explore requirements before coding. When `design-debate` is installed and the prompt warrants multi-agent exploration, it can also enter structured debate; `frontend-design` is offered for UI-specific patterns when installed. The block also tells Claude to check existing specs and past decisions before proposing an approach.
 
 **"debug this login bug"** → DEBUG phase. Activates systematic-debugging (structured root-cause analysis). TDD is injected as a mandatory parallel — reproduce with a failing test before fixing. If GCP Observability is installed, context hints toward runtime logs.
 
-**"investigate this 502 spike"** → DEBUG phase. Activates incident-analysis, which inventories available infrastructure, classifies the failure against 7 bundled playbooks (bad-release, dependency failure, infra failure, node exhaustion, and others), runs a structured investigation with completeness gates, and generates a canonical postmortem with impact quantification.
+**"pods are crashlooping in production"** → DEBUG phase. Activates systematic-debugging and offers incident-analysis, which inventories available infrastructure, classifies the failure against 7 bundled playbooks (bad-release, dependency failure, infra failure, node exhaustion, and others), runs a structured investigation with completeness gates, and generates a canonical postmortem with impact quantification. Routing keys on the symptom words (crash loop, outage, postmortem, latency spike, connection failure and similar); `/investigate` starts incident-analysis directly whatever the wording.
 
-**"our alerts keep flapping"** → DEBUG phase. Activates alert-hygiene to pull GCP alert policies and incident history, cluster flapping patterns, and produce a confidence-grouped report with prescriptive next actions.
+**"our alerts keep flapping"** → LEARN phase. Offers alert-hygiene to pull GCP alert policies and incident history, cluster flapping patterns, and produce a confidence-grouped report with prescriptive next actions.
 
 **"ship this feature"** → SHIP phase. Activates a sequence starting with verification-before-completion (evidence before assertions), then openspec-ship (as-built documentation), through to finishing-a-development-branch (merge/PR/cleanup options).
 
 ## End-to-End Example
 
-One feature flowing through all seven phases, showing what the plugin injects at each step:
+One feature flowing through all seven phases, showing what the plugin injects at each step. The first prompt starts the workflow; after that the step shown follows which skills have actually been invoked, not the wording of each prompt, so the prompts from step 3 on are illustrative:
 
 1. **DISCOVER** — *"pull Jira ticket ABC-123 and draft a discovery brief"*
    `product-discovery` activates. Pulls the ticket, synthesizes the problem, and records a hypothesis artifact to reconcile later.
@@ -112,7 +115,10 @@ Artifacts from earlier phases stay readable throughout — the plan referenced i
 1. **SessionStart** builds a cached skill registry by merging default triggers, skills discovered from installed plugins, and any user overrides from `~/.claude/skill-config.json`. Also recovers state from interrupted sessions after compaction.
 2. **UserPromptSubmit** scores the prompt against trigger patterns — word-boundary matches score higher than substrings, and skill priority, name similarity, and keyword hits all contribute. The engine selects at most 1 process skill, 2 domain skills, and 1 workflow skill.
 3. **Phase composition** layers in requirements appropriate to the detected phase: mandatory TDD during implementation, red-flag halts for unverified completion claims, multi-step sequencing during ship.
-4. **Guard hooks** run on other lifecycle events — including OpenSpec compliance checks before commits, Serena nudges when Grep could use symbol navigation, context preservation before compaction, session state recovery after compaction, agent checkpoint tracking, and learning consolidation at session end.
+4. **Guard hooks** run on other lifecycle events:
+   - *Before a tool call:* the push gate and the SHIP-phase advisories on Bash commands, the memory-text check on `gh` posts, the skill-sequence check, the approval check for cross-vendor consultation, and nudges toward Serena or LSP symbol navigation when a text search is standing in for one.
+   - *After a tool call:* recording which skills were invoked and which reviewer subagents were dispatched and returned. This is the evidence the push gate reads.
+   - *Around compaction and session end:* saving workflow state before compaction, restoring it afterwards, checkpointing agent-team state, sending an idle teammate that still owns tasks back to work, and prompting for learning consolidation at stop.
 
 ## Install
 
@@ -175,6 +181,8 @@ The first command refreshes the marketplace catalogue, the second installs the n
 
 This plugin ships 26 skills that phase composition selects automatically. All but `unified-context-stack` (which registers as a plugin) are listed in `config/default-triggers.json` and discoverable at session start. Invoke one explicitly when the routing hasn't picked it up yet.
 
+Three slash commands come with them: `/setup` (install companions and integrations), `/skill-explain "<prompt>"` (show how a prompt is scored), and `/investigate "<service and symptoms>"` (start `incident-analysis` directly).
+
 | Phase | Skill | Purpose |
 |-------|-------|---------|
 | DISCOVER | [product-discovery](skills/product-discovery/SKILL.md) | Pulls Jira/Confluence context and synthesizes a discovery brief with structured hypothesis fields |
@@ -183,26 +191,26 @@ This plugin ships 26 skills that phase composition selects automatically. All bu
 | DESIGN | [agent-safety-review](skills/agent-safety-review/SKILL.md) | Evaluates autonomous-agent designs for the lethal trifecta (private data + untrusted input + outbound action) |
 | DESIGN | [skill-scaffold](skills/skill-scaffold/SKILL.md) | Emits repo-native seed files (SKILL.md skeleton, routing entry, test snippets) when creating new skills |
 | PLAN | [second-opinion](skills/second-opinion/SKILL.md) | ONE other model's view — independent opinion (your prior answer withheld) or critique (deliberately included) |
-| PLAN | [panel](skills/panel/SKILL.md) | Independent cross-family perspectives from SEVERAL models — single round, verbatim attributed delivery |
+| PLAN | [panel](skills/panel/SKILL.md) | Independent perspectives from SEVERAL models (default: the strongest available Claude model plus Codex) — single round, verbatim attributed delivery |
 | PLAN | [synthesize](skills/synthesize/SKILL.md) | Disagreement-preserving merge of panel output — composition-only |
 | IMPLEMENT | [agent-team-execution](skills/agent-team-execution/SKILL.md) | Executes plans with 3+ independent file-disjoint tasks via parallel specialist agents with shared contracts |
 | IMPLEMENT | [batch-scripting](skills/batch-scripting/SKILL.md) | Bulk file operations using `claude -p` with manifest, dry-run, and log-based retry |
+| IMPLEMENT | [authorial-judgment](skills/authorial-judgment/SKILL.md) | Editorial pass on a draft the reader will judge the writer by — essays, posts, talks, product copy, letters, outreach emails; not for README/API docs, specs or code |
 | REVIEW | [agent-team-review](skills/agent-team-review/SKILL.md) | Multi-perspective parallel code review (security, quality, spec compliance, adversarial governance) |
-| REVIEW | [security-scanner](skills/security-scanner/SKILL.md) | Semgrep SAST + Trivy vulnerability scanning with self-healing fix loop |
-| REVIEW | [runtime-validation](skills/runtime-validation/SKILL.md) | Realistic-context validation — browser E2E, API smoke, CLI checks, a11y audits with unified report |
+| REVIEW | [security-scanner](skills/security-scanner/SKILL.md) | STRIDE threat-model pre-pass, then whichever of Semgrep/Opengrep (SAST), Trivy (vulnerabilities) and Gitleaks (secrets) are installed, with a self-healing fix loop |
+| REVIEW | [runtime-validation](skills/runtime-validation/SKILL.md) | Proves a change through its real interfaces — browser E2E, API smoke, CLI checks, plus a11y, Lighthouse perf and visual-regression audits, degrading with the tools installed |
 | REVIEW | [implementation-drift-check](skills/implementation-drift-check/SKILL.md) | Spec-drift detection, assumption surfacing, and coverage gap identification against Intent Truth |
-| DEBUG | [incident-analysis](skills/incident-analysis/SKILL.md) | Tiered GCP log investigation with trace correlation, completeness gates, and canonical postmortem output |
-| DEBUG | [incident-trend-analyzer](skills/incident-trend-analyzer/SKILL.md) | On-demand postmortem trend analysis — recurrence grouping, MTTR/MTTD from canonical postmortem corpus |
-| DEBUG | [alert-hygiene](skills/alert-hygiene/SKILL.md) | Clusters flapping alerts and produces a confidence-grouped report with prescriptive next actions |
-| SHIP | [openspec-ship](skills/openspec-ship/SKILL.md) | Creates retrospective OpenSpec change, validates, archives, updates changelog |
-| SHIP | [deploy-gate](skills/deploy-gate/SKILL.md) | Pre-ship deployment readiness checklist — verifies configuration, documentation, and CI status |
-| LEARN | [outcome-review](skills/outcome-review/SKILL.md) | Queries PostHog metrics, synthesizes outcome report with per-hypothesis validation, creates follow-up Jira work (gated) |
-| Cross-cutting | [unified-context-stack](skills/unified-context-stack/SKILL.md) | Tiered retrieval across External / Internal / Historical / Intent Truth with graceful degradation |
 | REVIEW | [project-verification](skills/project-verification/SKILL.md) | Discovers the repo's declared test/lint/type gate, runs it locally, and emits structured pass/fail evidence |
 | REVIEW | [supply-chain-investigation](skills/supply-chain-investigation/SKILL.md) | Advisory-driven org-wide audit of a published supply-chain attack on a registry package |
-| IMPLEMENT | [authorial-judgment](skills/authorial-judgment/SKILL.md) | Post-draft revision pass for persuasive prose — essays, posts, talks; not for README/API docs or code |
+| DEBUG | [incident-analysis](skills/incident-analysis/SKILL.md) | Tiered GCP log investigation with trace correlation, completeness gates, and canonical postmortem output |
+| DEBUG | [incident-trend-analyzer](skills/incident-trend-analyzer/SKILL.md) | On-demand postmortem trend analysis — recurrence grouping, MTTR/MTTD from canonical postmortem corpus |
+| SHIP | [openspec-ship](skills/openspec-ship/SKILL.md) | Creates retrospective OpenSpec change, validates, archives, updates changelog |
+| SHIP | [deploy-gate](skills/deploy-gate/SKILL.md) | Pre-ship readiness report — the pull request's own reported CI checks, WIP commits, version and design artifacts, and what is still unverified |
+| LEARN | [outcome-review](skills/outcome-review/SKILL.md) | Queries PostHog metrics, synthesizes outcome report with per-hypothesis validation, creates follow-up Jira work (gated) |
+| LEARN | [alert-hygiene](skills/alert-hygiene/SKILL.md) | Clusters flapping alerts and produces a confidence-grouped report with prescriptive next actions |
 | LEARN | [capture-knowledge](skills/capture-knowledge/SKILL.md) | Human-gated capture of a durable team fact into `.claude/knowledge/`, with source-verify and secret-scan |
 | LEARN | [improvement-miner](skills/improvement-miner/SKILL.md) | Sweeps eval baselines, gate-status and memory feedback into a ranked proposal report; approved items become GitHub issues |
+| Cross-cutting | [unified-context-stack](skills/unified-context-stack/SKILL.md) | Tiered retrieval across External / Internal / Historical / Intent Truth with graceful degradation |
 
 ## Optional Integrations
 
@@ -210,13 +218,21 @@ Installed via `/setup` unless noted. The routing engine discovers these automati
 
 **Core workflow plugins** — superpowers (brainstorming, TDD, debugging, planning, code review), frontend-design, claude-md-management, claude-code-setup, pr-review-toolkit.
 
-**MCP and context sources** — Context7 (library documentation), GitHub (PR and issue management), Serena (LSP-based symbol navigation), Forgetful Memory (cross-session architectural knowledge), Context Hub CLI (curated doc annotations).
+**MCP and context sources** — Context7 (library documentation), GitHub (PR and issue management), Serena (LSP-based symbol navigation), Forgetful Memory (cross-session architectural knowledge), Context Hub CLI (curated doc annotations), PostHog (adoption and experiment metrics for `outcome-review`).
 
-**Phase enhancers** — commit-commands (structured commit/PR workflows), security-guidance (passive write-time guard), feature-dev (parallel exploration agents), hookify (custom behavior rules), skill-creator (skill benchmarking), cozempic (context protection — checkpoints team state before compaction, prunes sessions to stay within context limits).
+**Phase enhancers** — commit-commands (structured commit/PR workflows), security-guidance (passive write-time guard), feature-dev (parallel exploration agents), hookify (custom behavior rules), skill-creator (skill benchmarking), the per-language `<language>-lsp` plugins (type and compile errors), cozempic (context protection — checkpoints team state before compaction, prunes sessions to stay within context limits).
+
+**Standalone skills** — Anthropic's doc-coauthoring and webapp-testing, and optionally Vercel's web-design-guidelines and react-best-practices for frontend review.
+
+**Command-line tools** — Opengrep or Semgrep, Trivy and Gitleaks for `security-scanner`, which runs whichever are installed; the OpenSpec CLI for `openspec-ship` and spec-driven mode; Codex as the second model for `panel` and `second-opinion`; `gcloud` and `kubectl` for incident work.
+
+**Agent teams** — `agent-team-execution`, `agent-team-review` and `design-debate` use Claude Code's experimental agent teams; `/setup` offers to set `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`.
 
 **GCP Observability** — When the observability MCP is installed, incident-analysis and alert-hygiene gain direct log/trace/metric queries instead of falling back to gcloud CLI guidance.
 
-**Atlassian Rovo MCP** (formerly Atlassian MCP) — Jira, Confluence, and Compass connect via `/mcp` as a claude.ai managed integration at `https://mcp.atlassian.com/v1/mcp/authv2`. `/setup` includes a walkthrough that detects existing connections, warns on the legacy `/v1/mcp` endpoint (deprecated after 2026-06-30), and offers a copy-paste defaults block. Skills prefer the Rovo cross-system `search` tool for unified Jira+Confluence discovery.
+**Org context hub** — if your organization keeps a curated context and specs repo, `/setup` can connect a local clone so sessions in this repo get an index of the parts scoped to it.
+
+**Atlassian Rovo MCP** (formerly Atlassian MCP) — Jira, Confluence, and Compass connect via `/mcp` as a claude.ai managed integration at `https://mcp.atlassian.com/v1/mcp/authv2`. `/setup` includes a walkthrough that detects existing connections, warns on the legacy `/v1/mcp` endpoint, and offers a copy-paste defaults block. Skills prefer the Rovo cross-system `search` tool for unified Jira+Confluence discovery.
 
 ## Configuration
 
@@ -241,6 +257,15 @@ Optional. Create `~/.claude/skill-config.json` to customize routing behavior:
 ```
 
 Trigger syntax: `"+keyword"` adds, `"-keyword"` removes, `"keyword"` replaces all defaults.
+
+Other keys in the same file:
+
+| Key | Values | Effect |
+|-----|--------|--------|
+| `preset` | `standard` (same as none), `full`, `starter`, `spec-driven` | `starter` routes only to brainstorming, planning, debugging, code review, verification and branch finishing; `spec-driven` is [multi-user mode](#multi-user-mode-spec-driven) |
+| `phase_enforcement.skill_sequencing` | `deny`, `warn`, `off` | What happens when a skill is invoked before an earlier step of the workflow has evidence. Default: `warn` (`deny` in this plugin's own repository) |
+| `phase_enforcement.outbound` | `deny`, `warn`, `off` | Whether an agent push of workflow-covered work with no design or plan evidence is refused. Default: `warn`, which only records it |
+| `consultation.egress_consent` | `enforce`, `warn` | Whether sending a package to another vendor's model needs your approval of that exact package. Default: `enforce` |
 
 ## Multi-User Mode (spec-driven)
 
