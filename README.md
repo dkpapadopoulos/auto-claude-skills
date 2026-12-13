@@ -32,6 +32,13 @@ Run `/skill-explain "your prompt"` to see how any prompt is scored and what woul
 - Sending a prompt to another vendor's model (`panel` and `second-opinion` can consult Codex) is refused until you have approved that exact package in a question Claude asks you. Set `consultation.egress_consent` to `"warn"` in `~/.claude/skill-config.json` to turn the approval check off.
 - Invoking a skill out of sequence produces a warning. It is a block only in this plugin's own repository, or when you set `phase_enforcement.skill_sequencing` to `deny` in `~/.claude/skill-config.json`.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/push-gate-dark.svg">
+  <img alt="The push gate as a top-to-bottom checklist. An agent's git push or gh pr merge first checks whether ACSM_SKIP_PUSH_GATE=1 was set at launch; if so nothing is checked. Then, in order: commit and push in one command (push only), a review or verification step skipped in the active workflow, checks failed at this commit, no review or verification on record for the branch, and routing files unverified (push only, this plugin's own repository). The first yes refuses the call with its fix; all no means this gate allows it. Your own terminal never reaches the gate, and a gate that cannot run (no jq or library) lets the call through with a warning." src="docs/diagrams/push-gate-light.svg">
+</picture>
+
+*An agent push or merge stops at the first check that fails, and Claude is told the reason and the fix. Fixing one refusal can reveal the next. "Allowed" means this gate let the call run, not that GitHub accepted it.*
+
 **How to turn it down.** Disable a skill's routing with `"overrides": {"<skill>": {"enabled": false}}` in `~/.claude/skill-config.json` (see [Configuration](#configuration)). This does not turn off the push gate. Remove the plugin with `/plugin uninstall auto-claude-skills@acsm`.
 
 **Without superpowers.** Routing only selects installed skills, so no superpowers skill is mandated when it is absent, though review guidance may still name them. The push gate still applies: without superpowers its review and verification steps cannot be satisfied, so agent pushes are refused until you install it or use a bypass.
@@ -111,6 +118,13 @@ One feature flowing through all seven phases, showing what the plugin injects at
 Artifacts from earlier phases stay readable throughout — the plan referenced in REVIEW is the file written in PLAN; the hypothesis reconciled in LEARN is the one recorded in DISCOVER.
 
 ## How It Works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/how-it-works-dark.svg">
+  <img alt="How the hooks, local state and Claude fit together. Session start writes the skill registry; the prompt hook reads it, reads and updates session state, and adds guidance to Claude's context. After compaction, the current step is re-injected. Claude's Skill and Agent calls trigger recording hooks, which mark steps done in session state and record to the per-branch ledger. Claude runs the verification skill, which writes a verdict. Before a tool call, the pre-tool guards read session state, the branch ledger and the verdict, and allow or deny the call." src="docs/diagrams/how-it-works-light.svg">
+</picture>
+
+*Hooks add guidance to Claude's context and record progress in local files under `~/.claude`; only the pre-tool guards can refuse a call, and they read those files, not the text Claude was shown. Not drawn: navigation nudges, cross-vendor consent checks, agent-team checkpoints and the optional context pruner. The diagrams' sources are in [docs/diagrams/](docs/diagrams/README.md).*
 
 1. **SessionStart** builds a cached skill registry by merging default triggers, skills discovered from installed plugins, and any user overrides from `~/.claude/skill-config.json`. Also recovers state from interrupted sessions after compaction.
 2. **UserPromptSubmit** scores the prompt against trigger patterns — word-boundary matches score higher than substrings, and skill priority, name similarity, and keyword hits all contribute. The engine selects at most 1 process skill, 2 domain skills, and 1 workflow skill.

@@ -1,0 +1,490 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "How guidance and evidence fit together",
+    "output": ".archify/how-it-works.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/dkpapadopoulos/auto-claude-skills.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "adaacad81bd2516c11e9c2c52106019713f6cba6"
+    },
+    "legend": {
+      "entries": {
+        "backend": {
+          "label": "Hook or skill"
+        },
+        "database": {
+          "label": "File under ~/.claude"
+        },
+        "security": {
+          "label": "Can refuse a tool call"
+        },
+        "external": {
+          "label": "The model"
+        }
+      }
+    }
+  },
+  "components": [
+    {
+      "id": "claude",
+      "type": "external",
+      "label": "Claude",
+      "sublabel": "reads the guidance, decides which tools to call",
+      "sources": [
+        {
+          "path": "hooks/hooks.json",
+          "line": 27,
+          "end_line": 55,
+          "label": "prompt hooks"
+        },
+        {
+          "path": "hooks/hooks.json",
+          "line": 177,
+          "end_line": 235,
+          "label": "after-tool hooks"
+        }
+      ],
+      "pos": [
+        20,
+        30
+      ],
+      "size": [
+        850,
+        56
+      ]
+    },
+    {
+      "id": "start",
+      "type": "backend",
+      "label": "Session start",
+      "sublabel": "builds the registry",
+      "sources": [
+        {
+          "path": "hooks/session-start-hook.sh",
+          "line": 2,
+          "end_line": 7
+        },
+        {
+          "path": "hooks/session-start-hook.sh",
+          "line": 1662,
+          "end_line": 1662
+        }
+      ],
+      "pos": [
+        195,
+        520
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "registry",
+      "type": "database",
+      "label": "Skill registry",
+      "sublabel": "rebuilt each session",
+      "sources": [
+        {
+          "path": "hooks/session-start-hook.sh",
+          "line": 1662,
+          "end_line": 1662
+        },
+        {
+          "path": "hooks/skill-activation-hook.sh",
+          "line": 430,
+          "end_line": 431
+        }
+      ],
+      "pos": [
+        195,
+        360
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "prompt",
+      "type": "backend",
+      "label": "Prompt hook",
+      "sublabel": "scores every prompt",
+      "sources": [
+        {
+          "path": "hooks/skill-activation-hook.sh",
+          "line": 428,
+          "end_line": 432
+        },
+        {
+          "path": "hooks/skill-activation-hook.sh",
+          "line": 194,
+          "end_line": 198
+        },
+        {
+          "path": "hooks/skill-activation-hook.sh",
+          "line": 2040,
+          "end_line": 2040
+        }
+      ],
+      "pos": [
+        195,
+        190
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "session",
+      "type": "database",
+      "label": "Session state",
+      "sublabel": "steps done, skills used",
+      "sources": [
+        {
+          "path": "hooks/skill-activation-hook.sh",
+          "line": 196,
+          "end_line": 196
+        },
+        {
+          "path": "hooks/skill-completion-hook.sh",
+          "line": 1,
+          "end_line": 4
+        },
+        {
+          "path": "hooks/skill-completion-hook.sh",
+          "line": 78,
+          "end_line": 80
+        }
+      ],
+      "pos": [
+        370,
+        360
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "recorders",
+      "type": "backend",
+      "label": "Recording hooks",
+      "sublabel": "after Skill / Agent calls",
+      "sources": [
+        {
+          "path": "hooks/skill-completion-hook.sh",
+          "line": 1,
+          "end_line": 8
+        },
+        {
+          "path": "hooks/reviewer-completion-hook.sh",
+          "line": 1,
+          "end_line": 8
+        },
+        {
+          "path": "hooks/reviewer-completion-hook.sh",
+          "line": 204,
+          "end_line": 204
+        }
+      ],
+      "pos": [
+        370,
+        190
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "ledger",
+      "type": "database",
+      "label": "Branch ledger",
+      "sublabel": "survives new sessions",
+      "sources": [
+        {
+          "path": "hooks/lib/branch-ledger.sh",
+          "line": 1,
+          "end_line": 14
+        }
+      ],
+      "pos": [
+        545,
+        360
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "verify",
+      "type": "backend",
+      "label": "Verification",
+      "sublabel": "skill: runs your tests",
+      "sources": [
+        {
+          "path": "skills/project-verification/SKILL.md",
+          "line": 34,
+          "end_line": 34
+        },
+        {
+          "path": "scripts/verify-and-record.sh",
+          "line": 1,
+          "end_line": 8
+        }
+      ],
+      "pos": [
+        720,
+        190
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "verdict",
+      "type": "database",
+      "label": "Verdict",
+      "sublabel": "commit + pass / fail",
+      "sources": [
+        {
+          "path": "scripts/verify-and-record.sh",
+          "line": 598,
+          "end_line": 600
+        }
+      ],
+      "pos": [
+        720,
+        360
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "guards",
+      "type": "security",
+      "label": "Pre-tool guards",
+      "sublabel": "push gate, skill order",
+      "sources": [
+        {
+          "path": "hooks/openspec-guard.sh",
+          "line": 1771,
+          "end_line": 1798
+        },
+        {
+          "path": "hooks/skill-gate.sh",
+          "line": 75,
+          "end_line": 75
+        },
+        {
+          "path": "hooks/skill-gate.sh",
+          "line": 198,
+          "end_line": 198
+        }
+      ],
+      "pos": [
+        545,
+        190
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "recovery",
+      "type": "backend",
+      "label": "After compaction",
+      "sublabel": "re-shows the current step",
+      "sources": [
+        {
+          "path": "hooks/pre-compact-hook.sh",
+          "line": 55,
+          "end_line": 57
+        },
+        {
+          "path": "hooks/lib/compact-recovery-render.sh",
+          "line": 1,
+          "end_line": 12
+        },
+        {
+          "path": "hooks/lib/compact-recovery-render.sh",
+          "line": 46,
+          "end_line": 46
+        }
+      ],
+      "pos": [
+        20,
+        190
+      ],
+      "size": [
+        150,
+        60
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Local state under ~/.claude",
+      "wraps": [
+        "registry",
+        "session",
+        "ledger",
+        "verdict"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "prompt-guidance",
+      "from": "prompt",
+      "to": "claude",
+      "label": "adds guidance",
+      "variant": "emphasis",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "recovery-reinjects",
+      "from": "recovery",
+      "to": "claude",
+      "label": "re-injects step",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "claude-calls-skills",
+      "from": "claude",
+      "to": "recorders",
+      "label": "Skill / Agent",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "claude-tool-call",
+      "from": "claude",
+      "to": "guards",
+      "label": "tool call",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "guards-decide",
+      "from": "guards",
+      "to": "claude",
+      "label": "allow / deny",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "claude-runs-verify",
+      "from": "claude",
+      "to": "verify",
+      "label": "runs",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "registry-to-prompt",
+      "from": "registry",
+      "to": "prompt",
+      "label": "reads",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "prompt-session",
+      "from": "prompt",
+      "to": "session",
+      "label": "reads + updates"
+    },
+    {
+      "id": "recorders-session",
+      "from": "recorders",
+      "to": "session",
+      "label": "marks steps done",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "recorders-ledger",
+      "from": "recorders",
+      "to": "ledger",
+      "label": "records"
+    },
+    {
+      "id": "session-to-guards",
+      "from": "session",
+      "to": "guards",
+      "label": "reads"
+    },
+    {
+      "id": "ledger-to-guards",
+      "from": "ledger",
+      "to": "guards",
+      "label": "reads",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "verdict-to-guards",
+      "from": "verdict",
+      "to": "guards",
+      "label": "reads"
+    },
+    {
+      "id": "verify-writes-verdict",
+      "from": "verify",
+      "to": "verdict",
+      "label": "writes",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "start-writes-registry",
+      "from": "start",
+      "to": "registry",
+      "label": "writes",
+      "fromSide": "top",
+      "toSide": "bottom"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Guidance",
+      "items": [
+        "Text added to Claude's context; Claude decides what to run",
+        "A HALT in that text is an instruction, not a block"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Enforcement",
+      "items": [
+        "Only pre-tool guards can refuse a tool call",
+        "They read recorded state, not the text Claude was shown"
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "Left out",
+      "items": [
+        "Navigation nudges, cross-vendor consent checks, team checkpoints, optional context pruner"
+      ]
+    }
+  ]
+}
