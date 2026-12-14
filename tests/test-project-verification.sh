@@ -119,5 +119,36 @@ assert_contains "manual path records worktree_dirty as advisory (#181)" \
 assert_not_contains "the copied JSON example no longer instructs a post-run rev-parse (#181)" \
     "git rev-parse HEAD — the commit this verdict covers" "${skill}"
 
+# --- Proportionate verification for docs-only branches -----------------------
+# The push gate needs a clean verdict only for routing-governance pushes; on a
+# docs-only branch the full declared gate (40 min here) was being run anyway.
+# The skill may now run targeted checks there, but only if it says so and never
+# records a verdict for them: a verdict claims the DECLARED gate ran, and every
+# reader of verdict_is_clean relies on that (Codex critique, 2026-12-14).
+scope_sec="$(awk '/^## Docs-only branches/{f=1;print;next} f&&/^## /{exit} f' "${SKILL}" 2>/dev/null)"
+assert_not_empty "docs-only section exists" "${scope_sec}"
+assert_contains "docs-only: names the one push-gate leg that needs a verdict" "routing governance" "${scope_sec}"
+assert_contains "docs-only: verify-hardening refuses only a failing verdict" "reports failures" "${scope_sec}"
+assert_contains "docs-only: confirmed with gate-status, not assumed" "gate-status.sh" "${scope_sec}"
+assert_contains "docs-only: targeted checks reported as targeted" "targeted" "${scope_sec}"
+assert_contains "docs-only: the report says the declared gate did not run" "declared gate did not run" "${scope_sec}"
+assert_contains "docs-only: no verdict is recorded for targeted checks" "Do not run \`verify-and-record.sh\`" "${scope_sec}"
+assert_contains "docs-only: the declared gate stays the default when in doubt" "When in doubt" "${scope_sec}"
+
+# --- The SHIP composition text must not overstate the verdict -------------------
+# It said "REQUIRED: the push gate's verify-hardening check reads this artifact",
+# but verify-hardening denies only on a FAILING verdict at HEAD and an absent one
+# passes. config/default-triggers.json and config/fallback-registry.json are a
+# PAIR: both must carry the same text.
+_pv_purpose() { jq -r '.phase_compositions.SHIP.sequence[] | select(.step == "project-verification") | .purpose' "$1" 2>/dev/null; }
+p_def="$(_pv_purpose "${PROJECT_ROOT}/config/default-triggers.json")"
+p_fb="$(_pv_purpose "${PROJECT_ROOT}/config/fallback-registry.json")"
+assert_not_empty "SHIP project-verification purpose is readable" "${p_def}"
+assert_not_contains "SHIP text no longer says verify-hardening makes the verdict REQUIRED" \
+    "REQUIRED: the push gate's verify-hardening check reads this artifact" "${p_def}"
+assert_contains "SHIP text names routing governance as the leg that needs a clean verdict" "routing governance" "${p_def}"
+assert_contains "SHIP text keeps the straddled-commit warning" "gate-run-straddled-commit" "${p_def}"
+assert_equals "SHIP text is identical in the fallback registry (paired)" "${p_def}" "${p_fb}"
+
 print_summary
 exit $?

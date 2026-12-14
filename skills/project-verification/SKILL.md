@@ -17,6 +17,17 @@ Discover the repository's own declared test/lint/type gate, run it **locally**, 
 - This skill RUNS the gate and REPORTS structured evidence. It does NOT enforce — the evidence is advisory audit data, **not a trust boundary** (a session-written file is forgeable and may race across concurrent sessions). Hard enforcement keys on external CI (`deploy-gate`).
 - Discovery and execution happen ONLY here (a model-invoked skill). No hook discovers gates or runs the suite.
 
+## Docs-only branches: targeted checks, and say so
+
+The push gate needs a clean verdict in one case only: routing governance, a push touching `skills/`, `config/` or `hooks/` in a repository that has `config/default-triggers.json`. verify-hardening refuses a verdict that reports failures at HEAD; an absent verdict passes it. So on a branch that changes only documentation (plus test files it adds or edits), the full declared gate is often disproportionate. You may run targeted checks instead:
+
+1. Confirm it, do not assume it: `bash '<PLUGIN_ROOT>/scripts/gate-status.sh'` shows `routing governance : n/a`, and `git diff --name-only "$(git merge-base origin/main HEAD)"...HEAD` lists only documentation and test files.
+2. Run every test file the branch adds or changes, and every test that names a changed file (`grep -lF '<path>' tests/*`).
+3. Report them as targeted: what ran, its result, and that the declared gate did not run. Never write "tests pass" or "verified" without that qualifier.
+4. Do not run `verify-and-record.sh` with targeted commands, and do not write a verdict by hand: a verdict states that the declared gate ran, and every reader of it relies on that.
+
+When in doubt, when anything outside documentation and tests changed, or when the user asks for the gate, run the declared gate. A test that reads a changed file without naming it (a glob, a computed path) is not found by step 2.
+
 ## Step 1: Discover the gate (deterministic-first)
 
 Walk the ladder in `references/discovery-ladder.md` top-down, first-match-wins. Prefer the deterministic rungs (`.verify.yml`, manifest-standard targets, a clearly-labelled "run all tests" row) before any prose reasoning. On a genuine tie in the CLAUDE.md `## Commands` table (0 or ≥2 surviving candidates), STOP, show the candidates, ask which command(s) are the gate, and offer to write `.verify.yml` so the next run is deterministic. Note which rung produced the gate — it decides which commands run. Whether the
