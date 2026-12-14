@@ -1477,7 +1477,7 @@
       "sequence": [
         {
           "step": "project-verification",
-          "purpose": "Run the repo declared test/lint gate and record a sha-bound verdict. Only routing governance needs a clean verdict (a push touching skills/, config/ or hooks/ in a routing repo); verify-hardening refuses only a verdict that reports failures. On a docs-only branch the skill allows targeted checks instead. If the gate takes long enough to background, do NOT commit while it runs: a HEAD that moves mid-run records gate-run-straddled-commit and covers NO commit, so the verdict is wasted."
+          "purpose": "Run the repo declared test/lint gate and record a sha-bound verdict. Only routing governance needs a clean verdict (a push touching skills/, config/ or hooks/ in a routing repo); verify-hardening refuses only a verdict that reports failures at HEAD. On a docs-only branch the skill allows targeted checks instead. If the gate takes long enough to background, do NOT commit while it runs: a HEAD that moves mid-run records gate-run-straddled-commit and covers NO commit, so the verdict is wasted."
         },
         {
           "step": "deploy-gate",

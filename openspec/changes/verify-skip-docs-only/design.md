@@ -2,16 +2,18 @@
 
 ## Decision
 
-Guidance in the skill, not a mechanism. The push gate already does not require a verdict on a branch that routing governance does not cover (other legs accept the skill-invocation record), so the cost was behavioural: the skill offered one path, the full declared gate, and the SHIP text overstated why it was needed.
+Guidance in the skill, not a mechanism. The push gate already does not require a verdict on a branch that routing governance does not cover (global fail-closed accepts the `verification-before-completion` record as VERIFY evidence; `project-verification` itself credits nothing), so the cost was behavioural: the skill offered one path, the full declared gate, and the SHIP text overstated why it was needed.
 
 The skill's new section allows targeted checks when, and only when:
 
-1. `gate-status.sh` reports routing governance as `n/a`, and the branch diff lists only documentation and test files;
-2. the agent runs every test the branch adds or changes and every test naming a changed file;
-3. the report names what ran and states that the declared gate did not run;
-4. no verdict is written for the targeted run, because a verdict states the declared gate ran and `verdict_is_clean`'s readers rely on that.
+1. gate-status's `6 routing governance` line reads `n/a`, no verdict with failures is recorded at HEAD, and the branch's changes against its mainline are non-empty and documentation only (a branch that touches test files runs the declared gate: the gate-gaming check runs only with it);
+2. the agent runs the tests that name a changed path or one of its parent directories (a failed search means run the declared gate), plus `openspec validate --strict` for an OpenSpec change;
+3. the report names what ran, or says no tests ran, and states that the declared gate did not run;
+4. no verdict is written for the targeted run, because a verdict states the declared gate ran and `verdict_is_clean`'s readers rely on that; before pushing, gate-status's `5 global fail-closed gate` line must read `pass`.
 
-The declared gate stays the default: when in doubt, when anything else changed, or when the user asks for it.
+The declared gate stays the default: when in doubt, or when the user asks for it.
+
+A code review (2026-12-14) found the first wording led to a global fail-closed refusal (no VERIFY record), accepted an empty change list in repos whose mainline is not `origin/main`, and let test edits skip the gate-gaming check; all three are closed above and pinned in `tests/test-project-verification.sh`.
 
 ## Rejected: `skip_if_only_changed` in `.verify.yml`
 

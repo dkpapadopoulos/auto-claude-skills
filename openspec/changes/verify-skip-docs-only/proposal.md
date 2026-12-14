@@ -11,7 +11,7 @@ Two texts pushed toward the full run:
 
 ## What Changes
 
-- `project-verification/SKILL.md` gains a "Docs-only branches" section: confirm with `gate-status.sh` that routing governance does not apply, run the tests the branch changes or that name a changed file, report them as targeted with an explicit "the declared gate did not run", and never record a verdict for them.
+- `project-verification/SKILL.md` gains a "Docs-only branches" section: on a branch whose changes are only documentation, confirm with `gate-status.sh` that routing governance does not apply and no failing verdict sits at HEAD, run the tests that name a changed file or one of its directories, report them as targeted with an explicit "the declared gate did not run" (or "no tests ran"), and never record a verdict for them. A branch that touches test files runs the declared gate, because the gate-gaming check runs only with it. The section also says the push gate's VERIFY record comes from `verification-before-completion`, not from this skill.
 - The SHIP step text in `config/default-triggers.json` and its pair `config/fallback-registry.json` states which push-gate leg needs a clean verdict.
 - `tests/test-project-verification.sh` pins both.
 

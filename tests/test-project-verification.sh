@@ -130,7 +130,22 @@ assert_not_empty "docs-only section exists" "${scope_sec}"
 assert_contains "docs-only: names the one push-gate leg that needs a verdict" "routing governance" "${scope_sec}"
 assert_contains "docs-only: verify-hardening refuses only a failing verdict" "reports failures" "${scope_sec}"
 assert_contains "docs-only: confirmed with gate-status, not assumed" "gate-status.sh" "${scope_sec}"
-assert_contains "docs-only: targeted checks reported as targeted" "targeted" "${scope_sec}"
+assert_contains "docs-only: names gate-status's routing-governance line as printed" "\`6 routing governance\` line reads \`n/a\`" "${scope_sec}"
+# Review finding: with no verdict, global fail-closed needs the VERIFY record that only
+# verification-before-completion writes; project-verification credits nothing.
+assert_contains "docs-only: says where the push gate's VERIFY record comes from" "Skill(superpowers:verification-before-completion)" "${scope_sec}"
+assert_contains "docs-only: checks global fail-closed before pushing" "\`5 global fail-closed gate\` line reads \`pass\`" "${scope_sec}"
+assert_contains "docs-only: a failing verdict already at HEAD sends it to the declared gate" "no verdict with failures is recorded at HEAD" "${scope_sec}"
+# Review finding: a hardcoded origin/main gave an EMPTY list in other repos, which
+# vacuously reads as "only documentation".
+assert_not_contains "docs-only: no hardcoded origin/main merge-base" 'merge-base origin/main HEAD' "${scope_sec}"
+assert_contains "docs-only: an empty change list does not qualify" "non-empty" "${scope_sec}"
+# Review finding: test edits skip the gate-gaming check unless the declared gate runs.
+assert_contains "docs-only: a branch touching tests runs the declared gate" "adds or edits test files" "${scope_sec}"
+assert_contains "docs-only: the test search covers parent directories" "parent directories" "${scope_sec}"
+assert_contains "docs-only: a failing search sends it to the declared gate" "If the search errors" "${scope_sec}"
+assert_contains "docs-only: zero selected tests is reported, not hidden" "no tests ran" "${scope_sec}"
+assert_contains "docs-only: targeted checks reported as targeted" "Never write \"tests pass\" or \"verified\" without that qualifier" "${scope_sec}"
 assert_contains "docs-only: the report says the declared gate did not run" "declared gate did not run" "${scope_sec}"
 assert_contains "docs-only: no verdict is recorded for targeted checks" "Do not run \`verify-and-record.sh\`" "${scope_sec}"
 assert_contains "docs-only: the declared gate stays the default when in doubt" "When in doubt" "${scope_sec}"
@@ -147,6 +162,7 @@ assert_not_empty "SHIP project-verification purpose is readable" "${p_def}"
 assert_not_contains "SHIP text no longer says verify-hardening makes the verdict REQUIRED" \
     "REQUIRED: the push gate's verify-hardening check reads this artifact" "${p_def}"
 assert_contains "SHIP text names routing governance as the leg that needs a clean verdict" "routing governance" "${p_def}"
+assert_contains "SHIP text scopes verify-hardening to a failing verdict at HEAD" "reports failures at HEAD" "${p_def}"
 assert_contains "SHIP text keeps the straddled-commit warning" "gate-run-straddled-commit" "${p_def}"
 assert_equals "SHIP text is identical in the fallback registry (paired)" "${p_def}" "${p_fb}"
 
