@@ -16,6 +16,7 @@ Discover the repository's own declared test/lint/type gate, run it **locally**, 
 
 - This skill RUNS the gate and REPORTS structured evidence. It does NOT enforce — the evidence is advisory audit data, **not a trust boundary** (a session-written file is forgeable and may race across concurrent sessions). Hard enforcement keys on external CI (`deploy-gate`).
 - Discovery and execution happen ONLY here (a model-invoked skill). No hook discovers gates or runs the suite.
+- Docs-only branch? Read `references/docs-only-branches.md` before running the gate.
 
 ## Step 1: Discover the gate (deterministic-first)
 
