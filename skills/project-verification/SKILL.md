@@ -16,17 +16,7 @@ Discover the repository's own declared test/lint/type gate, run it **locally**, 
 
 - This skill RUNS the gate and REPORTS structured evidence. It does NOT enforce — the evidence is advisory audit data, **not a trust boundary** (a session-written file is forgeable and may race across concurrent sessions). Hard enforcement keys on external CI (`deploy-gate`).
 - Discovery and execution happen ONLY here (a model-invoked skill). No hook discovers gates or runs the suite.
-
-## Docs-only branches: targeted checks, and say so
-
-The push gate needs a clean verdict in one case only: routing governance, a push touching `skills/`, `config/` or `hooks/` in a repository that has `config/default-triggers.json`. verify-hardening refuses a verdict that reports failures at HEAD; an absent verdict passes it. The push gate's VERIFY requirement (global fail-closed) is met by `Skill(superpowers:verification-before-completion)` having run on the branch, not by this skill. So on a branch that changes only documentation the full declared gate is often disproportionate, and you may make an exception to running it:
-
-1. Confirm it, do not assume it. In `bash '<PLUGIN_ROOT>/scripts/gate-status.sh'`, the `6 routing governance` line reads `n/a` and no verdict with failures is recorded at HEAD. List the branch's changes against its mainline (the merge base with the remote's default branch, such as `origin/main` or `origin/master`): the list must be non-empty and hold only documentation (`*.md` outside skill directories, `docs/`, `openspec/` and the like). A branch that adds or edits test files, or anything else, runs the declared gate: the gate-gaming check runs only with it.
-2. Find the tests that read the changed files: search the repository's test files, recursively, for each changed path and for each of its parent directories. If the search errors, run the declared gate. Run what it finds; for an `openspec/` change also run `openspec validate <change> --strict`.
-3. Report them as targeted: what ran and its result, or "no tests ran" when none matched, and that the declared gate did not run. Never write "tests pass" or "verified" without that qualifier.
-4. Do not run `verify-and-record.sh` with targeted commands, and do not write a verdict by hand: a verdict states that the declared gate ran, and every reader of it relies on that. Before pushing, check that the `5 global fail-closed gate` line reads `pass`.
-
-When in doubt, or when the user asks for the gate, run the declared gate. A test that reads a changed file without naming it or its directory (a computed path) is not found by step 2.
+- Docs-only branch? Read `references/docs-only-branches.md` before running the gate.
 
 ## Step 1: Discover the gate (deterministic-first)
 

@@ -125,8 +125,13 @@ assert_not_contains "the copied JSON example no longer instructs a post-run rev-
 # The skill may now run targeted checks there, but only if it says so and never
 # records a verdict for them: a verdict claims the DECLARED gate ran, and every
 # reader of verdict_is_clean relies on that (Codex critique, 2026-12-14).
-scope_sec="$(awk '/^## Docs-only branches/{f=1;print;next} f&&/^## /{exit} f' "${SKILL}" 2>/dev/null)"
-assert_not_empty "docs-only section exists" "${scope_sec}"
+# The section lives in a reference: SKILL.md sits at the 19,500-byte re-attach
+# budget (test-skill-reattach-budget.sh), so it carries a one-line pointer only.
+DOCS_REF="${PROJECT_ROOT}/skills/project-verification/references/docs-only-branches.md"
+assert_contains "SKILL.md points docs-only branches at the reference" \
+    "Docs-only branch? Read \`references/docs-only-branches.md\` before running the gate." "${skill}"
+scope_sec="$(cat "${DOCS_REF}" 2>/dev/null)"
+assert_not_empty "docs-only reference exists" "${scope_sec}"
 assert_contains "docs-only: names the one push-gate leg that needs a verdict" "routing governance" "${scope_sec}"
 assert_contains "docs-only: verify-hardening refuses only a failing verdict" "reports failures" "${scope_sec}"
 assert_contains "docs-only: confirmed with gate-status, not assumed" "gate-status.sh" "${scope_sec}"
@@ -162,7 +167,7 @@ assert_not_empty "SHIP project-verification purpose is readable" "${p_def}"
 assert_not_contains "SHIP text no longer says verify-hardening makes the verdict REQUIRED" \
     "REQUIRED: the push gate's verify-hardening check reads this artifact" "${p_def}"
 assert_contains "SHIP text names routing governance as the leg that needs a clean verdict" "routing governance" "${p_def}"
-assert_contains "SHIP text scopes verify-hardening to a failing verdict at HEAD" "reports failures at HEAD" "${p_def}"
+assert_contains "SHIP text points docs-only branches at the skill's targeted checks" "docs-only branches the skill allows targeted checks" "${p_def}"
 assert_contains "SHIP text keeps the straddled-commit warning" "gate-run-straddled-commit" "${p_def}"
 assert_equals "SHIP text is identical in the fallback registry (paired)" "${p_def}" "${p_fb}"
 
