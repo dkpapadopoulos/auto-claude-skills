@@ -34,6 +34,11 @@ assert_contains "design-debate: lists existing capabilities before create" "ls o
 assert_contains "design-debate: prefers extending existing capability" "prefer extending" "$DEBATE_CONTENT"
 assert_contains "design-debate: ask when uncertain" "ask the user" "$DEBATE_CONTENT"
 
+# Cross-vendor redirect names the providers the dispatcher can actually reach
+# (consult-gemini-provider). The example prompt already says "gemini", so the needle
+# pins the redirect sentence itself, not the word.
+assert_contains "design-debate: redirect names Codex and Gemini" "send to Codex or Gemini" "$DEBATE_CONTENT"
+
 teardown_test_env
 
 echo ""

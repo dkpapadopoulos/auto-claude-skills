@@ -214,7 +214,7 @@ test_sends_only_through_the_consent_dispatcher() {
         # pasted path to be single-quoted: measured, a plugin root containing
         # `$(...)` EXECUTES inside double quotes when the reader pastes the line.
         # So this needle pins the dispatcher AND the safe quoting in one string.
-        assert_contains "${f}: prepares through the dispatcher" "consult-dispatch.sh' prepare codex" "${body}"
+        assert_contains "${f}: prepares through the dispatcher" "consult-dispatch.sh' prepare <codex|gemini> <file>" "${body}"
         assert_contains "${f}: sends through the dispatcher" 'consult-dispatch.sh send <digest>' "${body}"
         assert_contains "${f}: asks with the consent marker" '[egress-consent:<digest>]' "${body}"
         assert_contains "${f}: names the approve label" 'Approve and send' "${body}"
@@ -232,5 +232,43 @@ test_sends_only_through_the_consent_dispatcher() {
         'scripts/consult-dispatch.sh' "$(cat "${PROJECT_ROOT}/skills/design-debate/SKILL.md")"
 }
 test_sends_only_through_the_consent_dispatcher
+
+
+# ---------------------------------------------------------------------------
+# Gemini provider, the opt-in list, and warn mode (openspec consult-gemini-provider).
+# Asserted on the BODY: the frontmatter is not where the recipe lives. The warn-mode
+# needles pin the RED baseline's failure: in warn mode the agent still planned the
+# consent AskUserQuestion, a ceremony whose answer `send` never checks.
+# ---------------------------------------------------------------------------
+test_gemini_provider_opt_in_and_warn_mode() {
+    echo "-- test: gemini provider, opt-in list, warn-mode recipe, known limits --"
+    local f b
+    for f in skills/second-opinion/SKILL.md skills/panel/SKILL.md; do
+        b="$(awk 'NR==1 && /^---$/{f=1; next} f && /^---$/{f=0; next} !f' "${PROJECT_ROOT}/${f}" 2>/dev/null || true)"
+        assert_contains "${f}: probes the providers subcommand" "consult-dispatch.sh' providers" "${b}"
+        assert_contains "${f}: names the opt-in list" "consultation.providers" "${b}"
+        assert_contains "${f}: package starts with the destination line" "Its FIRST line is the destination line" "${b}"
+        assert_contains "${f}: gives the Codex destination line" "Destination: Codex (OpenAI)" "${b}"
+        assert_contains "${f}: gives the Gemini destination line" "Destination: Gemini (Google)" "${b}"
+        assert_contains "${f}: gives the Gemini read-only note" "can still search the web" "${b}"
+        assert_contains "${f}: warn mode keyed to prepare's output" 'starts with `consent enforcement is OFF`' "${b}"
+        assert_contains "${f}: warn mode shows the disclosure in chat" "Show that disclosure in chat" "${b}"
+        assert_contains "${f}: warn mode sends without the consent question" 'without an `AskUserQuestion`' "${b}"
+        assert_contains "${f}: warn mode needs the user's own request" "user's own message asked for another model's view" "${b}"
+        assert_contains "${f}: warn mode asks in plain text otherwise" "ask in plain text" "${b}"
+        assert_contains "${f}: known limit: web search" "web search cannot be blocked" "${b}"
+        assert_contains "${f}: known limit: ~/.agents/skills" "~/.agents/skills" "${b}"
+        assert_contains "${f}: relays a lock-down warning" "WARNING: lock-down did not hold" "${b}"
+        # Whitespace-collapsed: the old sentence was hard-wrapped mid-phrase in
+        # second-opinion, so a raw-body needle passed against the stale text (measured).
+        assert_not_contains "${f}: stale Codex-only sentence is gone" \
+            "The dispatcher supports only Codex today" "$(printf '%s' "${b:-<empty>}" | tr -s '[:space:]' ' ')"
+    done
+    assert_contains "second-opinion: unnamed uses the first available provider" \
+        'use the first provider it marks `available`' "${body}"
+    assert_contains "second-opinion: says which provider it chose" "say which provider" "${body}"
+    assert_contains "second-opinion: never substitutes a named model" "Never silently substitute" "${body}"
+}
+test_gemini_provider_opt_in_and_warn_mode
 
 print_summary
