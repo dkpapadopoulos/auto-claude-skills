@@ -7,7 +7,10 @@
 #   consult-dispatch.sh send <digest> [--model <name>]
 #       Send the frozen package read-only, if and only if a fresh, unused approval receipt
 #       for <digest> exists in this conversation (written by
-#       hooks/egress-consent-receipt-hook.sh from the user's answer).
+#       hooks/egress-consent-receipt-hook.sh from the user's answer). The provider (codex
+#       or gemini) is read from the package's own destination line, never from an argument.
+#       Gemini runs through `agy` locked down (hooks/lib/agy-headless.sh); its output ends
+#       with a `tools called:` line and a WARNING for any non-read-only tool that completed.
 #
 # Exit codes: 0 sent · 2 usage/unsupported · 3 CANNOT VERIFY · 4 NOT APPROVED ·
 #             5 MAY HAVE SENT · 6 secret-scan findings
@@ -182,9 +185,55 @@ _cleanup() {
 }
 trap _cleanup EXIT
 
+# The read-only tools a consult may complete without a warning (design step 7). An allowlist,
+# because agy's step_update tool names differ from its init.tools names.
+_AGY_CONSULT_ALLOW="read_file view_file list_dir grep_search find_by_name search_web"
+
+# Runs after the approval is claimed, from the isolated directory, on the verified private
+# copy already wrapped in ${_OUT}/message.json. Always exits: 0 sent, 5 MAY HAVE SENT.
+_send_gemini() {
+    local _m="${1:-gemini-4-neon-high}" _ev="${_OUT}/agy.ndjson" _arc _cid _ok=false
+    [ -n "${_m}" ] || _m="gemini-4-neon-high"
+    ( cd "${_ISO}" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+        agy --model "${_m}" --settings "$(agy_lockdown_settings)" --disable-slash-commands \
+        --print-timeout 10m --input-format stream-json --output-format stream-json ) \
+        < "${_OUT}/message.json" > "${_ev}" 2> "${_OUT}/agy.log"
+    _arc=$?
+    # Success needs agy's own exit 0 AND a SUCCESS result with a non-empty response: an
+    # interrupted run (e.g. print_timeout, exit 3) may carry a partial result.
+    if [ "${_arc}" -eq 0 ] && agy_result_ok "${_ev}"; then
+        # Not agy_event_field: it keeps only the first line of a value.
+        jq -R 'fromjson? // empty' "${_ev}" 2>/dev/null \
+            | jq -rs '[.[] | objects | select(.event == "result") | .result
+                       | select(.status == "SUCCESS") | .response | strings | select(. != "")] | first // empty' \
+                > "${_OUT}/answer.md" 2>/dev/null
+        [ -s "${_OUT}/answer.md" ] && _ok=true
+    fi
+    # Delete the saved conversation whatever the outcome, when its id is known.
+    _cid="$(agy_conversation_id "${_ev}")"
+    [ -n "${_cid}" ] || _cid="$(agy_event_field "${_ev}" result '.result.conversation_id')"
+    case "${_cid}" in
+        '') _err "note: no agy conversation id was seen, so no saved conversation was deleted." ;;
+        -*|*[!A-Za-z0-9_-]*) _err "note: unexpected agy conversation id, not deleted: ${_cid}" ;;
+        *) agy_forget_conversation "${_cid}" >&2 ;;
+    esac
+    if [ "${_ok}" = "true" ]; then
+        printf 'sent to gemini (locked down, isolated working directory)\n'
+        printf 'answer: %s\n' "${_OUT}/answer.md"
+        printf 'run directory (session scratch; delete with: rm -rf %s)\n' "${_OUT}"
+        # shellcheck disable=SC2086 # the allowlist is a fixed word list
+        agy_tool_audit "${_ev}" ${_AGY_CONSULT_ALLOW}
+        exit 0
+    fi
+    _err "MAY HAVE SENT: agy exited ${_arc} without a complete answer; the package may already have left this machine. Events: ${_ev}; log: ${_OUT}/agy.log. The approval was used; a retry needs the user's approval again."
+    # shellcheck disable=SC2086
+    agy_tool_audit "${_ev}" ${_AGY_CONSULT_ALLOW}
+    exit 5
+}
+
 _send() {
     [ $# -ge 1 ] || _usage
-    local _d="$1" _model="" _tok _pkg _copy _pd _grc _mode _v _now _r _ts _ask _veto _claimed="" _tmpd _rc
+    local _d="$1" _model="" _tok _pkg _copy _pd _grc _mode _v _now _r _ts _ask _veto _claimed="" _tmpd _rc _prov
     shift
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -201,7 +250,6 @@ _send() {
     _tok="$(_own_token)" || _cannot "${_NO_IDENTITY}"
     _pkg="$(egress_pkg_path "${_tok}" "${_d}")"
     [ -f "${_pkg}" ] || _not_approved "no prepared package for digest ${_d} in this conversation (run prepare first)"
-    command -v codex >/dev/null 2>&1 || { _err "codex CLI not found — nothing was sent. Ask the user how to proceed."; exit 2; }
 
     # Private working space BEFORE anything is claimed, so a failure here costs no approval.
     _tmpd="$(cd "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P)" \
@@ -226,6 +274,27 @@ _send() {
     egress_valid_digest "${_pd}" || _cannot "could not hash the package (no shasum or sha256sum)"
     [ "${_pd}" = "${_d}" ] \
         || _cannot "the frozen package no longer matches its digest (it was modified after prepare)" "Prepare the package again; the user must approve the new one."
+
+    # The vendor is the one the user approved: the destination line of the verified copy.
+    # No argument can choose it. Binary checks sit here, before any approval is claimed.
+    _prov="$(_package_provider "${_copy}")"
+    case "${_prov}" in
+        codex)
+            command -v codex >/dev/null 2>&1 || { _err "codex CLI not found — nothing was sent. Ask the user how to proceed."; exit 2; } ;;
+        gemini)
+            command -v agy >/dev/null 2>&1 || { _err "agy CLI not found — nothing was sent. Ask the user how to proceed."; exit 2; }
+            # shellcheck source=/dev/null
+            { . "${_ROOT}/hooks/lib/agy-headless.sh" 2>/dev/null \
+                && command -v agy_lockdown_settings >/dev/null 2>&1 \
+                && command -v agy_tool_audit >/dev/null 2>&1; } \
+                || _cannot "the agy library is not loadable under ${_ROOT}"
+            # The package goes on stdin as one stream-json user message, never in argv.
+            agy_wrap_message < "${_copy}" > "${_OUT}/message.json" 2>/dev/null && [ -s "${_OUT}/message.json" ] \
+                || _cannot "could not wrap the package for agy (jq failed)" ;;
+        *)
+            _err "the package has no recognised destination line, so it names no provider — nothing was sent. Prepare it again with a destination line."
+            exit 2 ;;
+    esac
 
     if command -v gitleaks >/dev/null 2>&1; then
         # From the empty isolated directory, without config overrides, ignoring inline
@@ -281,11 +350,17 @@ EOF
         [ -n "${_claimed}" ] || _not_approved "no fresh, unused approval for digest ${_d}. Approvals come only from the user's answer to the consent question, expire after 15 minutes, and authorise one send. Ask the user again with the consent question from 'prepare'"
     fi
 
+    _KEEP_OUT=true
+    if [ "${_prov}" = "gemini" ]; then
+        _send_gemini "${_model}"
+        exit 5   # not reached: _send_gemini always exits; never fall through to codex
+    fi
+    [ "${_prov}" = "codex" ] || exit 5   # not reached: the provider was checked before the claim
+
     # Everything Codex loads on its own is egress the preview never showed. Measured live
     # 2026-09-16: from an empty directory a plain `codex exec` still ran 18 user/plugin
     # hooks and started MCP servers. These flags removed both while still reaching the
     # model. A global ~/.codex/AGENTS.md is NOT known to be excluded (residual risk).
-    _KEEP_OUT=true
     ( cd "${_ISO}" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
         codex exec -s read-only -C "${_ISO}" --skip-git-repo-check --ephemeral \
         --ignore-user-config --disable hooks --disable plugins --disable memories --disable apps \
