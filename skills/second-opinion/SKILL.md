@@ -54,7 +54,9 @@ Availability is probed at dispatch, never assumed from cached or inherited belie
 `--named gemini` when the user named that model. It prints one line per eligible provider,
 `<name> available` or `<name> unavailable (<reason>)`, in the order of the user's opt-in
 list `consultation.providers` in `~/.claude/skill-config.json` (default `["codex"]`). A
-provider missing from that list is used only when the user names it.
+provider missing from that list is used only when the user names it. Before choosing,
+relay every `note:` line it prints to the user verbatim (an invalid `consultation.providers`
+that fell back to Codex, or an unknown model name).
 
 - **The user named Codex or Gemini:** use it when its line says `available`. When it says
   `unavailable`, give the reason and ask how to proceed. Never silently substitute another model for an explicit request.
@@ -92,7 +94,8 @@ that sends content off the machine by accident.
    1. Check that the user's own message asked for another model's view (named a model,
       or asked for a second opinion or a critique from another model). If it did not,
       ask in plain text whether to consult that provider, and send nothing before a yes.
-   2. Show that disclosure in chat, with the MODE.
+   2. Show that disclosure in chat, with the MODE (for Gemini its `mode:` line names both
+      known limits below).
    3. Run `bash '<PLUGIN_ROOT>/scripts/consult-dispatch.sh' send <digest>` with the digest
       it printed, without an `AskUserQuestion`: in warn mode `send` checks no approval, so
       there is nothing for a consent question to record.
@@ -104,7 +107,8 @@ that sends content off the machine by accident.
    preview is the complete package, verbatim, so the user sees exactly what will be sent.
    Say in the question the read-only note `prepare` prints: Codex runs read-only but its
    sandbox can still read other files on this machine; Gemini runs with writes, commands
-   and URL fetches denied, but can still search the web. Never pre-fill answers or
+   and URL fetches denied, but can still search the web, and the names and descriptions of
+   the skills in `~/.agents/skills` are also sent. Never pre-fill answers or
    annotations: a hook denies a consent question that arrives pre-answered, and only the
    user's own answer produces an approval. Ask even when the user named a model — the
    cost is one cheap confirmation.
@@ -145,10 +149,11 @@ commands, URL fetches and MCP tools denied. Do NOT use the `codex-rescue` subage
 it defaults to a write-capable run and bypasses the consent check. A second opinion must
 never be able to mutate the repository.
 
-When the participant is Gemini, tell the user its two known limits:
-web search cannot be blocked, so untrusted web text can reach its answer; and the names
-and descriptions of the skills in `~/.agents/skills` are sent with every Gemini call. Its `send` output lists
-`tools called:`; relay any `WARNING: lock-down did not hold: <tool>` line verbatim.
+When the participant is Gemini, state its two known limits in the consent question or the
+disclosure, before anything is sent: web search cannot be blocked, so untrusted web text
+can reach its answer; and the names and descriptions of the skills in `~/.agents/skills`
+are sent with every Gemini call. Its `send` output lists `tools called:`; relay any
+`WARNING: lock-down did not hold: <tool>` line verbatim.
 
 The dispatcher writes the raw response into its own private run directory and prints the
 path. For a same-family participant, write the raw response into a per-run scratch

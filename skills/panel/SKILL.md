@@ -25,7 +25,7 @@ Append verbatim to the prompt:
 
 ## Step 3: Resolve the Roster
 
-Default roster: the strongest available Claude model plus every opted-in provider it marks `available`. Availability is probed at dispatch, never assumed from cached or inherited beliefs. Run `bash '<PLUGIN_ROOT>/scripts/consult-dispatch.sh' providers`: it prints `<name> available` or `<name> unavailable (<reason>)` for each provider in the user's opt-in list `consultation.providers` in `~/.claude/skill-config.json` (default `["codex"]`). For each panelist the user requested by name, run it again with `--named codex` or `--named gemini`: a named provider is eligible whether or not it is listed, and an unlisted provider is never added unnamed.
+Default roster: the strongest available Claude model plus every opted-in provider it marks `available`. Availability is probed at dispatch, never assumed from cached or inherited beliefs. Run `bash '<PLUGIN_ROOT>/scripts/consult-dispatch.sh' providers`: it prints `<name> available` or `<name> unavailable (<reason>)` for each provider in the user's opt-in list `consultation.providers` in `~/.claude/skill-config.json` (default `["codex"]`). For each panelist the user requested by name, run it again with `--named codex` or `--named gemini`: a named provider is eligible whether or not it is listed, and an unlisted provider is never added unnamed. Before dispatching, relay every `note:` line it prints to the user verbatim (an invalid `consultation.providers` that fell back to Codex, or an unknown model name).
 
 - An opted-in provider marked `unavailable`: announce it with its reason and run the rest. In the delivery, name only the families that actually answered — never claim a three-family panel that ran two.
 - Default roster, no cross-family provider available: announce the degradation — a same-family panel is materially weaker per upstream evidence — and ask whether to proceed same-family or abort.
@@ -55,7 +55,8 @@ the machine by accident.
    1. Check that the user's own message asked for another model's view (asked for a
       panel, or named the models). If it did not, ask in plain text whether to run the
       panel, and send nothing before a yes.
-   2. Show that disclosure in chat, one per package.
+   2. Show that disclosure in chat, one per package (a Gemini one's `mode:` line names both
+      known limits in Step 5).
    3. For each printed digest, run `bash '<PLUGIN_ROOT>/scripts/consult-dispatch.sh' send <digest>`
       without an `AskUserQuestion`: in warn mode `send` checks no approval, so there is
       nothing for a consent question to record.
@@ -68,7 +69,8 @@ the machine by accident.
    preview is the complete package, verbatim — this is how the user sees
    what will be sent. Say in the question the read-only note `prepare` prints: Codex runs
    read-only but its sandbox can still read other files on this machine; Gemini runs with
-   writes, commands and URL fetches denied, but can still search the web. Never pre-fill answers or
+   writes, commands and URL fetches denied, but can still search the web, and the names and
+   descriptions of the skills in `~/.agents/skills` are also sent. Never pre-fill answers or
    annotations: a hook denies a consent question that arrives pre-answered, and only the
    user's own answer produces an approval. Ask even when the user named a model — the
    cost is one cheap confirmation.
@@ -98,7 +100,7 @@ compliance. Never send panel content any other way.
 
 Send each cross-family panelist with `consult-dispatch.sh send <digest>` from the main thread (the provider comes from the package's destination line), and spawn any Claude panelist in parallel as a fresh-context subagent. Each panelist gets the identical prompt in a fresh context containing only the approved material. Single round: no cross-talk, no visibility into other panelists, no follow-ups. Every cross-family dispatch is read-only, from an empty, isolated directory: Codex runs as `codex exec -s read-only`; Gemini runs through `agy` with file writes, commands, URL fetches and MCP tools denied. Do NOT use the `codex-rescue` subagent here: it defaults to a write-capable run and bypasses the consent check.
 
-When Gemini is on the roster, tell the user its two known limits: web search cannot be blocked, so untrusted web text can reach its answer; and the names and descriptions of the skills in `~/.agents/skills` are sent with every Gemini call. Its `send` output lists `tools called:`; relay any `WARNING: lock-down did not hold: <tool>` line verbatim.
+When Gemini is on the roster, state its two known limits in the consent question or the disclosure, before anything is sent: web search cannot be blocked, so untrusted web text can reach its answer; and the names and descriptions of the skills in `~/.agents/skills` are sent with every Gemini call. Its `send` output lists `tools called:`; relay any `WARNING: lock-down did not hold: <tool>` line verbatim.
 
 The dispatcher writes each cross-family answer into its own private run directory and prints the path. Write the other raw responses into a per-run scratch directory created with `mktemp -d` and `chmod 0700` — non-colliding, never a predictable path. Tell the user these directories are session scratch and how to delete them. Persist nothing to the repo unless asked.
 

@@ -259,6 +259,13 @@ test_gemini_provider_opt_in_and_warn_mode() {
         assert_contains "${f}: known limit: web search" "web search cannot be blocked" "${b}"
         assert_contains "${f}: known limit: ~/.agents/skills" "~/.agents/skills" "${b}"
         assert_contains "${f}: relays a lock-down warning" "WARNING: lock-down did not hold" "${b}"
+        # Final review I6: the spec says an invalid providers value MUST be announced, and the
+        # Gemini limits are consent material, so they go in the question/disclosure BEFORE send.
+        assert_contains "${f}: relays the providers note lines" 'relay every `note:` line it prints' "${b}"
+        assert_contains "${f}: Gemini consent text names the ~/.agents/skills limit" \
+            'the names and descriptions of the skills in `~/.agents/skills` are also sent' "$(printf '%s' "${b:-<empty>}" | tr -s '[:space:]' ' ')"
+        assert_contains "${f}: Gemini limits are stated before the send" \
+            "in the consent question or the disclosure, before anything is sent" "$(printf '%s' "${b:-<empty>}" | tr -s '[:space:]' ' ')"
         # Whitespace-collapsed: the old sentence was hard-wrapped mid-phrase in
         # second-opinion, so a raw-body needle passed against the stale text (measured).
         assert_not_contains "${f}: stale Codex-only sentence is gone" \
