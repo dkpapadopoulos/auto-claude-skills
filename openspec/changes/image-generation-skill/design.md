@@ -48,7 +48,7 @@ A user asks for an image ("generate an icon of …", "make a hero image for the 
 5. Copy it to `--out`. If the `--out` extension differs from the source format, convert with `sips` on macOS, else `magick` if present, else keep the source format and say so.
 6. Verify with `file --mime-type` that it is `image/*`, and read the pixel size.
 7. Delete the conversation with `agy conversations clean -y <id>`, after the copy. A failure to delete is announced.
-8. Print `image: <path>`, `size: WxH`, `prompt sent:` and the exact wrapped message, and `tools called:` (as in the consult provider). The read-only allowlist here adds `invoke_subagent` and `generate_image`: the captured run (`captures/locked-down-image-generation.ndjson`) shows the top level calling `invoke_subagent` for the image subagent.
+8. Print `image: <path>`, `size: WxH`, `prompt sent:` and the exact wrapped message, and `tools called:` (as in the consult provider). The allowlist here is `search_web`, `invoke_subagent` and `generate_image` (no read tools: the workspace is empty): the captured run (`captures/locked-down-image-generation.ndjson`) shows the top level calling `invoke_subagent` for the image subagent.
 
 Exit codes: 0 ok, 1 usage, 2 generation produced no image, 3 agy error (stderr shown), 11 not signed in, 12 timeout, 13 agy missing.
 

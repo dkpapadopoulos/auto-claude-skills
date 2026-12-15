@@ -4,8 +4,16 @@
 #
 #   gemini-image.sh <prompt> --out <path> [--model <name>] [--timeout <dur>] [--force]
 #
-# Exit codes: 0 ok, 1 usage, 2 generation produced no image, 3 agy error (stderr shown),
-#             11 not signed in, 12 timeout, 13 agy missing.
+# Exit codes: 0 ok, 1 usage, 2 generation produced no image, 3 agy error or unusable
+#             environment (stderr shown; includes a scratch dir inside a git repository and
+#             gitleaks failing to run), 6 secret-scan findings (nothing was sent),
+#             11 not signed in, 12 timeout, 13 agy missing, 130 interrupted (INT/TERM).
+#
+# There is no consent step: the prompt goes to Google on the user's own request. Before
+# anything is sent the wrapped prompt is secret-scanned with gitleaks, the way
+# consult-dispatch.sh scans a package; without gitleaks the run proceeds and says so.
+# Every path deletes the saved conversations (the run's and its image subagent's): history
+# entries and brain directories (agy_forget_conversation in hooks/lib/agy-headless.sh).
 #
 # Timeout signal (exit 12): agy enforces the limit itself through `--print-timeout <dur>`; this
 # script treats a run whose `result` event carries finished_reason "print_timeout" as 12,
@@ -19,7 +27,8 @@ _ROOT="${CLAUDE_PLUGIN_ROOT:-}"
 if [ -z "${_ROOT}" ] || [ ! -f "${_ROOT}/hooks/lib/agy-headless.sh" ]; then
     _ROOT="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)" || _ROOT=""
 fi
-_AGY_IMAGE_ALLOW="read_file view_file list_dir grep_search find_by_name search_web invoke_subagent generate_image"
+# Tools a run may complete without a warning. No read tools: the workspace is empty.
+_AGY_IMAGE_ALLOW="search_web invoke_subagent generate_image"
 
 _err() { printf '%s\n' "$*" >&2; }
 _usage() {
@@ -65,6 +74,7 @@ command -v jq >/dev/null 2>&1 || { _err "jq is required"; exit 3; }
 [ -n "${_ROOT}" ] && . "${_ROOT}/hooks/lib/agy-headless.sh" 2>/dev/null \
     && command -v agy_lockdown_settings >/dev/null 2>&1 \
     && command -v agy_tool_audit >/dev/null 2>&1 \
+    && command -v agy_subagent_conversation_ids >/dev/null 2>&1 \
     || { _err "the agy library is not loadable under ${_ROOT:-<unknown>}"; exit 3; }
 
 agy_ready
@@ -84,8 +94,37 @@ _cleanup() { [ -n "${_STAGE}" ] && rm -f "${_STAGE}"; rm -rf "${_WORK}"; }
 trap _cleanup EXIT
 trap 'exit 130' INT TERM
 
+# agy could load an enclosing repository's context (AGENTS.md and the like), which the prompt
+# never showed: refuse before anything is sent, as consult-dispatch.sh does.
+if command -v git >/dev/null 2>&1 \
+    && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM \
+        git -C "${_ISO}" rev-parse --git-dir > /dev/null 2>&1; then
+    _err "the scratch directory ${_ISO} is inside a git repository (TMPDIR=${_tmpd}); agy could load that repository's context — nothing was sent. Point TMPDIR outside any repository."
+    exit 3
+fi
+
 _wrapped="Generate exactly one image with your image tool. Do not run commands or write files. Prompt: ${_prompt}"
-printf '%s' "${_wrapped}" | agy_wrap_message > "${_WORK}/message.json" 2>/dev/null && [ -s "${_WORK}/message.json" ] \
+# The scanned file is the one that is wrapped and sent: no second copy of the prompt.
+printf '%s' "${_wrapped}" > "${_WORK}/prompt.txt" 2>/dev/null \
+    || { _err "could not stage the prompt — nothing was sent"; exit 3; }
+if command -v gitleaks >/dev/null 2>&1; then
+    # From the empty isolated directory, without config overrides, ignoring inline
+    # `gitleaks:allow` comments and any .gitleaksignore (the dispatcher's invocation).
+    ( cd "${_ISO}" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML \
+        gitleaks stdin --no-banner --redact --exit-code 3 --ignore-gitleaks-allow \
+            --gitleaks-ignore-path "${_ISO}" < "${_WORK}/prompt.txt" > /dev/null 2>&1 )
+    _grc=$?
+    case "${_grc}" in
+        0) ;;
+        3) _err "secret scan findings — nothing was sent. gitleaks flagged the prompt; remove the secret and run again."
+           exit 6 ;;
+        *) _err "gitleaks failed to run (exit ${_grc}) — nothing was sent."
+           exit 3 ;;
+    esac
+else
+    _err "note: gitleaks not available; prompt was not secret-scanned"
+fi
+agy_wrap_message < "${_WORK}/prompt.txt" > "${_WORK}/message.json" 2>/dev/null && [ -s "${_WORK}/message.json" ] \
     || { _err "could not wrap the prompt for agy (jq failed)"; exit 3; }
 
 _ev="${_WORK}/agy.ndjson"
@@ -101,13 +140,21 @@ _resolve_cid() {
         *) _safe_cid="${_cid}" ;;
     esac
 }
-# Delete the saved conversation (announce, never fail) and print the audit; used on every path.
+# Delete the saved conversations (announce, never fail); used on every path. The image
+# subagent keeps its own conversation and transcript, under brain/<its id>/.
 _forget() {
+    local _sid
     if [ -n "${_safe_cid}" ]; then
-        agy_forget_conversation "${_safe_cid}" || true
+        agy_forget_conversation "${_safe_cid}" "${_ISO}" || true
     else
         _err "note: no usable agy conversation id was seen, so no saved conversation was deleted."
     fi
+    while IFS= read -r _sid; do
+        [ -n "${_sid}" ] && [ "${_sid}" != "${_safe_cid}" ] || continue
+        agy_forget_conversation "${_sid}" "${_ISO}" || true
+    done <<EOFSUB
+$(agy_subagent_conversation_ids "${_ev}")
+EOFSUB
 }
 _audit() {
     # shellcheck disable=SC2086 # the allowlist is a fixed word list
@@ -126,7 +173,7 @@ _on_signal() {
         wait "${_APID}" 2>/dev/null
     fi
     _resolve_cid
-    [ -n "${_safe_cid}" ] && _forget
+    _forget
     _err "interrupted; no image was delivered."
     exit 130
 }
@@ -227,6 +274,11 @@ if [ "${_force}" -ne 1 ] && [ -e "${_out}" ]; then
     _audit
     exit 1
 fi
+# mktemp created the staging file 0600; deliver it with the mode a new file gets under this
+# umask (0666 & ~umask), as `touch` would.
+_um="$(umask)"
+case "${_um}" in ''|*[!0-7]*) _um=022 ;; esac
+chmod "$(printf '%o' $(( 0666 & ~0${_um} )))" "${_tmp}" 2>/dev/null || true
 if ! mv -f -- "${_tmp}" "${_out}" 2>/dev/null; then
     rm -f "${_tmp}"; _forget
     _err "could not write ${_out}"

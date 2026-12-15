@@ -47,8 +47,9 @@ through `scripts/gemini-image.sh`.
    revised prompt, run with `--force` to replace the file.
 
 5. **Report** the path, the size, and the `prompt sent:` block exactly as the script
-   printed it, so the user sees what went to Google. Show any `note:` line and any
-   `WARNING: lock-down did not hold` line too.
+   printed it, so the user sees what went to Google. Show any `note:` line (one says when
+   gitleaks was not available to scan the prompt) and any `WARNING: lock-down did not hold`
+   line too.
 
 ## When the script fails
 
@@ -58,7 +59,11 @@ through `scripts/gemini-image.sh`.
 - **Exit 12, timed out.** Retry once, in the background as in step 3, with a simpler
   prompt and `--timeout 9m`.
 - **Exit 2, no image produced.** Say so and offer one retry with a reworded prompt.
-- **Exit 3, `agy` error.** Show the error the script printed.
+- **Exit 6, secret scan findings.** Nothing was sent. Rewrite the prompt without the
+  secret (it should never have held one) and run again.
+- **Exit 3, `agy` or environment error.** Show the error the script printed (an `agy`
+  failure, gitleaks failing to run, or `TMPDIR` inside a git repository).
+- **Exit 130, interrupted.** No image was delivered; say so, and run again only if asked.
 - **Exit 1, usage.** Show the script's error line and act on what it names: an existing
   or directory `--out`, a missing folder, an empty prompt, a quoting slip that split the
   prompt, a bad `--model` or `--timeout`. Pass `--force` only when the user wants that

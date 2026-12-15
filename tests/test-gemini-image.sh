@@ -19,6 +19,8 @@ H="${T}/home"; mkdir -p "${H}"
 W="${T}/work"; mkdir -p "${W}"
 CAP="${PROJECT_ROOT}/openspec/changes/image-generation-skill/captures/locked-down-image-generation.ndjson"
 CAPID="$(jq -rs '[.[] | select(.event == "init") | .conversation_id] | first' "${CAP}")"
+# The image-generator subagent's own conversation (not rewritten by the stub).
+CAPSUB="$(jq -r 'select(.event == "step_update") | .step_update.subagent_info.subagents[]?.conversation_id // empty' "${CAP}" | head -n 1)"
 
 TOOLS="${T}/tools"; mkdir -p "${TOOLS}"
 for tool in bash sh cat mv rm cp date basename dirname sed tr cut mkdir chmod stat find head tail wc env \
@@ -36,7 +38,7 @@ if [ "\${1:-}" = "login" ] && [ "\${2:-}" = "--status" ]; then
     exit "\$(cat "${T}/agy.login.rc" 2>/dev/null || echo 0)"
 fi
 if [ "\${1:-}" = "conversations" ] && [ "\${2:-}" = "clean" ]; then
-    printf '%s\n' "\$*" >> "${T}/agy-clean"
+    printf '%s\n' "\$*" >> "${T}/agy-clean"; pwd > "${T}/agy-clean.cwd"
     exit "\$(cat "${T}/agy.clean.rc" 2>/dev/null || echo 0)"
 fi
 n=\$(ls "${AREC}" | wc -l | tr -d ' '); n=\$((n + 1)); d="${AREC}/\${n}"; mkdir -p "\$d"
@@ -44,6 +46,9 @@ printf '%s\n' "\$@" > "\$d/argv"; cat > "\$d/stdin"; pwd > "\$d/cwd"; env > "\$d
 cid="11111111-2222-3333-4444-\$(printf '%012d' "\$n")"
 printf '%s' "\$cid" > "${T}/agy.cid"
 ev="${CAP}"; [ -f "${T}/agy.events" ] && ev="${T}/agy.events"
+# agy keeps the subagent's transcript in its own brain dir.
+mkdir -p "\${HOME}/.gemini/antigravity-cli/brain/${CAPSUB}/.system_generated/logs"
+printf 'SUBAGENT TRANSCRIPT' > "\${HOME}/.gemini/antigravity-cli/brain/${CAPSUB}/.system_generated/logs/transcript.jsonl"
 if [ ! -f "${T}/agy.noimage" ]; then
     b="\${HOME}/.gemini/antigravity-cli/brain/\${cid}"
     mkdir -p "\$b/.system_generated/logs/media"
@@ -60,12 +65,32 @@ fi
 exit "\$(cat "${T}/agy.rc" 2>/dev/null || echo 0)"
 EOF
 chmod +x "${STUBS}/agy"
+# gitleaks: the consult dispatcher test's stub pattern. Mirrors real gitleaks 8.30: a config
+# variable or a .gitleaks.toml in the cwd replaces the rules ("finds nothing"), an allow
+# comment or a .gitleaksignore silences unless the flags say otherwise.
+GLS="${T}/gls"; mkdir -p "${GLS}"
+cat > "${GLS}/gitleaks" <<EOF
+#!/bin/bash
+in="\$(cat)"; printf '%s' "\$in" > "${T}/gl.stdin"; pwd > "${T}/gl.cwd"; printf '%s\n' "\$@" > "${T}/gl.argv"
+ignore_allow=no; ipath=.
+while [ \$# -gt 0 ]; do case "\$1" in --ignore-gitleaks-allow) ignore_allow=yes ;; -i|--gitleaks-ignore-path) ipath="\$2"; shift ;; esac; shift; done
+case "\$in" in *gitleaks:allow*) [ "\$ignore_allow" = yes ] || exit 0 ;; esac
+[ -f "\$ipath/.gitleaksignore" ] && exit 0
+if [ -n "\${GITLEAKS_CONFIG:-}" ] || [ -n "\${GITLEAKS_CONFIG_TOML:-}" ] || [ -f .gitleaks.toml ]; then exit 0; fi
+exit "\$(cat "${T}/gitleaks.rc" 2>/dev/null || echo 0)"
+EOF
+chmod +x "${GLS}/gitleaks"
 NOAGY="${T}/noagy"; mkdir -p "${NOAGY}"
-P_FULL="${STUBS}:${JQD}:${TOOLS}"
-P_NOAGY="${NOAGY}:${JQD}:${TOOLS}"
+P_FULL="${STUBS}:${GLS}:${JQD}:${TOOLS}"
+P_NOGL="${STUBS}:${JQD}:${TOOLS}"
+P_NOAGY="${NOAGY}:${GLS}:${JQD}:${TOOLS}"
+printf "${PNG_OCT}" > "${T}/ref.png"
 
 acalls() { ls "${AREC}" | wc -l | tr -d ' '; }
-reset() { rm -rf "${AREC:?}"/* "${H:?}"/.gemini "${W:?}"/*; rm -f "${T}/agy.rc" "${T}/agy.events" "${T}/agy.login.rc" "${T}/agy.clean.rc" "${T}/agy-clean" "${T}/agy.noimage" "${T}/agy.cid" "${T}/agy.hang" "${T}/agy.pid"; }
+reset() { rm -rf "${AREC:?}"/* "${H:?}"/.gemini "${W:?}"/*; rm -f "${T}/agy.rc" "${T}/agy.events" "${T}/agy.login.rc" "${T}/agy.clean.rc" "${T}/agy-clean" "${T}/agy-clean.cwd" "${T}/agy.noimage" "${T}/agy.cid" "${T}/agy.hang" "${T}/agy.pid" \
+    "${T}/gitleaks.rc" "${T}/gl.stdin" "${T}/gl.cwd" "${T}/gl.argv"; rm -f "${W:?}"/.gitleaks.toml "${W:?}"/.gitleaksignore; }
+# The main conversation's clean is the first one; subagent cleans follow.
+CLEAN1() { head -n 1 "${T}/agy-clean" 2>/dev/null; }
 # run <PATH> args... : sets OUT (stdout+stderr) and RC
 run() {
     local p="$1"; shift
@@ -78,14 +103,23 @@ reset
 run "${P_FULL}" "a flat lighthouse icon" --out "${W}/out.png"
 assert_equals "success exits 0" "0" "${RC}"
 assert_equals "agy invoked once" "1" "$(acalls)"
-assert_equals "newest top-level image is delivered (bytes equal the newer file)" "0" "$(cmp -s "${W}/out.png" "$(BRAIN)/new_2.png"; echo $?)"
+assert_equals "newest top-level image is delivered (bytes equal the newer file)" "0" "$(cmp -s "${W}/out.png" "${T}/ref.png"; echo $?)"
 assert_equals "delivered file is image/png" "image/png" "$(file --mime-type -b "${W}/out.png")"
 assert_contains "image: line printed" "image: ${W}/out.png" "${OUT}"
 assert_contains "size: line printed (1x1)" "size: 1x1" "${OUT}"
 assert_contains "tools called line printed" "tools called: " "${OUT}"
 assert_contains "the audit allows invoke_subagent (no warning)" "invoke_subagent" "${OUT}"
 assert_not_contains "no lock-down warning on the capture" "WARNING: lock-down did not hold" "${OUT}"
-assert_equals "conversation deleted after copy" "conversations clean -y $(cat "${T}/agy.cid")" "$(cat "${T}/agy-clean" 2>/dev/null)"
+assert_equals "conversation deleted after copy" "conversations clean -y $(cat "${T}/agy.cid")" "$(CLEAN1)"
+# Final review I2: the brain dirs (full transcript, image copies) go too, for the run AND
+# its image subagent; the clean runs from the isolated dir.
+assert_not_empty "setup: the capture names an image subagent conversation" "${CAPSUB}"
+assert_equals "the run's brain dir is removed after delivery" "no" "$([ -e "$(BRAIN)" ] && echo yes || echo no)"
+assert_equals "the image subagent's conversation is cleaned too" "conversations clean -y ${CAPSUB}" "$(sed -n 2p "${T}/agy-clean" 2>/dev/null)"
+assert_equals "the image subagent's brain dir is removed" "no" "$([ -e "${H}/.gemini/antigravity-cli/brain/${CAPSUB}" ] && echo yes || echo no)"
+case "$(cat "${T}/agy-clean.cwd" 2>/dev/null)" in */gemini-image.*/iso) ccwd=isolated ;; *) ccwd="$(cat "${T}/agy-clean.cwd" 2>/dev/null)" ;; esac
+assert_equals "the conversation clean runs from the isolated dir" "isolated" "${ccwd}"
+assert_equals "the delivered image survives the brain-dir removal" "0" "$(cmp -s "${W}/out.png" "${T}/ref.png"; echo $?)"
 
 echo "-- prompt sent verbatim, prompt only via stdin --"
 WRAP='Generate exactly one image with your image tool. Do not run commands or write files. Prompt: a flat lighthouse icon'
@@ -193,13 +227,15 @@ reset
 run "${P_FULL}" "p" --out "${W}/o.png"
 assert_equals "no image is exit 2" "2" "${RC}"
 assert_equals "no image: nothing written" "no" "$([ -e "${W}/o.png" ] && echo yes || echo no)"
-assert_equals "no image: conversation still deleted" "conversations clean -y $(cat "${T}/agy.cid")" "$(cat "${T}/agy-clean" 2>/dev/null)"
+assert_equals "no image: conversation still deleted" "conversations clean -y $(cat "${T}/agy.cid")" "$(CLEAN1)"
+assert_equals "no image: the image subagent's brain dir is removed" "no" "$([ -e "${H}/.gemini/antigravity-cli/brain/${CAPSUB}" ] && echo yes || echo no)"
 reset
 echo 1 > "${T}/agy.rc"
 run "${P_FULL}" "p" --out "${W}/o.png"
 assert_equals "agy error with no timeout signal is 3" "3" "${RC}"
 assert_equals "agy error: nothing written" "no" "$([ -e "${W}/o.png" ] && echo yes || echo no)"
-assert_equals "agy error: conversation deleted" "conversations clean -y $(cat "${T}/agy.cid")" "$(cat "${T}/agy-clean" 2>/dev/null)"
+assert_equals "agy error: conversation deleted" "conversations clean -y $(cat "${T}/agy.cid")" "$(CLEAN1)"
+assert_equals "agy error: the run's brain dir is removed" "no" "$([ -e "$(BRAIN)" ] && echo yes || echo no)"
 reset
 jq -c 'if .event == "result" then .result.finished_reason = "print_timeout" else . end' "${CAP}" > "${T}/agy.events"
 echo 3 > "${T}/agy.rc"
@@ -207,7 +243,7 @@ echo 3 > "${T}/agy.rc"
 run "${P_FULL}" "p" --out "${W}/o.png"
 assert_equals "result finished_reason print_timeout + exit 3 is 12" "12" "${RC}"
 assert_equals "timeout: nothing written" "no" "$([ -e "${W}/o.png" ] && echo yes || echo no)"
-assert_equals "timeout: conversation deleted" "conversations clean -y $(cat "${T}/agy.cid")" "$(cat "${T}/agy-clean" 2>/dev/null)"
+assert_equals "timeout: conversation deleted" "conversations clean -y $(cat "${T}/agy.cid")" "$(CLEAN1)"
 reset
 jq -c 'if .event == "result" then .result.finished_reason = "print_timeout" else . end' "${CAP}" > "${T}/agy.events"
 run "${P_FULL}" "p" --out "${W}/o.png"
@@ -221,7 +257,8 @@ assert_equals "image still delivered when clean fails" "image/png" "$(file --mim
 reset
 jq -c 'if .event == "init" then .conversation_id = "../../evil" else . end' "${CAP}" > "${T}/agy.events"
 run "${P_FULL}" "p" --out "${W}/o.png"
-assert_equals "unsafe conversation id: nothing cleaned" "no" "$([ -e "${T}/agy-clean" ] && echo yes || echo no)"
+assert_equals "unsafe conversation id: never passed to clean" "0" "$(cat "${T}/agy-clean" 2>/dev/null | grep -c evil)"
+assert_equals "unsafe conversation id: the run's (rewritten) id is not cleaned either" "0" "$(cat "${T}/agy-clean" 2>/dev/null | grep -c "$(cat "${T}/agy.cid")")"
 assert_equals "unsafe conversation id: no image is 2" "2" "${RC}"
 
 echo "-- interrupted run (TERM) still deletes the conversation --"
@@ -247,6 +284,7 @@ T1=$(date +%s)
 assert_equals "TERM: exit code is 130" "130" "${RC}"
 assert_equals "TERM: the script exits promptly, not after agy finishes" "yes" "$([ $((T1 - T0)) -lt 10 ] && echo yes || echo no)"
 assert_equals "TERM: conversation deleted" "conversations clean -y $(cat "${T}/agy.cid" 2>/dev/null)" "$(cat "${T}/agy-clean" 2>/dev/null)"
+assert_equals "TERM: the run's brain dir is removed" "no" "$([ -e "$(BRAIN)" ] && echo yes || echo no)"
 assert_contains "TERM: the interruption is announced" "interrupted; no image was delivered." "$(cat "${T}/term.out" 2>/dev/null)"
 APID="$(cat "${T}/agy.pid" 2>/dev/null)"
 assert_equals "TERM: agy is not left running" "no" "$([ -n "${APID}" ] && kill -0 "${APID}" 2>/dev/null && echo yes || echo no)"
@@ -271,5 +309,86 @@ run "${P_FULL}" "${HP}" --out "${W}/o.png"
 assert_equals "hostile prompt: exit 0" "0" "${RC}"
 assert_equals "hostile prompt: byte-identical inside content" "Generate exactly one image with your image tool. Do not run commands or write files. Prompt: ${HP}" "$(jq -r '.message.content' "${AREC}/1/stdin")"
 assert_equals "hostile prompt: no command ran" "no" "$([ -e "${W}/pwned" ] && echo yes || echo no)"
+
+echo "-- secret scan before anything is sent (final review I3) --"
+reset
+SECRET_PROMPT="a lighthouse icon AKIAEXAMPLE"
+echo 3 > "${T}/gitleaks.rc"
+run "${P_FULL}" "${SECRET_PROMPT}" --out "${W}/o.png"
+assert_equals "gitleaks findings: exit 6" "6" "${RC}"
+assert_contains "gitleaks findings: announced, nothing sent" "secret scan findings — nothing was sent" "${OUT}"
+assert_equals "gitleaks findings: agy never runs" "0" "$(acalls)"
+assert_equals "gitleaks findings: nothing written" "0" "$(ls -A "${W}" | wc -l | tr -d ' ')"
+assert_equals "the scan sees exactly the wrapped message that would be sent" \
+    "Generate exactly one image with your image tool. Do not run commands or write files. Prompt: ${SECRET_PROMPT}" "$(cat "${T}/gl.stdin" 2>/dev/null)"
+case "$(cat "${T}/gl.cwd" 2>/dev/null)" in */gemini-image.*/iso) glcwd=isolated ;; *) glcwd="$(cat "${T}/gl.cwd" 2>/dev/null)" ;; esac
+assert_equals "gitleaks runs from the isolated dir" "isolated" "${glcwd}"
+assert_contains "gitleaks gets an explicit ignore path" "--gitleaks-ignore-path" "$(cat "${T}/gl.argv" 2>/dev/null)"
+export GITLEAKS_CONFIG=/dev/null
+run "${P_FULL}" "${SECRET_PROMPT}" --out "${W}/o.png"
+unset GITLEAKS_CONFIG
+assert_equals "GITLEAKS_CONFIG in the environment does not silence the scan" "6" "${RC}"
+printf 'x' > "${W}/.gitleaks.toml"
+run "${P_FULL}" "${SECRET_PROMPT}" --out "${W}/o.png"
+assert_equals "a .gitleaks.toml in the caller's cwd does not silence the scan" "6" "${RC}"
+rm -f "${W}/.gitleaks.toml"; : > "${W}/.gitleaksignore"
+run "${P_FULL}" "${SECRET_PROMPT}" --out "${W}/o.png"
+assert_equals "a .gitleaksignore in the caller's cwd does not silence the scan" "6" "${RC}"
+rm -f "${W}/.gitleaksignore"
+run "${P_FULL}" "${SECRET_PROMPT} gitleaks:allow" --out "${W}/o.png"
+assert_equals "a gitleaks:allow in the prompt does not silence the scan" "6" "${RC}"
+assert_equals "no finding run reached agy" "0" "$(acalls)"
+echo 1 > "${T}/gitleaks.rc"
+run "${P_FULL}" "p" --out "${W}/o.png"
+assert_equals "gitleaks failing to run: exit 3" "3" "${RC}"
+assert_contains "gitleaks failing to run: nothing was sent" "nothing was sent" "${OUT}"
+assert_equals "gitleaks failing to run: agy never runs" "0" "$(acalls)"
+reset
+run "${P_FULL}" "p" --out "${W}/o.png"
+assert_equals "control: a clean scan sends (0)" "0" "${RC}"
+assert_not_contains "control: a clean scan prints no scan note" "not secret-scanned" "${OUT}"
+reset
+run "${P_NOGL}" "p" --out "${W}/o.png"
+assert_equals "gitleaks missing: still sends (0)" "0" "${RC}"
+assert_contains "gitleaks missing: announced" "note: gitleaks not available; prompt was not secret-scanned" "${OUT}"
+
+echo "-- allowlist (final review I4) --"
+reset
+{ grep -vF '"event":"result"' "${CAP}"
+  jq -c 'select(.event == "step_update" and .step_update.tool_name == "read_file")
+         | .step_update.state = "DONE" | .step_update.step_index = 90 | del(.step_update.tool_info.error)' \
+      "${PROJECT_ROOT}/openspec/changes/consult-gemini-provider/captures/lockdown-denials-write-command-outside-read.ndjson"
+  grep -F '"event":"result"' "${CAP}"; } > "${T}/agy.events"
+run "${P_FULL}" "p" --out "${W}/o.png"
+assert_contains "image allowlist: a completed read_file warns" "WARNING: lock-down did not hold: read_file" "${OUT}"
+assert_not_contains "image allowlist: invoke_subagent still allowed" "did not hold: invoke_subagent" "${OUT}"
+
+echo "-- scratch dir inside a git repository is refused (final review I5) --"
+reset
+mkdir -p "${T}/repo/tmp"; git -C "${T}/repo" init -q 2>/dev/null
+ln -sf "$(command -v git)" "${TOOLS}/git"
+OUT="$(cd "${W}" && PATH="${P_FULL}" HOME="${H}" TMPDIR="${T}/repo/tmp" /bin/bash "${IMG}" "p" --out "${W}/o.png" 2>&1 < /dev/null)"; RC=$?
+assert_equals "TMPDIR inside a git repo: exit 3" "3" "${RC}"
+assert_contains "TMPDIR inside a git repo: says why" "inside a git repository" "${OUT}"
+assert_contains "TMPDIR inside a git repo: nothing was sent" "nothing was sent" "${OUT}"
+assert_equals "TMPDIR inside a git repo: agy never runs" "0" "$(acalls)"
+assert_equals "TMPDIR inside a git repo: no scratch dir left" "0" "$(ls -A "${T}/repo/tmp" | wc -l | tr -d ' ')"
+reset
+run "${P_FULL}" "p" --out "${W}/o.png"
+assert_equals "control: with git on PATH and TMPDIR outside a repo it sends (0)" "0" "${RC}"
+
+echo "-- delivered file mode follows the umask (final review M1) --"
+_mode() { stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1" 2>/dev/null; }
+OLDUM="$(umask)"
+for um in 022 002 027; do
+    reset
+    umask "${um}"
+    run "${P_FULL}" "p" --out "${W}/m.png"
+    rm -f "${T}/touched"; touch "${T}/touched"
+    umask "${OLDUM}"
+    assert_equals "umask ${um}: run exits 0" "0" "${RC}"
+    assert_equals "umask ${um}: delivered mode equals what touch creates" "$(_mode "${T}/touched")" "$(_mode "${W}/m.png")"
+done
+umask "${OLDUM}"
 
 print_summary
