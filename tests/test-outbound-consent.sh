@@ -72,7 +72,10 @@ assert_eq "sidechain dispatch is marked" "true" "$(tail -1 "$LOG" | jq -r .sidec
 
 echo "-- test: agy (Antigravity) print-mode dispatch is announced and recorded --"
 for c in 'agy -p "review"' 'agy --print x' 'printf x | agy --input-format stream-json --output-format stream-json' \
-         '/Users/u/.local/bin/agy --prompt hi' 'cd /p && agy -p "x"' 'FOO=1 agy -p x'; do
+         '/Users/u/.local/bin/agy --prompt hi' 'cd /p && agy -p "x"' 'FOO=1 agy -p x' \
+         'out=$(agy -p "review")' 'timeout 600 agy -p x' 'env agy -p x' 'nohup agy -p x' 'command agy -p x' \
+         'time agy -p x' 'exec agy -p x' '(agy -p x)' '{ agy -p x; }' 'for f in a; do agy -p x; done' \
+         'if agy -p x; then echo ok; fi' '! agy -p x' 'cat pkg | xargs agy -p' '"agy" -p x' 'echo agy -p x'; do
     n0="$(records)"
     o="$(run "$(bash_payload "$c")")"
     assert_has "announced: $c" "outside scripts/consult-dispatch.sh" "$o"
@@ -85,12 +88,23 @@ assert_eq "antigravity subagent shape" "agent:antigravity:antigravity-delegate" 
 assert_no "antigravity prompt is never recorded" "SECRET AGY" "$(cat "$LOG")"
 n0="$(records)"
 for c in 'agy models' 'agy usage' 'agy login --status' 'agy conversations clean -y x' 'ls ~/.local/bin/agy' \
-         'agy models; grep -p foo x' 'echo agy -p x' 'grep -p agy file' \
+         'agy models; grep -p foo x' 'grep -p agy file' \
          'bash /p/scripts/consult-dispatch.sh send 0123abc' 'bash /p/scripts/consult-dispatch.sh prepare gemini /tmp/pkg.md' \
          'scripts/gemini-image.sh "icon" --out a.jpg'; do
     assert_empty "silent: $c" "$(run "$(bash_payload "$c")")"
 done
 assert_eq "none of the silent agy commands recorded" "$n0" "$(records)"
+
+echo "-- test: sanctioned-path exemption does not hide a real send in a substitution --"
+for c in 'bash scripts/consult-dispatch.sh send abc $(gemini -p "secret")' 'bash scripts/consult-dispatch.sh send abc `gemini -p x`' \
+         'bash scripts/consult-dispatch.sh send abc >(gemini -p y)' 'scripts/gemini-image.sh x $(openai api chat)'; do
+    assert_has "announced: $c" "outside scripts/consult-dispatch.sh" "$(run "$(bash_payload "$c")")"
+done
+echo "-- test: a huge heredoc stays fast --"
+BIG="$H/big.txt"; { echo "cat <<EOF"; i=0; while [ $i -lt 4000 ]; do echo "line $i gemini agy -p; x && y | z"; i=$((i+1)); done; echo EOF; } > "$BIG"
+PL="$(bash_payload "$(cat "$BIG")")"
+t0="$(date +%s)"; run "$PL" >/dev/null; t1="$(date +%s)"
+if [ $((t1 - t0)) -lt 2 ]; then _p "4000-line heredoc under 2s"; else _f "4000-line heredoc slow" "$((t1 - t0))s"; fi
 
 echo "-- test: reading the frozen package is normal, not a forgery --"
 n0="$(records)"

@@ -75,52 +75,71 @@ case "${_TOOL}" in
         case "${_CMD}" in
             *"codex exec"*|*"codex resume"*) _SHAPE="bash:codex-cli" ;;
         esac
-        # Walk segments (split on ; & | and newlines) and WORDS, not the whole line: `agy`
-        # counts only as a segment's command word (bare or a path ending /agy) whose own
-        # arguments carry a print flag. Segments that run a sanctioned path (the dispatcher,
-        # gemini-image.sh) are dropped from _CMD_EFF so a vendor name in their args is silent.
-        _CMD_EFF=""
+        # Walk segments (split on ; & | and newlines) and WORDS, not the whole line. A segment
+        # that runs a sanctioned path (the dispatcher, gemini-image.sh) is exempt ONLY if it
+        # holds no command/process substitution, which could carry a real send. An `agy` word
+        # (wrappers, quotes, parens, `$(`, `x=` stripped; no wrapper-word list) followed LATER
+        # in the same segment by a print flag is a dispatch. Over-announcing is the safe side.
+        _VENDOR=false
         _AGY=false
         while IFS= read -r _SEG; do
-            _CW=""; _REST=""
             set -f
             # shellcheck disable=SC2086
             set -- ${_SEG}
             set +f
-            while [ $# -gt 0 ]; do
-                case "$1" in
-                    [A-Za-z_]*=*) shift ;;
-                    *) break ;;
+            [ $# -gt 0 ] || continue
+            _EX=true
+            case "${_SEG}" in
+                *'$('*|*'`'*|*'<('*|*'>('*) _EX=false ;;
+            esac
+            if [ "${_EX}" = "true" ]; then
+                _FW=""
+                for _W in "$@"; do
+                    case "${_W}" in
+                        [A-Za-z_]*=*) ;;
+                        bash|sh|/bin/bash|/bin/sh) ;;
+                        *) _FW="${_W}"; break ;;
+                    esac
+                done
+                case "${_FW}" in
+                    consult-dispatch.sh|*scripts/consult-dispatch.sh|gemini-image.sh|*scripts/gemini-image.sh) continue ;;
+                esac
+            fi
+            case "${_SEG}" in
+                *"gemini "*|*"openai "*|*"llm -m"*) _VENDOR=true ;;
+            esac
+            _SAW=false
+            for _W in "$@"; do
+                if [ "${_SAW}" = "true" ]; then
+                    case "${_W}" in
+                        -p|--print|--prompt|--input-format|--print=*|--prompt=*|--input-format=*) _AGY=true; break ;;
+                    esac
+                fi
+                _C="${_W##*=}"
+                _C="${_W}"; case "${_C}" in *=*) _C="${_C##*=}" ;; esac
+                while :; do
+                    case "${_C}" in
+                        '$('*) _C="${_C#??}" ;;
+                        '('*|'{'*|'"'*|"'"*|'`'*) _C="${_C#?}" ;;
+                        *) break ;;
+                    esac
+                done
+                while :; do
+                    case "${_C}" in
+                        *')'|*'}'|*'"'|*"'"|*'`') _C="${_C%?}" ;;
+                        *) break ;;
+                    esac
+                done
+                case "${_C}" in
+                    agy|*/agy) _SAW=true ;;
                 esac
             done
-            [ $# -gt 0 ] || continue
-            _CW="$1"; shift
-            case "${_CW}" in
-                */consult-dispatch.sh|consult-dispatch.sh|*/gemini-image.sh|gemini-image.sh) continue ;;
-                bash|sh|/bin/bash|/bin/sh)
-                    case "${1:-}" in
-                        */consult-dispatch.sh|consult-dispatch.sh|*/gemini-image.sh|gemini-image.sh) continue ;;
-                    esac
-                    ;;
-            esac
-            _CMD_EFF="${_CMD_EFF}${_CW} $* ;"
-            case "${_CW}" in
-                agy|*/agy)
-                    for _W in "$@"; do
-                        case "${_W}" in
-                            -p|--print|--prompt|--input-format|--input-format=*|--prompt=*) _AGY=true ;;
-                        esac
-                    done
-                    ;;
-            esac
         done <<EOSEG
 $(printf '%s\n' "${_CMD}" | tr ';&|' '\n\n\n')
 EOSEG
         [ "${_AGY}" = "true" ] && _SHAPE="bash:agy-cli"
         if [ -z "${_SHAPE}" ]; then
-            case "${_CMD_EFF}" in
-                *"gemini "*|*"openai "*|*"llm -m"*) _SHAPE="bash:other-vendor" ;;
-            esac
+            [ "${_VENDOR}" = "true" ] && _SHAPE="bash:other-vendor"
         fi
         if [ -z "${_SHAPE}" ]; then
             case "${_CMD}" in
