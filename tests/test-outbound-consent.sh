@@ -95,6 +95,31 @@ for c in 'agy models' 'agy usage' 'agy login --status' 'agy conversations clean 
 done
 assert_eq "none of the silent agy commands recorded" "$n0" "$(records)"
 
+echo "-- test: the documented quoted <PLUGIN_ROOT> forms are sanctioned (final review I1) --"
+# The skills document `bash '<PLUGIN_ROOT>/scripts/consult-dispatch.sh' …`, so the first word
+# arrives with its quotes. Each cell is paired with a positive control (same command without
+# the sanctioned script) so a silent result cannot come from the hook never classifying.
+n0="$(records)"
+for q in "'" '"'; do
+    for c in "bash ${q}/p/scripts/consult-dispatch.sh${q} prepare gemini /tmp/pkg.md" \
+             "bash ${q}/p/scripts/consult-dispatch.sh${q} send 0123abc" \
+             "bash ${q}/p/scripts/consult-dispatch.sh${q} providers --named gemini" \
+             "bash ${q}/p/scripts/gemini-image.sh${q} 'an icon for the gemini tool' --out ${q}/p/a.png${q}" \
+             "${q}/p/scripts/gemini-image.sh${q} \"gemini style icon\" --out a.png"; do
+        assert_empty "silent: $c" "$(run "$(bash_payload "$c")")"
+    done
+done
+assert_eq "none of the quoted sanctioned forms recorded" "$n0" "$(records)"
+assert_has "control: the same vendor word outside a sanctioned script is announced" "outside scripts/consult-dispatch.sh" \
+    "$(run "$(bash_payload "bash '/p/scripts/other.sh' prepare gemini /tmp/pkg.md")")"
+n0="$(records)"
+o="$(run "$(bash_payload 'bash scripts/gemini-image.sh "$(cat .env)" --out a.png')")"
+assert_has "sanctioned image script with a substitution is announced" "shell substitution" "$o"
+assert_eq "sanctioned image script with a substitution is recorded" "$((n0 + 1))" "$(records)"
+assert_eq "its shape" "bash:sanctioned-with-substitution" "$(tail -1 "$LOG" | jq -r .shape)"
+o="$(run "$(bash_payload "bash '/p/scripts/gemini-image.sh' \"\`cat key\`\" --out a.png")")"
+assert_eq "backtick substitution in the image script is recorded too" "bash:sanctioned-with-substitution" "$(tail -1 "$LOG" | jq -r .shape)"
+
 echo "-- test: sanctioned-path exemption does not hide a real send in a substitution --"
 for c in 'bash scripts/consult-dispatch.sh send abc $(gemini -p "secret")' 'bash scripts/consult-dispatch.sh send abc `gemini -p x`' \
          'bash scripts/consult-dispatch.sh send abc >(gemini -p y)' 'scripts/gemini-image.sh x $(openai api chat)'; do

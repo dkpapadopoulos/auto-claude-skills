@@ -80,8 +80,11 @@ case "${_TOOL}" in
         # holds no command/process substitution, which could carry a real send. An `agy` word
         # (wrappers, quotes, parens, `$(`, `x=` stripped; no wrapper-word list) followed LATER
         # in the same segment by a print flag is a dispatch. Over-announcing is the safe side.
+        # A sanctioned image-script segment WITH a substitution is recorded on its own: its
+        # prompt argument is what reaches Google, and an expanded argument was never shown.
         _VENDOR=false
         _AGY=false
+        _SANSUB=false
         while IFS= read -r _SEG; do
             set -f
             # shellcheck disable=SC2086
@@ -92,19 +95,34 @@ case "${_TOOL}" in
             case "${_SEG}" in
                 *'$('*|*'`'*|*'<('*|*'>('*) _EX=false ;;
             esac
-            if [ "${_EX}" = "true" ]; then
-                _FW=""
-                for _W in "$@"; do
-                    case "${_W}" in
-                        [A-Za-z_]*=*) ;;
-                        bash|sh|/bin/bash|/bin/sh) ;;
-                        *) _FW="${_W}"; break ;;
-                    esac
-                done
-                case "${_FW}" in
-                    consult-dispatch.sh|*scripts/consult-dispatch.sh|gemini-image.sh|*scripts/gemini-image.sh) continue ;;
+            _FW=""
+            for _W in "$@"; do
+                case "${_W}" in
+                    [A-Za-z_]*=*) ;;
+                    bash|sh|/bin/bash|/bin/sh) ;;
+                    *) _FW="${_W}"; break ;;
                 esac
-            fi
+            done
+            # The skills document the path single-quoted ('<PLUGIN_ROOT>/scripts/…'), so strip
+            # surrounding quotes before matching, as the agy-word check below does.
+            while :; do
+                case "${_FW}" in
+                    '"'*|"'"*) _FW="${_FW#?}" ;;
+                    *) break ;;
+                esac
+            done
+            while :; do
+                case "${_FW}" in
+                    *'"'|*"'") _FW="${_FW%?}" ;;
+                    *) break ;;
+                esac
+            done
+            case "${_FW}" in
+                consult-dispatch.sh|*/scripts/consult-dispatch.sh|scripts/consult-dispatch.sh|gemini-image.sh|*/scripts/gemini-image.sh|scripts/gemini-image.sh)
+                    [ "${_EX}" = "true" ] && continue
+                    case "${_FW}" in *gemini-image.sh) _SANSUB=true ;; esac
+                    ;;
+            esac
             case "${_SEG}" in
                 *"gemini "*|*"openai "*|*"llm -m"*) _VENDOR=true ;;
             esac
@@ -115,7 +133,6 @@ case "${_TOOL}" in
                         -p|--print|--prompt|--input-format|--print=*|--prompt=*|--input-format=*) _AGY=true; break ;;
                     esac
                 fi
-                _C="${_W##*=}"
                 _C="${_W}"; case "${_C}" in *=*) _C="${_C##*=}" ;; esac
                 while :; do
                     case "${_C}" in
@@ -140,6 +157,9 @@ EOSEG
         [ "${_AGY}" = "true" ] && _SHAPE="bash:agy-cli"
         if [ -z "${_SHAPE}" ]; then
             [ "${_VENDOR}" = "true" ] && _SHAPE="bash:other-vendor"
+        fi
+        if [ -z "${_SHAPE}" ]; then
+            [ "${_SANSUB}" = "true" ] && _SHAPE="bash:sanctioned-with-substitution"
         fi
         if [ -z "${_SHAPE}" ]; then
             case "${_CMD}" in
@@ -212,6 +232,8 @@ fi
 
 if [ "${_SHAPE}" = "bash:consent-state" ]; then
     _announce "a command names egress approval records (~/.claude/.skill-egress-{receipt,ask,veto}-*) directly. Only the AskUserQuestion hooks and scripts/consult-dispatch.sh may write them; a hand-written receipt forges the user's approval.${_NOTE}"
+elif [ "${_SHAPE}" = "bash:sanctioned-with-substitution" ]; then
+    _announce "scripts/gemini-image.sh was run with a shell substitution in its arguments (${_SHAPE}) — the prompt sent to Google may carry expanded content nobody saw. Write the prompt out literally.${_NOTE}"
 else
     _announce "cross-family dispatch outside scripts/consult-dispatch.sh (${_SHAPE}) — this send is NOT consent-gated, only observed. panel and second-opinion must send through the dispatcher.${_NOTE}"
 fi
