@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Gemini as a second consult provider** (`scripts/consult-dispatch.sh`, `hooks/lib/agy-headless.sh`, `skills/second-opinion`, `skills/panel`; openspec `consult-gemini-provider`). Requests that name Gemini, and unnamed requests when the owner opts in, now go through Google's Antigravity CLI (`agy`) on the same terms as Codex: frozen package, gitleaks scan, approval in enforce mode.
+  - **The vendor is bound into the approval.** Every package starts with `Destination: Codex (OpenAI)` or `Destination: Gemini (Google)`. That line is inside the hashed bytes, and `send` reads the vendor from it, so an approval cannot be spent on another vendor.
+  - **Locked down.** `agy` runs from an empty isolated directory in Default mode with strict permission, workspace-only access, and deny rules for file writes, commands, URL fetches and MCP. The package goes in on stdin only. Every tool call is listed, and any tool outside the read-only allowlist (`search_web`) that did not end refused prints `WARNING: lock-down did not hold`. Plain `curl` GETs were refused live, and a local listener logged no request. Web search cannot be blocked, and the names and descriptions of the skills in `~/.agents/skills` go out with every call. Both limits are disclosed before sending.
+  - **Deleted afterwards:** the conversation's history entry and its `~/.gemini/antigravity-cli/brain/<id>/` directory, which otherwise keeps the whole package.
+  - **`consultation.providers`** (default `["codex"]`) lists who may be used when the request names no model. Use `consult-dispatch.sh providers [--named <name>]` to read it. An invalid value is announced and treated as the default.
+  - **Warn mode stops asking.** With `consultation.egress_consent: "warn"`, `prepare` prints a disclosure, and the skills show it and send without a consent question. They still send only when the user's own message asked for another model's view.
+- **`image-generation` skill and `scripts/gemini-image.sh`** (openspec `image-generation-skill`). Explicit requests to generate an image, icon, logo or illustration ("…with nano banana") produce a verified image file through `agy`. The prompt is gitleaks-scanned (exit 6 on findings). The run is locked down like the consult. The newest top-level image of that run is copied to `--out` through a `mktemp` staging file and checked with `file` and its pixel size. The conversation and its brain directories are deleted afterwards, and the skill views the image before claiming it matches. Routing needs a generation verb plus an image noun, and stays silent on container-image, image-loading and image-component talk.
+
+### Changed
+- **The outbound observer recognises `agy`** (`hooks/outbound-consent-hook.sh`). An `agy` print-mode call or an Antigravity subagent outside the dispatcher is recorded as `bash:agy-cli` or `agent:<type>`. A sanctioned script call that carries a command substitution is recorded as `bash:sanctioned-with-substitution`. Quoted plugin paths to the sanctioned scripts stay silent.
+
 ### Fixed
 - **`deploy-gate` reads the test merge commit, and evidence there can only block** (#462, sixth slice; `skills/deploy-gate/scripts/reported-checks.sh`, `skills/deploy-gate/SKILL.md`; openspec `deploy-gate-merge-commit`). Before this, a PR whose head was green passed even when a required context failed on its test merge commit, which GitHub blocks on. Measured in a public scratch repository on github.com (ruleset, any source, loose mode): 7 of 18 cases that GitHub blocked read `passed` before this change.
   - **When:** only if a ruleset or classic protection requires a context. With none, nothing new is read.

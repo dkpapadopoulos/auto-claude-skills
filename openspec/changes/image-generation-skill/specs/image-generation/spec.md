@@ -2,7 +2,7 @@
 
 ### Requirement: Image generation produces a verified file at the requested path
 
-`scripts/gemini-image.sh` MUST generate an image through the Antigravity CLI and place it at the caller's `--out` path only after confirming the file is an image, and MUST report the path, pixel size and the exact prompt sent. It MUST run `agy` from a private empty directory with Default agent mode, strict permission, workspace-only access and deny rules for file writes, commands, URL reads and MCP tools, MUST locate the image by the run's conversation id (excluding the CLI's `.system_generated` copies), and MUST delete that conversation after copying.
+`scripts/gemini-image.sh` MUST generate an image through the Antigravity CLI and place it at the caller's `--out` path only after confirming the file is an image, and MUST report the path, pixel size and the exact prompt sent. It MUST run `agy` from a private empty directory with Default agent mode, strict permission, workspace-only access and deny rules for file writes, commands, URL reads and MCP tools, MUST locate the image by the run's conversation id (excluding the CLI's `.system_generated` copies), MUST scan the prompt for secrets and refuse to send on findings, and MUST delete that conversation after copying.
 
 #### Scenario: An image is generated and delivered
 
@@ -27,6 +27,18 @@
 - GIVEN `agy` is not on `PATH`, or `agy login --status` fails
 - WHEN the script runs
 - THEN it exits 13 or 11 with the one-line fix, AND sends nothing
+
+#### Scenario: A prompt carrying a secret is not sent
+
+- GIVEN a prompt in which gitleaks finds a secret
+- WHEN `gemini-image.sh` runs
+- THEN it exits 6 saying nothing was sent, AND `agy` is never invoked
+
+#### Scenario: An interrupted run leaves no conversation behind
+
+- GIVEN a run whose `init` event has been received
+- WHEN the script receives TERM
+- THEN it stops `agy`, deletes that conversation, and exits 130
 
 ### Requirement: The skill sends only the user's prompt and checks the result
 

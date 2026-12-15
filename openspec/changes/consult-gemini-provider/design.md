@@ -109,3 +109,12 @@ Availability means `command -v` for the binary plus, for Gemini, `agy login --st
 
 - Exact wording of the disclosure template.
 - Whether the tool-audit line and the conversation cleanup share a helper.
+
+## Implementation Notes (synced at ship time)
+
+- **Allowlist narrowed.** The consult tool audit's read-only allowlist is `search_web` only (final review I4). The other read tools appeared in no capture, and the workspace is empty, so nothing needs them. The audit warns on every non-allowlisted tool whose final state is not `ERROR`, not only on `DONE`, because `DONE` after a turn-ending denial was measured not to prove execution.
+- **Deletion covers the brain directory.** `agy conversations clean -y <id>` removes only `conversations/<id>.db`. `~/.gemini/antigravity-cli/brain/<id>/` keeps a transcript holding the full package. `agy_forget_conversation` also removes that directory, behind guards: validated id, absolute HOME, not a symlink, and a `pwd -P` path under `brain/`. Verified live (LIVE-E2E.md).
+- **Sign-in checked before the claim.** `send` calls `agy_ready` before any approval is claimed, so a signed-out `agy` exits 2 and leaves the approval unused.
+- **The disclosure names the skills folder.** The Gemini mode note, shown in both the enforce question and the warn disclosure, says the names and descriptions of the skills in `~/.agents/skills` are also sent.
+- **Observer.** `agy` is matched as any word of a segment, with quotes and brackets stripped, followed by a print flag in the same segment. The sanctioned-path exemption strips quotes and does not apply to a segment that contains command or process substitution.
+- **Known limits, not fixed.** The brain-directory removal follows a symlinked `brain/` parent. Ids are assigned by `agy`, so exploiting this needs write access to `~/.gemini`. In the shadow corpus, an image-script substitution and a companion send in one command are recorded under the substitution shape.

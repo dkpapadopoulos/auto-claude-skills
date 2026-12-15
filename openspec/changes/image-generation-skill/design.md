@@ -75,3 +75,14 @@ Role `domain`, phase-agnostic, regex triggers requiring a generation verb (`gene
 
 - Exact trigger regexes, within the anti-goals above.
 - Whether the shared `agy` lock-down JSON and stream-json helpers live in a small lib used by both scripts (preferred) or are duplicated with a pairing test.
+
+## Implementation Notes (synced at ship time)
+
+- **Secret scan.** The wrapped prompt is scanned with gitleaks before `agy` runs, with the same hardening flags as the dispatcher. Findings exit 6 and nothing is sent. A missing gitleaks is announced and the run proceeds.
+- **Isolation.** The scratch directory must be outside any git repository, or the script exits 3. Staging uses `mktemp` in the `--out` directory, and the delivered file gets the umask default mode. A directory `--out` is refused.
+- **Interruption.** `agy` runs as a background child. INT or TERM stops it, deletes the conversation if its id was seen, and exits 130.
+- **Deletion.** The run's history entry and `brain/<id>/` are removed. The image subagent's `brain/<subagent id>/` is removed by the guarded directory removal only, because `agy conversations clean` rejects subagent ids (measured live).
+- **Exit codes as built:** 0, 1, 2, 3 (also a scratch directory inside a git repo), 6 (secret scan), 11, 12, 13, 130.
+- **Image allowlist:** `search_web invoke_subagent generate_image`.
+- **Routing.** "nano banana" needs a generation verb whose object is an image noun, or it/one/them. Bare mentions do not route (in a 3,803-prompt replay, 6 of 7 bare mentions were model-news text). The phase is PLAN, because phase does not gate domain selection.
+- **The skill runs the script in the background**, so a long generation is not cut off by a foreground tool timeout.
