@@ -12,8 +12,9 @@
 # There is no consent step: the prompt goes to Google on the user's own request. Before
 # anything is sent the wrapped prompt is secret-scanned with gitleaks, the way
 # consult-dispatch.sh scans a package; without gitleaks the run proceeds and says so.
-# Every path deletes the saved conversations (the run's and its image subagent's): history
-# entries and brain directories (agy_forget_conversation in hooks/lib/agy-headless.sh).
+# Every path deletes the saved conversations: the run's history entry and brain directory
+# (agy_forget_conversation), and the image subagent's brain directory only, since agy's
+# `clean` refuses subagent ids (agy_forget_brain_dir; both in hooks/lib/agy-headless.sh).
 #
 # Timeout signal (exit 12): agy enforces the limit itself through `--print-timeout <dur>`; this
 # script treats a run whose `result` event carries finished_reason "print_timeout" as 12,
@@ -75,6 +76,7 @@ command -v jq >/dev/null 2>&1 || { _err "jq is required"; exit 3; }
     && command -v agy_lockdown_settings >/dev/null 2>&1 \
     && command -v agy_tool_audit >/dev/null 2>&1 \
     && command -v agy_subagent_conversation_ids >/dev/null 2>&1 \
+    && command -v agy_forget_brain_dir >/dev/null 2>&1 \
     || { _err "the agy library is not loadable under ${_ROOT:-<unknown>}"; exit 3; }
 
 agy_ready
@@ -141,7 +143,8 @@ _resolve_cid() {
     esac
 }
 # Delete the saved conversations (announce, never fail); used on every path. The image
-# subagent keeps its own conversation and transcript, under brain/<its id>/.
+# subagent keeps its own transcript under brain/<its id>/; `agy conversations clean` refuses
+# a subagent id (measured live, agy 1.5.31), so only that brain dir is removed for it.
 _forget() {
     local _sid
     if [ -n "${_safe_cid}" ]; then
@@ -151,7 +154,7 @@ _forget() {
     fi
     while IFS= read -r _sid; do
         [ -n "${_sid}" ] && [ "${_sid}" != "${_safe_cid}" ] || continue
-        agy_forget_conversation "${_sid}" "${_ISO}" || true
+        agy_forget_brain_dir "${_sid}" || true
     done <<EOFSUB
 $(agy_subagent_conversation_ids "${_ev}")
 EOFSUB

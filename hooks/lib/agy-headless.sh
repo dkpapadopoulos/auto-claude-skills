@@ -88,27 +88,27 @@ EOF3
     [ "${warned}" -eq 0 ]
 }
 
-# agy_forget_conversation <id> [<cwd>]
-# Delete one saved conversation: its history entry (`agy conversations clean`, run from
-# <cwd> without GIT_* variables) AND ~/.gemini/antigravity-cli/brain/<id>/, which `clean`
-# leaves behind and which holds the full transcript (.system_generated/logs/transcript.jsonl)
-# and any generated files. Every failure is announced on stdout and returns 1, never fatal.
-# The rm is guarded: the id must be [A-Za-z0-9_-] not starting with -, HOME must be
-# absolute, and brain/<id> must be a real directory (not a symlink) whose physical path is
-# exactly <physical brain dir>/<id>. Otherwise nothing is removed.
-agy_forget_conversation() {
-    local id="${1:-}" cwd="${2:-}" rc=0 base pbase dir pdir
-    case "${id}" in
-        ''|-*|*[!A-Za-z0-9_-]*)
-            echo "note: could not delete agy conversation ${id} (not a safe conversation id)"
-            return 1 ;;
+# _agy_safe_id <id>: 0 iff the id is [A-Za-z0-9_-]+ and does not start with -.
+_agy_safe_id() {
+    case "${1:-}" in
+        ''|-*|*[!A-Za-z0-9_-]*) return 1 ;;
     esac
-    if ! ( if [ -n "${cwd}" ]; then cd "${cwd}" || exit 1; fi
-           exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
-               -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM \
-               agy conversations clean -y "${id}" ) </dev/null >/dev/null 2>&1; then
-        echo "note: could not delete agy conversation ${id}"
-        rc=1
+    return 0
+}
+
+# agy_forget_brain_dir <id>
+# Remove ~/.gemini/antigravity-cli/brain/<id>/ only: the full transcript
+# (.system_generated/logs/transcript.jsonl) and any generated files. Used alone for a
+# subagent's conversation, which `agy conversations clean` refuses (measured live, 1.5.31).
+# Guarded: the id must be [A-Za-z0-9_-] not starting with -, HOME must be absolute, and
+# brain/<id> must be a real directory (not a symlink) whose physical path is exactly
+# <physical brain dir>/<id>; otherwise nothing is removed. Nothing to remove is success.
+# Every failure is announced on stdout and returns 1, never fatal.
+agy_forget_brain_dir() {
+    local id="${1:-}" base pbase dir pdir
+    if ! _agy_safe_id "${id}"; then
+        echo "note: could not delete agy conversation ${id} (not a safe conversation id)"
+        return 1
     fi
     case "${HOME:-}" in
         /*) ;;
@@ -118,7 +118,7 @@ agy_forget_conversation() {
     base="${HOME}/.gemini/antigravity-cli/brain"
     dir="${base}/${id}"
     if [ ! -e "${dir}" ] && [ ! -L "${dir}" ]; then
-        return "${rc}"
+        return 0
     fi
     pbase="$(cd "${base}" 2>/dev/null && pwd -P)" || pbase=""
     pdir="$(cd "${dir}" 2>/dev/null && pwd -P)" || pdir=""
@@ -131,6 +131,28 @@ agy_forget_conversation() {
         echo "note: could not delete agy conversation files ${dir}"
         return 1
     fi
+    return 0
+}
+
+# agy_forget_conversation <id> [<cwd>]
+# Delete one top-level saved conversation: its history entry (`agy conversations clean`,
+# run from <cwd> without GIT_* variables), then its brain directory, which `clean` leaves
+# behind (agy_forget_brain_dir, with all its guards). An unsafe id is refused before agy
+# is called. Every failure is announced on stdout and returns 1, never fatal.
+agy_forget_conversation() {
+    local id="${1:-}" cwd="${2:-}" rc=0
+    if ! _agy_safe_id "${id}"; then
+        echo "note: could not delete agy conversation ${id} (not a safe conversation id)"
+        return 1
+    fi
+    if ! ( if [ -n "${cwd}" ]; then cd "${cwd}" || exit 1; fi
+           exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+               -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM \
+               agy conversations clean -y "${id}" ) </dev/null >/dev/null 2>&1; then
+        echo "note: could not delete agy conversation ${id}"
+        rc=1
+    fi
+    agy_forget_brain_dir "${id}" || rc=1
     return "${rc}"
 }
 

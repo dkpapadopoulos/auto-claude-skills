@@ -39,6 +39,8 @@ if [ "\${1:-}" = "login" ] && [ "\${2:-}" = "--status" ]; then
 fi
 if [ "\${1:-}" = "conversations" ] && [ "\${2:-}" = "clean" ]; then
     printf '%s\n' "\$*" >> "${T}/agy-clean"; pwd > "${T}/agy-clean.cwd"
+    # Live on agy 1.5.31: clean fails for a subagent's conversation id.
+    [ "\${4:-}" = "${CAPSUB}" ] && exit 1
     exit "\$(cat "${T}/agy.clean.rc" 2>/dev/null || echo 0)"
 fi
 n=\$(ls "${AREC}" | wc -l | tr -d ' '); n=\$((n + 1)); d="${AREC}/\${n}"; mkdir -p "\$d"
@@ -115,7 +117,10 @@ assert_equals "conversation deleted after copy" "conversations clean -y $(cat "$
 # its image subagent; the clean runs from the isolated dir.
 assert_not_empty "setup: the capture names an image subagent conversation" "${CAPSUB}"
 assert_equals "the run's brain dir is removed after delivery" "no" "$([ -e "$(BRAIN)" ] && echo yes || echo no)"
-assert_equals "the image subagent's conversation is cleaned too" "conversations clean -y ${CAPSUB}" "$(sed -n 2p "${T}/agy-clean" 2>/dev/null)"
+# Subagent ids are forgotten by brain dir only: `clean` fails for them live (a false note
+# on every image), so it is never called for them.
+assert_equals "the image subagent's id is never passed to clean (only the run's id is)" "conversations clean -y $(cat "${T}/agy.cid")" "$(cat "${T}/agy-clean" 2>/dev/null)"
+assert_not_contains "no 'could not delete' note on a normal image run" "could not delete" "${OUT}"
 assert_equals "the image subagent's brain dir is removed" "no" "$([ -e "${H}/.gemini/antigravity-cli/brain/${CAPSUB}" ] && echo yes || echo no)"
 case "$(cat "${T}/agy-clean.cwd" 2>/dev/null)" in */gemini-image.*/iso) ccwd=isolated ;; *) ccwd="$(cat "${T}/agy-clean.cwd" 2>/dev/null)" ;; esac
 assert_equals "the conversation clean runs from the isolated dir" "isolated" "${ccwd}"

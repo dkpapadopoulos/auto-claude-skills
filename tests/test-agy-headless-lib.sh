@@ -212,6 +212,31 @@ assert_equals "a failed history clean still returns 1" "1" "${rc}"
 HOME="${FH}" agy_forget_conversation conv-never-made > "${T}/f.out" 2>&1; rc=$?
 assert_equals "no brain dir to remove is not a failure" "0" "${rc}"
 
+# agy_forget_brain_dir: the guarded rm alone, for subagent ids (agy's clean fails for them).
+mkbrain sub-1
+: > "${AGY_STUB_LOG}"
+HOME="${FH}" agy_forget_brain_dir sub-1 > "${T}/f.out" 2>&1; rc=$?
+assert_equals "forget_brain_dir returns 0" "0" "${rc}"
+assert_equals "forget_brain_dir removes brain/<id>/" "gone" "$(gone "${BR}/sub-1")"
+assert_equals "forget_brain_dir never calls agy" "" "$(cat "${AGY_STUB_LOG}")"
+assert_equals "forget_brain_dir prints nothing on success" "" "$(cat "${T}/f.out")"
+HOME="${FH}" agy_forget_brain_dir sub-never > "${T}/f.out" 2>&1; rc=$?
+assert_equals "forget_brain_dir with nothing to remove returns 0" "0" "${rc}"
+for bad in '' '../victim' '..' '-rf' 'a/b'; do
+    HOME="${FH}" agy_forget_brain_dir "${bad}" > "${T}/f.out" 2>&1; rc=$?
+    assert_equals "forget_brain_dir invalid id '${bad}': returns 1" "1" "${rc}"
+    assert_contains "forget_brain_dir invalid id '${bad}': announced" "not a safe conversation id" "$(cat "${T}/f.out")"
+done
+mkdir -p "${T}/rel/.gemini/antigravity-cli/brain/sub-r"
+(cd "${T}" && HOME="" agy_forget_brain_dir sub-r) > "${T}/f.out" 2>&1; rc=$?
+assert_equals "forget_brain_dir empty HOME: returns 1" "1" "${rc}"
+(cd "${T}" && HOME="rel" agy_forget_brain_dir sub-r) > "${T}/f.out" 2>&1; rc=$?
+assert_equals "forget_brain_dir relative HOME: nothing removed" "present" "$(gone "${T}/rel/.gemini/antigravity-cli/brain/sub-r")"
+mkdir -p "${T}/outside2"; printf 'keep' > "${T}/outside2/f"; ln -s "${T}/outside2" "${BR}/sub-link"
+HOME="${FH}" agy_forget_brain_dir sub-link > "${T}/f.out" 2>&1; rc=$?
+assert_equals "forget_brain_dir symlinked brain/<id>: returns 1" "1" "${rc}"
+assert_equals "forget_brain_dir symlinked brain/<id>: target untouched" "keep" "$(cat "${T}/outside2/f" 2>/dev/null)"
+
 # Invalid ids: nothing is removed and agy is not even asked.
 mkdir -p "${FH}/.gemini/antigravity-cli/victim"; printf 'v' > "${FH}/.gemini/antigravity-cli/victim/f"
 for bad in '' '../victim' '..' '.' '-rf' 'a/b' 'conv keep' '*' 'conv-keep/..' ; do
