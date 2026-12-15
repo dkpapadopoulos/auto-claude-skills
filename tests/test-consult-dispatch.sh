@@ -98,7 +98,8 @@ approve() {
 reset() { rm -f "${H}"/.claude/.skill-egress-* "${T}/codex.rc" "${T}/gitleaks.rc" "${T}/gitleaks.sleep" "${T}/gitleaks.cwd" "${T}/.gitleaks.toml" "${H}/.claude/skill-config.json"; rm -rf "${REC:?}"/*; }
 
 PKGF="${T}/package.md"
-printf 'Question: is this plan sound?\nRead-only: do not modify files.\n\n' > "${PKGF}"
+DEST_CODEX='Destination: Codex (OpenAI)'; DEST_GEMINI='Destination: Gemini (Google)'
+printf '%s\nQuestion: is this plan sound?\nRead-only: do not modify files.\n\n' "${DEST_CODEX}" > "${PKGF}"
 PKG="$(cat "${PKGF}")"
 
 echo "-- prepare --"
@@ -112,8 +113,8 @@ assert_contains "prepare names the approve label" "Approve and send" "${OUT}"
 assert_contains "prepare prints the send command" "consult-dispatch.sh\" send ${D}" "${OUT}"
 assert_equals "prepare freezes the package owner-only" "600" \
     "$(stat -f '%Lp' "${H}/.claude/.skill-egress-pkg-${TOK}.${D}" 2>/dev/null)"
-dispatch "${P_FULL}" "${SID}" prepare gemini "${PKGF}"
-assert_equals "unsupported provider -> 2" "2" "${RC}"
+dispatch "${P_FULL}" "${SID}" prepare openai "${PKGF}"
+assert_equals "unsupported provider still refused -> 2" "2" "${RC}"
 dispatch "${P_FULL}" "${SID}" prepare codex "${T}/nope"
 assert_equals "missing package -> 2" "2" "${RC}"
 : > "${T}/empty.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/empty.md"
@@ -122,6 +123,80 @@ printf 'a\000b' > "${T}/nul.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${
 assert_equals "NUL bytes in package -> 2" "2" "${RC}"
 dispatch "${P_FULL}" - prepare codex "${PKGF}"
 assert_equals "prepare without own session identity -> 3 (singleton not borrowed)" "3" "${RC}"
+
+echo "-- prepare: destination binding (Gemini) --"
+GPKF="${T}/gpackage.md"
+printf '%s\nQuestion: is this plan sound?\nRead-only: do not modify files.\n\n' "${DEST_GEMINI}" > "${GPKF}"
+reset
+dispatch "${P_FULL}" "${SID}" prepare gemini "${GPKF}"
+assert_equals "prepare gemini accepts a Gemini package" "0" "${RC}"
+GD="$(printf '%s' "${OUT}" | sed -n 's/^digest: \([0-9a-f]\{64\}\)$/\1/p' | head -1)"
+assert_equals "gemini prepare prints a digest" "64" "${#GD}"
+assert_contains "gemini question names Gemini / Google" "Gemini / Google" "${OUT}"
+assert_contains "gemini question says it can still search the web" "can still search the web" "${OUT}"
+assert_contains "gemini prepare keeps the consent marker" "[egress-consent:${GD}]" "${OUT}"
+assert_contains "gemini prepare keeps the approve label" "Approve and send" "${OUT}"
+assert_not_contains "gemini ask text does not claim Codex" "Codex runs read-only" "${OUT}"
+# The consent marker and labels still bind through the REAL ask + receipt hooks.
+approve "${GD}" "$(cat "${GPKF}")" toolu_gem1
+assert_equals "a Gemini package approved through the real hooks writes a receipt" "1" \
+    "$(ls "${H}"/.claude/.skill-egress-receipt-"${TOK}"."${GD}".* 2>/dev/null | wc -l | tr -d ' ')"
+
+reset
+dispatch "${P_FULL}" "${SID}" prepare gemini "${PKGF}"
+assert_equals "prepare refuses a mismatched destination (Codex line, gemini arg) -> 2" "2" "${RC}"
+assert_contains "mismatch names the destination line" "destination line" "${OUT}"
+assert_equals "mismatch freezes nothing" "0" "$(ls "${H}"/.claude/.skill-egress-pkg-* 2>/dev/null | wc -l | tr -d ' ')"
+dispatch "${P_FULL}" "${SID}" prepare codex "${GPKF}"
+assert_equals "prepare refuses a Gemini package for codex -> 2" "2" "${RC}"
+assert_equals "reverse mismatch freezes nothing" "0" "$(ls "${H}"/.claude/.skill-egress-pkg-* 2>/dev/null | wc -l | tr -d ' ')"
+
+BODY='Question: is this plan sound?
+Read-only: do not modify files.
+'
+printf '%s' "${BODY}" > "${T}/nm1.md"
+printf 'destination: codex (openai)\n%s' "${BODY}" > "${T}/nm2.md"
+printf 'Destination: Codex (OpenAI) \n%s' "${BODY}" > "${T}/nm3.md"
+printf 'Destination: Codex (OpenAI)\r\n%s' "${BODY}" > "${T}/nm4.md"
+printf '\nDestination: Codex (OpenAI)\n%s' "${BODY}" > "${T}/nm5.md"
+printf ' Destination: Codex (OpenAI)\n%s' "${BODY}" > "${T}/nm6.md"
+for n in 1 2 3 4 5 6; do
+    reset; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/nm${n}.md"
+    assert_equals "near-miss destination line #${n} -> 2" "2" "${RC}"
+    assert_equals "near-miss destination line #${n} freezes nothing" "0" "$(ls "${H}"/.claude/.skill-egress-pkg-* 2>/dev/null | wc -l | tr -d ' ')"
+done
+# nm4 has a CR in line 1: it is refused for the destination, not only for the CR byte.
+reset; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/nm1.md"
+assert_contains "missing destination line is named" "destination line" "${OUT}"
+
+reset
+printf '%s\nSame body.\n' "${DEST_CODEX}" > "${T}/sb-c.md"
+printf '%s\nSame body.\n' "${DEST_GEMINI}" > "${T}/sb-g.md"
+dispatch "${P_FULL}" "${SID}" prepare codex "${T}/sb-c.md"
+DC="$(printf '%s' "${OUT}" | sed -n 's/^digest: \([0-9a-f]\{64\}\)$/\1/p' | head -1)"
+dispatch "${P_FULL}" "${SID}" prepare gemini "${T}/sb-g.md"
+DG="$(printf '%s' "${OUT}" | sed -n 's/^digest: \([0-9a-f]\{64\}\)$/\1/p' | head -1)"
+assert_equals "same body, two providers, two digests" "different" \
+    "$([ -n "${DC}" ] && [ -n "${DG}" ] && [ "${DC}" != "${DG}" ] && echo different || echo same)"
+
+echo "-- prepare: warn mode discloses instead of asking --"
+reset
+printf '{"consultation":{"egress_consent":"warn"}}' > "${H}/.claude/skill-config.json"
+dispatch "${P_FULL}" "${SID}" prepare gemini "${GPKF}"
+assert_equals "warn mode prepare -> 0" "0" "${RC}"
+assert_contains "warn mode says enforcement is OFF" "consent enforcement is OFF" "${OUT}"
+assert_contains "warn mode names the provider" "provider: gemini" "${OUT}"
+assert_contains "warn mode gives the byte size" "bytes: " "${OUT}"
+assert_contains "warn mode lists headings" "headings:" "${OUT}"
+assert_contains "warn mode names the frozen package" "frozen package:" "${OUT}"
+assert_not_contains "warn mode has no consent marker" "[egress-consent:" "${OUT}"
+case "${OUT}" in "consent enforcement is OFF"*) first=yes ;; *) first=no ;; esac
+assert_equals "warn mode output starts with the OFF line" "yes" "${first}"
+printf '%s\n# Heading One\ntext\n## Sub Two\n' "${DEST_GEMINI}" > "${T}/hd.md"
+dispatch "${P_FULL}" "${SID}" prepare gemini "${T}/hd.md"
+assert_contains "warn mode lists the package's # headings" "# Heading One" "${OUT}"
+assert_contains "warn mode lists sub-headings" "## Sub Two" "${OUT}"
+reset
 
 echo "-- send: the approved path --"
 reset
@@ -192,11 +267,11 @@ approve "${D}" "${PKG}" toolu_empty
 dispatch "${P_FULL}" "${SID}" send "${D}"
 assert_equals "empty receipt file -> 4" "4" "${RC}"
 
-reset; printf 'other package\n' > "${T}/other.md"
+reset; printf '%s\nother package\n' "${DEST_CODEX}" > "${T}/other.md"
 dispatch "${P_FULL}" "${SID}" prepare codex "${T}/other.md"
 D2="$(printf '%s' "${OUT}" | sed -n 's/^digest: \([0-9a-f]\{64\}\)$/\1/p' | head -1)"
 dispatch "${P_FULL}" "${SID}" prepare codex "${PKGF}"
-approve "${D2}" "other package" toolu_o
+approve "${D2}" "$(cat "${T}/other.md")" toolu_o
 dispatch "${P_FULL}" "${SID}" send "${D}"
 assert_equals "approval of another package does not authorise this one -> 4" "4" "${RC}"
 
@@ -368,7 +443,7 @@ assert_equals "H1: asking again about a package supersedes the earlier approval 
 
 echo "-- review round 2 (adversarial) --"
 # A3: an allow comment in the package, or a .gitleaksignore in the caller's cwd.
-reset; printf 'token here # gitleaks:allow\n' > "${T}/allow.md"
+reset; printf '%s\ntoken here # gitleaks:allow\n' "${DEST_CODEX}" > "${T}/allow.md"
 dispatch "${P_FULL}" "${SID}" prepare codex "${T}/allow.md"
 DA="$(printf '%s' "${OUT}" | sed -n 's/^digest: \([0-9a-f]\{64\}\)$/\1/p' | head -1)"
 approve "${DA}" "$(cat "${T}/allow.md")" toolu_a3a
@@ -391,7 +466,7 @@ printf 'visible\033[8mhidden\033[0m\n' > "${T}/esc.md"; dispatch "${P_FULL}" "${
 assert_equals "an ESC control sequence in the package -> 2" "2" "${RC}"
 printf 'a\r\n' > "${T}/cr.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/cr.md"
 assert_equals "a carriage return in the package -> 2" "2" "${RC}"
-printf 'a\tb\n' > "${T}/tab.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/tab.md"
+printf '%s\na\tb\n' "${DEST_CODEX}" > "${T}/tab.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/tab.md"
 assert_equals "control: a tab is fine" "0" "${RC}"
 
 # Relative TMPDIR and a TMPDIR inside a git repository refuse before claiming.
@@ -430,9 +505,9 @@ assert_equals "A1: codex not invoked" "0" "$(calls)"
 # A2: declining a REVISED package withdraws the older package's approval too.
 reset; dispatch "${P_FULL}" "${SID}" prepare codex "${PKGF}"
 approve "${D}" "${PKG}" toolu_a2old
-printf 'revised package\n' > "${T}/rev.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/rev.md"
+printf '%s\nrevised package\n' "${DEST_CODEX}" > "${T}/rev.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/rev.md"
 D3="$(printf '%s' "${OUT}" | sed -n 's/^digest: \([0-9a-f]\{64\}\)$/\1/p' | head -1)"
-approve "${D3}" "revised package" toolu_a2new "Do not send"
+approve "${D3}" "$(cat "${T}/rev.md")" toolu_a2new "Do not send"
 dispatch "${P_FULL}" "${SID}" send "${D}"
 assert_equals "A2: declining any consent question withdraws other unused approvals -> 4" "4" "${RC}"
 

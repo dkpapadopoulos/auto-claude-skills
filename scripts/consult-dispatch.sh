@@ -62,15 +62,47 @@ _own_token() {
 }
 _NO_IDENTITY="no session identity for this conversation (CLAUDE_CODE_SESSION_ID is unset or has no transcript); the shared session token is never used here because it can name another conversation's approval"
 
+# The provider is bound into the package bytes by its first line, so an approval of a
+# digest names exactly one vendor. Exact byte match (a CR, trailing space or other case
+# does not match); prints codex or gemini, else nothing.
+_package_provider() {
+    local _l=""
+    IFS= read -r _l < "$1" 2>/dev/null || [ -n "${_l}" ] || return 0
+    case "${_l}" in
+        "Destination: Codex (OpenAI)") printf 'codex' ;;
+        "Destination: Gemini (Google)") printf 'gemini' ;;
+    esac
+    return 0
+}
+
+# enforce (default) or warn, from ~/.claude/skill-config.json; anything else enforces.
+_consent_mode() {
+    local _v
+    if [ -f "${HOME}/.claude/skill-config.json" ]; then
+        _v="$(jq -r '.consultation.egress_consent // "enforce"' "${HOME}/.claude/skill-config.json" 2>/dev/null)"
+        [ "${_v}" = "warn" ] && { printf 'warn'; return 0; }
+    fi
+    printf 'enforce'
+}
+
 _prepare() {
     [ $# -eq 2 ] || _usage
-    local _prov="$1" _file="$2" _tok _d _pkg _tmp
-    if [ "${_prov}" != "codex" ]; then
-        _err "unsupported provider '${_prov}' (supported: codex) — nothing was prepared. Ask the user how to proceed."
-        exit 2
-    fi
+    local _prov="$1" _file="$2" _tok _d _pkg _tmp _name _vendor _note _bytes
+    case "${_prov}" in
+        codex) _name="Codex"; _vendor="OpenAI"
+               _note="say in the question that Codex runs read-only but its sandbox can still read other files on this machine." ;;
+        gemini) _name="Gemini"; _vendor="Google"
+               _note="say in the question that Gemini runs with writes, commands and URL fetches denied, but can still search the web." ;;
+        *)
+            _err "unsupported provider '${_prov}' (supported: codex, gemini) — nothing was prepared. Ask the user how to proceed."
+            exit 2 ;;
+    esac
     if [ ! -f "${_file}" ] || [ ! -r "${_file}" ] || [ -z "$(cat "${_file}" 2>/dev/null)" ]; then
         _err "package file missing, unreadable, empty or blank: ${_file}"
+        exit 2
+    fi
+    if [ "$(_package_provider "${_file}")" != "${_prov}" ]; then
+        _err "the package's first line must be exactly the destination line for ${_prov} (\"Destination: ${_name} (${_vendor})\", no other spacing, case or line ending) — nothing was prepared. The destination line is what binds an approval to one vendor."
         exit 2
     fi
     # NUL, and anything that can hide or reorder text in a rendered preview: the user
@@ -104,18 +136,34 @@ _prepare() {
     fi
     _pkg="$(egress_pkg_path "${_tok}" "${_d}")"
     mv -f "${_tmp}" "${_pkg}" 2>/dev/null || { rm -f "${_tmp}"; _cannot "could not freeze the package at ${_pkg}"; }
+    _bytes="$(wc -c < "${_pkg}" | tr -d ' ')"
+    if [ "$(_consent_mode)" = "warn" ]; then
+        cat <<EOF
+consent enforcement is OFF (egress_consent=warn in ~/.claude/skill-config.json) — there is no approval step; show this disclosure in chat, then send.
+provider: ${_prov}
+bytes: ${_bytes}
+headings:
+$(grep '^#' "${_pkg}" 2>/dev/null | sed 's/^/  /')
+digest: ${_d}
+frozen package: ${_pkg}
+  (this exact text is what will be sent; trailing newlines aside, nothing may differ)
+
+Send only if the user's own message asked for another model's view; being routed here is not enough.
+  bash "${_ROOT}/scripts/consult-dispatch.sh" send ${_d}
+EOF
+        return 0
+    fi
     cat <<EOF
 digest: ${_d}
 frozen package: ${_pkg}
   (this exact text is what will be sent; trailing newlines aside, nothing may differ)
 
 Now ask the user with AskUserQuestion — exactly ONE question, single-select:
-  question: "<one line: what is sent, to whom> [egress-consent:${_d}]"
+  question: "<one line: what is sent, to ${_name} / ${_vendor}> [egress-consent:${_d}]"
   option 1: label "${EGRESS_DECLINE_LABEL}"   (no preview) — FIRST, so the default declines
   option 2: label "${EGRESS_APPROVE_LABEL}"  preview: the COMPLETE package text, verbatim
 The marker goes in the question text only. Never pre-fill answers or annotations.
-The preview must be the whole package; say in the question that Codex runs read-only
-but its sandbox can still read other files on this machine.
+The preview must be the whole package; ${_note}
 Asking again about this package withdraws any earlier, unused approval of it.
 
 After the user chooses "${EGRESS_APPROVE_LABEL}":
@@ -196,11 +244,7 @@ _send() {
         _err "note: gitleaks is not installed — this package was NOT secret-scanned."
     fi
 
-    _mode="enforce"
-    if [ -f "${HOME}/.claude/skill-config.json" ]; then
-        _v="$(jq -r '.consultation.egress_consent // "enforce"' "${HOME}/.claude/skill-config.json" 2>/dev/null)"
-        [ "${_v}" = "warn" ] && _mode="warn"
-    fi
+    _mode="$(_consent_mode)"
 
     if [ "${_mode}" = "warn" ]; then
         _err "consent enforcement is OFF (egress_consent=warn in ~/.claude/skill-config.json) — sending WITHOUT checking for the user's approval."
