@@ -12,6 +12,10 @@
 #       Gemini runs through `agy` locked down (hooks/lib/agy-headless.sh); its output ends
 #       with a `tools called:` line and a WARNING for any non-read-only tool that completed.
 #
+#   consult-dispatch.sh providers [--named <name>]
+#       List the providers eligible when the user named none: the opt-in list
+#       consultation.providers (default ["codex"]) plus --named. Sends nothing.
+#
 # Exit codes: 0 sent · 2 usage/unsupported · 3 CANNOT VERIFY · 4 NOT APPROVED ·
 #             5 MAY HAVE SENT · 6 secret-scan findings
 #
@@ -35,6 +39,7 @@ _err() { printf 'consult-dispatch: %s\n' "$*" >&2; }
 _usage() {
     _err "usage: consult-dispatch.sh prepare <provider> <package-file>"
     _err "       consult-dispatch.sh send <digest> [--model <name>]"
+    _err "       consult-dispatch.sh providers [--named <name>]"
     exit 2
 }
 _cannot() {
@@ -173,6 +178,69 @@ Asking again about this package withdraws any earlier, unused approval of it.
 After the user chooses "${EGRESS_APPROVE_LABEL}":
   bash "${_ROOT}/scripts/consult-dispatch.sh" send ${_d}
 EOF
+}
+
+# `providers [--named <name>]`: which providers a skill may use when the user named none.
+# Only the opt-in list (consultation.providers, default ["codex"]) plus an explicitly named
+# provider. Sends nothing, reads no receipts. Availability is probed now, never cached.
+_provider_status() {
+    local _rc=0
+    case "$1" in
+        codex) command -v codex >/dev/null 2>&1 && printf 'codex available\n' || printf 'codex unavailable (codex not installed)\n' ;;
+        gemini)
+            # shellcheck source=/dev/null
+            if ! { . "${_ROOT}/hooks/lib/agy-headless.sh" 2>/dev/null && command -v agy_ready >/dev/null 2>&1; }; then
+                printf 'gemini unavailable (agy library not loadable)\n'; return 0
+            fi
+            agy_ready || _rc=$?
+            case "${_rc}" in
+                0) printf 'gemini available\n' ;;
+                13) printf 'gemini unavailable (agy not installed)\n' ;;
+                *) printf 'gemini unavailable (not signed in)\n' ;;
+            esac ;;
+    esac
+    return 0
+}
+
+_providers() {
+    local _named="" _cfg="${HOME}/.claude/skill-config.json" _r="" _list="" _p _seen=" "
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --named) [ $# -ge 2 ] || _usage; _named="$2"; shift 2 ;;
+            *) _usage ;;
+        esac
+    done
+    if [ -f "${_cfg}" ] && command -v jq >/dev/null 2>&1; then
+        # One jq call reads egress_consent and providers together: line 1 is the consent
+        # mode, line 2 "absent", "invalid", or the validated, de-duplicated names.
+        _r="$(jq -r 'def known: . == "codex" or . == "gemini";
+            (try .consultation.egress_consent catch null) as $m
+            | (try .consultation.providers catch "bad") as $p
+            | ($m // "enforce"),
+              (if $p == null then "absent"
+               elif ($p | type) == "array" and ($p | length) > 0 and ($p | all(.[]; strings | known))
+               then ($p | reduce .[] as $x ([]; if index($x) then . else . + [$x] end) | join(" "))
+               else "invalid" end)' "${_cfg}" 2>/dev/null)" || _r=""
+        _list="$(printf '%s\n' "${_r}" | sed -n '2p')"
+        [ -n "${_list}" ] || _list="invalid"
+    else
+        _list="absent"
+    fi
+    case "${_list}" in
+        absent) _list="codex" ;;
+        invalid) printf 'note: consultation.providers is invalid; using ["codex"]\n'; _list="codex" ;;
+    esac
+    case "${_named}" in
+        '') ;;
+        codex|gemini) case " ${_list} " in *" ${_named} "*) ;; *) _list="${_list} ${_named}" ;; esac ;;
+        *) printf "note: unknown provider '%s'\n" "${_named}" ;;
+    esac
+    for _p in ${_list}; do
+        case "${_seen}" in *" ${_p} "*) continue ;; esac
+        _seen="${_seen}${_p} "
+        _provider_status "${_p}"
+    done
+    return 0
 }
 
 _ISO=""
@@ -382,5 +450,6 @@ EOF
 case "${1:-}" in
     prepare) shift; _prepare "$@" ;;
     send) shift; _send "$@" ;;
+    providers) shift; _providers "$@" ;;
     *) _usage ;;
 esac

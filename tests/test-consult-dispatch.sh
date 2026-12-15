@@ -903,6 +903,55 @@ assert_contains "no destination: says nothing was sent" "nothing was sent" "${OU
 assert_equals "no destination: neither codex nor agy is invoked" "0 0" "$(calls) $(acalls)"
 assert_equals "no destination: the approval is not used" "1" "$(unconsumed)"
 
+echo "-- providers (opt-in list) --"
+cfg() { printf '%s' "$1" > "${H}/.claude/skill-config.json"; }
+reset; dispatch "${P_FULL}" "${SID}" providers
+assert_equals "absent config lists codex only -> 0" "0" "${RC}"
+assert_equals "absent config lists codex only" "codex available" "${OUT}"
+reset; cfg '{"consultation":{"providers":["codex","gemini"]}}'; dispatch "${P_FULL}" "${SID}" providers
+assert_equals "opt-in lists codex then gemini" "codex available
+gemini available" "${OUT}"
+reset; cfg '{"consultation":{"providers":["gemini","codex"]}}'; dispatch "${P_FULL}" "${SID}" providers
+assert_equals "order is respected" "gemini available
+codex available" "${OUT}"
+reset; cfg '{"consultation":{"providers":["codex","codex","gemini","codex"]}}'; dispatch "${P_FULL}" "${SID}" providers
+assert_equals "duplicates print once" "codex available
+gemini available" "${OUT}"
+for _bad in '"gemini"' '["gemini","openai"]' '{}' '[]' '7'; do
+    reset; cfg "{\"consultation\":{\"providers\":${_bad}}}"; dispatch "${P_FULL}" "${SID}" providers
+    assert_equals "invalid value ${_bad} is announced and defaults" "note: consultation.providers is invalid; using [\"codex\"]
+codex available" "${OUT}"
+done
+reset; printf '{ not json' > "${H}/.claude/skill-config.json"; dispatch "${P_FULL}" "${SID}" providers
+assert_equals "unparseable config defaults to codex" "codex available" "$(printf '%s' "${OUT}" | tail -1)"
+reset; dispatch "${P_FULL}" "${SID}" providers --named gemini
+assert_equals "named gemini is eligible unlisted" "codex available
+gemini available" "${OUT}"
+reset; cfg '{"consultation":{"providers":["gemini","codex"]}}'; dispatch "${P_FULL}" "${SID}" providers --named codex
+assert_equals "named provider already listed prints once, in list position" "gemini available
+codex available" "${OUT}"
+reset; dispatch "${P_FULL}" "${SID}" providers --named openai
+assert_equals "unknown named provider -> 0" "0" "${RC}"
+assert_equals "unknown named provider is noted, list still printed" "note: unknown provider 'openai'
+codex available" "${OUT}"
+reset; cfg '{"consultation":{"providers":["codex","gemini"]}}'; printf '1' > "${T}/agy.login.rc"
+dispatch "${P_FULL}" "${SID}" providers
+assert_equals "gemini unavailable when signed out" "codex available
+gemini unavailable (not signed in)" "${OUT}"
+reset; cfg '{"consultation":{"providers":["codex","gemini"]}}'
+dispatch "${NOAGY}:${JQD}:${TOOLS}" "${SID}" providers
+assert_equals "gemini unavailable when agy is not installed" "codex available
+gemini unavailable (agy not installed)" "${OUT}"
+reset; dispatch "${JQD}:${TOOLS}" "${SID}" providers
+assert_equals "codex unavailable when not installed" "codex unavailable (codex not installed)" "${OUT}"
+reset; cfg '{"consultation":{"providers":["codex","gemini"]}}'; dispatch "${P_FULL}" "${SID}" providers
+assert_equals "providers sends nothing" "0 0" "$(calls) $(acalls)"
+assert_equals "providers touches no receipts" "0" "$(ls "${H}"/.claude/.skill-egress-* 2>/dev/null | wc -l | tr -d ' ')"
+dispatch "${P_FULL}" "${SID}" providers extra
+assert_equals "providers with a stray argument -> 2" "2" "${RC}"
+dispatch "${P_FULL}" "${SID}" providers --named
+assert_equals "providers --named without a value -> 2" "2" "${RC}"
+
 echo "-- usage --"
 dispatch "${P_FULL}" "${SID}" send "not-a-digest"
 assert_equals "invalid digest -> 2" "2" "${RC}"
