@@ -179,10 +179,11 @@ export AGY_STUB_LOG="${T}/agy.log"; : > "${AGY_STUB_LOG}"
 
 OLDPATH="${PATH}"
 PATH="${STUB}:${OLDPATH}"
-agy_forget_conversation "conv-123" > "${T}/f.out" 2>&1; rc=$?
+# HOME is a temp dir for every forget call: forget now removes brain dirs under HOME.
+HOME="${T}/fh0" agy_forget_conversation "conv-123" > "${T}/f.out" 2>&1; rc=$?
 assert_equals "forget returns 0 on success" "0" "${rc}"
 assert_contains "forget calls clean -y <id>" "conversations clean -y conv-123" "$(cat "${AGY_STUB_LOG}")"
-AGY_STUB_FAIL=1 agy_forget_conversation "conv-9" > "${T}/f.out" 2>&1; rc=$?
+HOME="${T}/fh0" AGY_STUB_FAIL=1 agy_forget_conversation "conv-9" > "${T}/f.out" 2>&1; rc=$?
 assert_equals "forget returns 1 on failure" "1" "${rc}"
 assert_contains "forget announces the failure" "note: could not delete agy conversation conv-9" "$(cat "${T}/f.out")"
 
