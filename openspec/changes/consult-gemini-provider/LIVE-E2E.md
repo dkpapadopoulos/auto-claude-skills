@@ -25,6 +25,6 @@
    ```
    Gemini tried to run a command, the lock-down refused it, and it answered anyway. `answer.md` held a non-empty, on-topic answer of 117 words.
 5. The consult conversation was gone from `agy conversations list` after the send. That checks the history entry only: `agy conversations clean -y <id>` left `~/.gemini/antigravity-cli/brain/<id>/` behind, including `.system_generated/logs/transcript.jsonl` with the full package (final review I2). The send now deletes the history entry AND that brain directory.
-   - Verified after fix: see below (to be re-run live by the controller; not yet re-verified, since the fix agent does not run the real `agy`).
+   - Verified after fix (e62647f9, live, 2026-12-15 17:30): a second consult ("is `set -o pipefail` available in bash 3.2?") exited 0 with `tools called: run_command:ERROR` and an on-topic answer. The listings of `~/.gemini/antigravity-cli/brain/` and `conversations/` were identical before and after, so both the history entry and the brain directory were deleted. The warn disclosure's `mode:` line now also says that the names and descriptions of the skills in `~/.agents/skills` are sent.
 
 Lock-down network check, run the same day before this E2E: plain `curl` GETs to a local listener and to example.com were refused as `unsandboxed(...)`, and the listener logged no request. See `captures/lockdown-plain-curl-denied.ndjson`.
