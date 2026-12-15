@@ -87,12 +87,12 @@ _consent_mode() {
 
 _prepare() {
     [ $# -eq 2 ] || _usage
-    local _prov="$1" _file="$2" _tok _d _pkg _tmp _name _vendor _note _bytes
+    local _prov="$1" _file="$2" _tok _d _pkg _tmp _name _vendor _mode_note _bytes
     case "${_prov}" in
         codex) _name="Codex"; _vendor="OpenAI"
-               _note="say in the question that Codex runs read-only but its sandbox can still read other files on this machine." ;;
+               _mode_note="Codex runs read-only but its sandbox can still read other files on this machine" ;;
         gemini) _name="Gemini"; _vendor="Google"
-               _note="say in the question that Gemini runs with writes, commands and URL fetches denied, but can still search the web." ;;
+               _mode_note="Gemini runs with writes, commands and URL fetches denied, but can still search the web" ;;
         *)
             _err "unsupported provider '${_prov}' (supported: codex, gemini) — nothing was prepared. Ask the user how to proceed."
             exit 2 ;;
@@ -141,6 +141,7 @@ _prepare() {
         cat <<EOF
 consent enforcement is OFF (egress_consent=warn in ~/.claude/skill-config.json) — there is no approval step; show this disclosure in chat, then send.
 provider: ${_prov}
+mode: ${_mode_note}
 bytes: ${_bytes}
 headings:
 $(grep '^#' "${_pkg}" 2>/dev/null | sed 's/^/  /')
@@ -163,7 +164,7 @@ Now ask the user with AskUserQuestion — exactly ONE question, single-select:
   option 1: label "${EGRESS_DECLINE_LABEL}"   (no preview) — FIRST, so the default declines
   option 2: label "${EGRESS_APPROVE_LABEL}"  preview: the COMPLETE package text, verbatim
 The marker goes in the question text only. Never pre-fill answers or annotations.
-The preview must be the whole package; ${_note}
+The preview must be the whole package; say in the question that ${_mode_note}.
 Asking again about this package withdraws any earlier, unused approval of it.
 
 After the user chooses "${EGRESS_APPROVE_LABEL}":
