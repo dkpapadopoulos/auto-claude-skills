@@ -88,14 +88,60 @@ EOF3
     [ "${warned}" -eq 0 ]
 }
 
-# Delete one saved conversation. A failed clean is announced, not fatal.
+# agy_forget_conversation <id> [<cwd>]
+# Delete one saved conversation: its history entry (`agy conversations clean`, run from
+# <cwd> without GIT_* variables) AND ~/.gemini/antigravity-cli/brain/<id>/, which `clean`
+# leaves behind and which holds the full transcript (.system_generated/logs/transcript.jsonl)
+# and any generated files. Every failure is announced on stdout and returns 1, never fatal.
+# The rm is guarded: the id must be [A-Za-z0-9_-] not starting with -, HOME must be
+# absolute, and brain/<id> must be a real directory (not a symlink) whose physical path is
+# exactly <physical brain dir>/<id>. Otherwise nothing is removed.
 agy_forget_conversation() {
-    local id="${1:-}"
-    if [ -n "${id}" ] && agy conversations clean -y "${id}" </dev/null >/dev/null 2>&1; then
-        return 0
+    local id="${1:-}" cwd="${2:-}" rc=0 base pbase dir pdir
+    case "${id}" in
+        ''|-*|*[!A-Za-z0-9_-]*)
+            echo "note: could not delete agy conversation ${id} (not a safe conversation id)"
+            return 1 ;;
+    esac
+    if ! ( if [ -n "${cwd}" ]; then cd "${cwd}" || exit 1; fi
+           exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+               -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM \
+               agy conversations clean -y "${id}" ) </dev/null >/dev/null 2>&1; then
+        echo "note: could not delete agy conversation ${id}"
+        rc=1
     fi
-    echo "note: could not delete agy conversation ${id}"
-    return 1
+    case "${HOME:-}" in
+        /*) ;;
+        *) echo "note: could not delete agy conversation files for ${id} (HOME is not an absolute path)"
+           return 1 ;;
+    esac
+    base="${HOME}/.gemini/antigravity-cli/brain"
+    dir="${base}/${id}"
+    if [ ! -e "${dir}" ] && [ ! -L "${dir}" ]; then
+        return "${rc}"
+    fi
+    pbase="$(cd "${base}" 2>/dev/null && pwd -P)" || pbase=""
+    pdir="$(cd "${dir}" 2>/dev/null && pwd -P)" || pdir=""
+    if [ -L "${dir}" ] || [ ! -d "${dir}" ] || [ -z "${pbase}" ] || [ "${pdir}" != "${pbase}/${id}" ]; then
+        echo "note: could not delete agy conversation files ${dir} (not a plain directory under the brain directory)"
+        return 1
+    fi
+    rm -rf -- "${pdir}" 2>/dev/null
+    if [ -e "${pdir}" ]; then
+        echo "note: could not delete agy conversation files ${dir}"
+        return 1
+    fi
+    return "${rc}"
+}
+
+# agy_subagent_conversation_ids <events-file> -> the subagents' conversation ids
+# (step_update.subagent_info.subagents[].conversation_id), one per line, de-duplicated.
+# Unvalidated: callers validate each before use.
+agy_subagent_conversation_ids() {
+    [ -f "${1:-}" ] || return 0
+    _agy_events "$1" | jq -r 'select(.event == "step_update") | .step_update | objects
+        | .subagent_info | objects | .subagents | arrays | .[] | objects
+        | .conversation_id | strings | select(. != "")' 2>/dev/null | awk '!seen[$0]++'
 }
 
 # 0 ready, 13 agy missing, 11 signed out.

@@ -21,7 +21,9 @@ trap 'rm -rf "${T}"' EXIT
 SUCCESS="${CAP}/success-text-answer.ndjson"
 DENIALS="${CAP}/lockdown-denials-write-command-outside-read.ndjson"
 SEARCH="${CAP}/search-web-not-deniable.ndjson"
-READONLY="read_file view_file list_dir grep_search find_by_name search_web"
+# The consult allowlist (final review I4): only search_web; the workspace is empty, so no
+# legitimate consult needs a read tool.
+READONLY="search_web"
 
 # --- settings ---
 WANT='{"agentMode":"","toolPermission":"strict","allowNonWorkspaceAccess":false,"permissions":{"deny":["write_file(*)","command(*)","read_url(*)","mcp(*)"]}}'
@@ -140,11 +142,25 @@ assert_contains "search_web DONE is allowed" "tools called: search_web:DONE" "${
 assert_not_contains "search_web DONE raises no warning" "WARNING" "${out}"
 assert_equals "search_web DONE returns 0" "0" "${rc}"
 
+jq -c 'if .event=="step_update" and .step_update.tool_name=="read_file" then .step_update.state="DONE" else . end' \
+    "${T}/denied-only.ndjson" > "${T}/read-done.ndjson"
+out="$(agy_tool_audit "${T}/read-done.ndjson" ${READONLY} 2>/dev/null)"; rc=$?
+assert_contains "a completed read_file is outside the consult allowlist and warns" "WARNING: lock-down did not hold: read_file" "${out}"
+assert_equals "a completed read_file returns 1" "1" "${rc}"
+
 out="$(agy_tool_audit "${SUCCESS}" ${READONLY} 2>/dev/null)"; rc=$?
 assert_equals "audit on a no-tool run" "tools called: none" "${out}"
 assert_equals "audit on a no-tool run returns 0" "0" "${rc}"
 out="$(agy_tool_audit "${SEARCH}" read_file 2>/dev/null)"; rc=$?
 assert_contains "allowlist is a parameter: search_web warns when not allowed" "WARNING: lock-down did not hold: search_web" "${out}"
+
+# --- subagent conversation ids (the image capture's image-generator subagent) ---
+IMGCAP="${PROJECT_ROOT}/openspec/changes/image-generation-skill/captures/locked-down-image-generation.ndjson"
+WANT_SUB="$(jq -r 'select(.event=="step_update") | .step_update.subagent_info.subagents[]?.conversation_id // empty' "${IMGCAP}" | head -n 1)"
+assert_not_empty "the image capture names a subagent conversation" "${WANT_SUB}"
+assert_equals "subagent ids: one id, de-duplicated across ACTIVE and DONE updates" "${WANT_SUB}" "$(agy_subagent_conversation_ids "${IMGCAP}" 2>/dev/null)"
+assert_equals "subagent ids: none in a run without subagents" "" "$(agy_subagent_conversation_ids "${SUCCESS}" 2>/dev/null)"
+assert_equals "subagent ids: a missing file is empty" "" "$(agy_subagent_conversation_ids "${T}/none" 2>/dev/null)"
 
 # --- forget / ready, with PATH stubs (never an env var choosing the binary) ---
 STUB="${T}/stub"; mkdir -p "${STUB}"
@@ -152,7 +168,8 @@ cat > "${STUB}/agy" <<'STUBEOF'
 #!/bin/bash
 echo "$*" >> "${AGY_STUB_LOG}"
 case "$1" in
-    conversations) [ "${AGY_STUB_FAIL:-0}" = "1" ] && exit 1; exit 0 ;;
+    conversations) pwd > "${AGY_STUB_LOG}.cwd"; printf '%s' "${GIT_DIR:-unset}" > "${AGY_STUB_LOG}.gitdir"
+                   [ "${AGY_STUB_FAIL:-0}" = "1" ] && exit 1; exit 0 ;;
     login) [ "${AGY_STUB_SIGNED_OUT:-0}" = "1" ] && exit 1; exit 0 ;;
 esac
 exit 0
@@ -168,6 +185,66 @@ assert_contains "forget calls clean -y <id>" "conversations clean -y conv-123" "
 AGY_STUB_FAIL=1 agy_forget_conversation "conv-9" > "${T}/f.out" 2>&1; rc=$?
 assert_equals "forget returns 1 on failure" "1" "${rc}"
 assert_contains "forget announces the failure" "note: could not delete agy conversation conv-9" "$(cat "${T}/f.out")"
+
+# --- forget also removes brain/<id>/ (final review I2), and the rm is guarded ---
+# `conversations clean` leaves ~/.gemini/antigravity-cli/brain/<id>/, whose
+# .system_generated/logs/transcript.jsonl holds the full package. HOME is a temp dir here.
+FH="${T}/fh"; BR="${FH}/.gemini/antigravity-cli/brain"
+mkbrain() { mkdir -p "${BR}/$1/.system_generated/logs" && printf 'FULL PACKAGE' > "${BR}/$1/.system_generated/logs/transcript.jsonl"; }
+gone() { [ -e "$1" ] || [ -L "$1" ] && echo present || echo gone; }
+mkbrain conv-123; mkbrain conv-keep
+mkdir -p "${T}/iso"
+: > "${AGY_STUB_LOG}"
+HOME="${FH}" GIT_DIR=/nonexistent/.git agy_forget_conversation conv-123 "${T}/iso" > "${T}/f.out" 2>&1; rc=$?
+assert_equals "forget with a brain dir returns 0" "0" "${rc}"
+assert_equals "forget removes brain/<id>/ (transcript included)" "gone" "$(gone "${BR}/conv-123")"
+assert_equals "forget leaves other conversations' brain dirs alone" "present" "$(gone "${BR}/conv-keep/.system_generated/logs/transcript.jsonl")"
+assert_equals "forget leaves the brain dir itself" "present" "$(gone "${BR}")"
+assert_equals "forget still runs the history clean" "conversations clean -y conv-123" "$(cat "${AGY_STUB_LOG}")"
+assert_equals "the clean runs from the given isolated dir" "$(cd "${T}/iso" && pwd -P)" "$(cd "$(cat "${AGY_STUB_LOG}.cwd")" && pwd -P)"
+assert_equals "the clean runs without GIT_DIR" "unset" "$(cat "${AGY_STUB_LOG}.gitdir")"
+assert_equals "forget prints nothing on success" "" "$(cat "${T}/f.out")"
+mkbrain conv-cf
+HOME="${FH}" AGY_STUB_FAIL=1 agy_forget_conversation conv-cf > "${T}/f.out" 2>&1; rc=$?
+assert_equals "a failed history clean still removes the brain dir" "gone" "$(gone "${BR}/conv-cf")"
+assert_equals "a failed history clean still returns 1" "1" "${rc}"
+HOME="${FH}" agy_forget_conversation conv-never-made > "${T}/f.out" 2>&1; rc=$?
+assert_equals "no brain dir to remove is not a failure" "0" "${rc}"
+
+# Invalid ids: nothing is removed and agy is not even asked.
+mkdir -p "${FH}/.gemini/antigravity-cli/victim"; printf 'v' > "${FH}/.gemini/antigravity-cli/victim/f"
+for bad in '' '../victim' '..' '.' '-rf' 'a/b' 'conv keep' '*' 'conv-keep/..' ; do
+    : > "${AGY_STUB_LOG}"
+    HOME="${FH}" agy_forget_conversation "${bad}" > "${T}/f.out" 2>&1; rc=$?
+    assert_equals "invalid id '${bad}': returns 1" "1" "${rc}"
+    assert_contains "invalid id '${bad}': announced" "note: could not delete agy conversation" "$(cat "${T}/f.out")"
+    assert_equals "invalid id '${bad}': agy not called" "" "$(cat "${AGY_STUB_LOG}")"
+done
+assert_equals "invalid ids: the brain tree is intact" "present" "$(gone "${BR}/conv-keep/.system_generated/logs/transcript.jsonl")"
+assert_equals "invalid ids: nothing outside the brain dir removed" "present" "$(gone "${FH}/.gemini/antigravity-cli/victim/f")"
+
+# Empty or relative HOME: never rm (with HOME="" the path would be /.gemini/…).
+mkdir -p "${T}/rel/.gemini/antigravity-cli/brain/conv-r"
+(cd "${T}" && HOME="" agy_forget_conversation conv-r) > "${T}/f.out" 2>&1; rc=$?
+assert_equals "empty HOME: returns 1" "1" "${rc}"
+assert_contains "empty HOME: announced" "HOME is not an absolute path" "$(cat "${T}/f.out")"
+(cd "${T}" && HOME="rel" agy_forget_conversation conv-r) > "${T}/f.out" 2>&1; rc=$?
+assert_equals "relative HOME: returns 1" "1" "${rc}"
+assert_equals "relative HOME: the relative brain dir is not removed" "present" "$(gone "${T}/rel/.gemini/antigravity-cli/brain/conv-r")"
+
+# A brain/<id> that is a symlink, or a file, is never followed or removed.
+mkdir -p "${T}/outside"; printf 'keep' > "${T}/outside/f"
+ln -s "${T}/outside" "${BR}/conv-link"
+HOME="${FH}" agy_forget_conversation conv-link > "${T}/f.out" 2>&1; rc=$?
+assert_equals "symlinked brain/<id>: returns 1" "1" "${rc}"
+assert_equals "symlinked brain/<id>: target untouched" "keep" "$(cat "${T}/outside/f" 2>/dev/null)"
+assert_contains "symlinked brain/<id>: announced" "not a plain directory under the brain directory" "$(cat "${T}/f.out")"
+# A symlinked brain dir ITSELF (e.g. ~/.gemini on another volume) still resolves under it.
+FH2="${T}/fh2"; mkdir -p "${FH2}/.gemini/antigravity-cli" "${T}/realbrain/conv-sym"
+ln -s "${T}/realbrain" "${FH2}/.gemini/antigravity-cli/brain"
+HOME="${FH2}" agy_forget_conversation conv-sym > "${T}/f.out" 2>&1; rc=$?
+assert_equals "brain dir reached through a symlinked parent: removed" "gone" "$(gone "${T}/realbrain/conv-sym")"
+assert_equals "brain dir reached through a symlinked parent: returns 0" "0" "${rc}"
 
 agy_ready </dev/null; rc=$?
 assert_equals "ready returns 0 when signed in" "0" "${rc}"

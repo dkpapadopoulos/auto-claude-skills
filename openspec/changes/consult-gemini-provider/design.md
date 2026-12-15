@@ -70,7 +70,7 @@ After every existing step (identity, freeze check, isolated directory not inside
 4. Success: the `result` event's `status` is `SUCCESS` and `response` is non-empty. Write `response` to `answer.md` and print the same three lines Codex prints, naming Gemini.
 5. Any other outcome is `MAY HAVE SENT` (exit 5), as for Codex.
 6. Always, when an `init` event was seen: run `agy conversations clean -y <conversation_id>`. A failed clean is announced and does not change the exit code.
-7. Print `tools called: <name>:<state> …` from the `step_update` events, or `tools called: none`. Any tool that reached `DONE` and is not on the read-only allowlist (`read_file`, `view_file`, `list_dir`, `grep_search`, `find_by_name`, `search_web`) is printed as `WARNING: lock-down did not hold: <tool>`. This catches an `agy` update that weakens the lock-down. It is an allowlist because `step_update` tool names differ from the `init.tools` names (`write_file` vs `write_to_file`), so a denylist would miss renamed tools.
+7. Print `tools called: <name>:<state> …` from the `step_update` events, or `tools called: none`. Any tool that reached `DONE` and is not on the allowlist (`search_web` only: the workspace is empty, so no legitimate consult needs a read tool) is printed as `WARNING: lock-down did not hold: <tool>`. This catches an `agy` update that weakens the lock-down. It is an allowlist because `step_update` tool names differ from the `init.tools` names (`write_file` vs `write_to_file`), so a denylist would miss renamed tools.
 
 The exact settings JSON, the event shapes and the `state` values (`ACTIVE`, `DONE`, `ERROR`) are in `captures/` (real output, local paths replaced with placeholders). Test stubs replay these files.
 

@@ -69,7 +69,7 @@ if [ "\${1:-}" = "login" ] && [ "\${2:-}" = "--status" ]; then
     exit "\$(cat "${T}/agy.login.rc" 2>/dev/null || echo 0)"
 fi
 if [ "\${1:-}" = "conversations" ] && [ "\${2:-}" = "clean" ]; then
-    printf '%s\n' "\$*" >> "${T}/agy-clean"
+    printf '%s\n' "\$*" >> "${T}/agy-clean"; pwd > "${T}/agy-clean.cwd"
     exit "\$(cat "${T}/agy.clean.rc" 2>/dev/null || echo 0)"
 fi
 n=\$(ls "${AREC}" | wc -l | tr -d ' '); n=\$((n + 1)); d="${AREC}/\${n}"; mkdir -p "\$d"
@@ -118,7 +118,7 @@ approve() {
     hook "${RCPT_HOOK}" "${_post}"
 }
 reset() { rm -f "${H}"/.claude/.skill-egress-* "${T}/codex.rc" "${T}/gitleaks.rc" "${T}/gitleaks.sleep" "${T}/gitleaks.cwd" "${T}/.gitleaks.toml" "${H}/.claude/skill-config.json" \
-    "${T}/agy.rc" "${T}/agy.events" "${T}/agy.login.rc" "${T}/agy.clean.rc" "${T}/agy-clean" "${T}/agy-login"; rm -rf "${REC:?}"/* "${AREC:?}"/*; }
+    "${T}/agy.rc" "${T}/agy.events" "${T}/agy.login.rc" "${T}/agy.clean.rc" "${T}/agy-clean" "${T}/agy-clean.cwd" "${T}/agy-login"; rm -rf "${REC:?}"/* "${AREC:?}"/* "${H:?}/.gemini"; }
 
 PKGF="${T}/package.md"
 DEST_CODEX='Destination: Codex (OpenAI)'; DEST_GEMINI='Destination: Gemini (Google)'
@@ -159,6 +159,7 @@ GD="$(printf '%s' "${OUT}" | sed -n 's/^digest: \([0-9a-f]\{64\}\)$/\1/p' | head
 assert_equals "gemini prepare prints a digest" "64" "${#GD}"
 assert_contains "gemini question names Gemini / Google" "Gemini / Google" "${OUT}"
 assert_contains "gemini question says it can still search the web" "can still search the web" "${OUT}"
+assert_contains "gemini question discloses the ~/.agents/skills names (final review I6)" "the names and descriptions of the skills in ~/.agents/skills are also sent" "${OUT}"
 assert_contains "gemini prepare keeps the consent marker" "[egress-consent:${GD}]" "${OUT}"
 assert_contains "gemini prepare keeps the approve label" "Approve and send" "${OUT}"
 assert_not_contains "gemini ask text does not claim Codex" "Codex runs read-only" "${OUT}"
@@ -212,6 +213,7 @@ assert_equals "warn mode prepare -> 0" "0" "${RC}"
 assert_contains "warn mode says enforcement is OFF" "consent enforcement is OFF" "${OUT}"
 assert_contains "warn mode names the provider" "provider: gemini" "${OUT}"
 assert_contains "warn mode gives the gemini run mode" "mode: Gemini runs with writes, commands and URL fetches denied, but can still search the web" "${OUT}"
+assert_contains "warn mode discloses the ~/.agents/skills names (final review I6)" "the names and descriptions of the skills in ~/.agents/skills are also sent" "${OUT}"
 dispatch "${P_FULL}" "${SID}" prepare codex "${PKGF}"
 assert_contains "warn mode gives the codex run mode" "mode: Codex runs read-only but its sandbox can still read other files on this machine" "${OUT}"
 dispatch "${P_FULL}" "${SID}" prepare gemini "${GPKF}"
@@ -766,8 +768,18 @@ cid_of() { jq -r 'select(.event == "init") | .conversation_id' "$1" | head -n 1;
 assert_equals "setup: the captures exist" "yes" "$([ -s "${SUCC}" ] && [ -s "${DENY}" ] && echo yes || echo no)"
 
 gprep toolu_g1
+# agy keeps brain/<id>/ (with the full transcript) after `conversations clean`; the send
+# must remove it too (final review I2). Another conversation's brain dir must survive.
+GBR="${H}/.gemini/antigravity-cli/brain"
+mkdir -p "${GBR}/$(cid_of "${SUCC}")/.system_generated/logs" "${GBR}/other-conv"
+printf 'FULL PACKAGE' > "${GBR}/$(cid_of "${SUCC}")/.system_generated/logs/transcript.jsonl"
 dispatch "${P_FULL}" "${SID}" send "${GD}"
 assert_equals "gemini send -> 0" "0" "${RC}"
+assert_equals "gemini send removes the conversation's brain dir (transcript included)" "no" \
+    "$([ -e "${GBR}/$(cid_of "${SUCC}")" ] && echo yes || echo no)"
+assert_equals "gemini send leaves other conversations' brain dirs" "yes" "$([ -d "${GBR}/other-conv" ] && echo yes || echo no)"
+case "$(cat "${T}/agy-clean.cwd" 2>/dev/null)" in */consult-iso.*) gcc=isolated ;; *) gcc="$(cat "${T}/agy-clean.cwd" 2>/dev/null)" ;; esac
+assert_equals "the conversation clean runs from the isolated dir" "isolated" "${gcc}"
 assert_equals "gemini send: agy invoked exactly once" "1" "$(acalls)"
 assert_equals "gemini send: the gemini package never reaches codex" "0" "$(calls)"
 gargv="$(cat "${AREC}/1/argv" 2>/dev/null)"
@@ -841,6 +853,26 @@ echo 1 > "${T}/agy.clean.rc"
 dispatch "${P_FULL}" "${SID}" send "${GD}"
 assert_equals "a failed conversation clean does not change the exit code -> 0" "0" "${RC}"
 assert_contains "a failed conversation clean is announced" "could not delete agy conversation $(cid_of "${SUCC}")" "${OUT}"
+
+# A completed read tool is outside the consult allowlist (final review I4): the workspace
+# is empty, so nothing legitimate needs one.
+gprep toolu_g5b
+{ grep -vF '"event":"result"' "${SUCC}"
+  jq -c 'select(.event == "step_update" and .step_update.tool_name == "read_file")
+         | .step_update.state = "DONE" | del(.step_update.tool_info.error)' "${DENY}"
+  grep -F '"event":"result"' "${SUCC}"; } > "${T}/agy.events"
+dispatch "${P_FULL}" "${SID}" send "${GD}"
+assert_contains "consult allowlist: a completed read_file is listed" "tools called: read_file:DONE" "${OUT}"
+assert_contains "consult allowlist: a completed read_file warns" "WARNING: lock-down did not hold: read_file" "${OUT}"
+
+# Signed out (final review M2): refused before the approval is claimed.
+gprep toolu_g6b
+printf '1' > "${T}/agy.login.rc"
+dispatch "${P_FULL}" "${SID}" send "${GD}"
+assert_equals "agy signed out refuses before claiming -> 2" "2" "${RC}"
+assert_contains "agy signed out: names the fix" "agy is not signed in — run \`agy login\`; nothing was sent" "${OUT}"
+assert_equals "agy signed out: the receipt is still unconsumed" "1" "$(unconsumed)"
+assert_equals "agy signed out: agy is not run" "0" "$(acalls)"
 
 gprep toolu_g7
 dispatch "${NOAGY}:${JQD}:${TOOLS}" "${SID}" send "${GD}"

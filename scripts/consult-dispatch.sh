@@ -2,8 +2,12 @@
 # consult-dispatch.sh — the ONLY sender panel and second-opinion may use for cross-family
 # content. It refuses to send unless the user approved this exact package.
 #
-#   consult-dispatch.sh prepare <provider> <package-file>
-#       Freeze the package and print its digest plus the exact AskUserQuestion to use.
+#   consult-dispatch.sh prepare <codex|gemini> <package-file>
+#       The package's FIRST line must be the provider's destination line, exactly
+#       `Destination: Codex (OpenAI)` or `Destination: Gemini (Google)`. Freeze the package
+#       and print its digest plus the exact AskUserQuestion to use; in warn mode
+#       (consultation.egress_consent: "warn") print instead a disclosure to show in chat,
+#       starting `consent enforcement is OFF`, and the send command.
 #   consult-dispatch.sh send <digest> [--model <name>]
 #       Send the frozen package read-only, if and only if a fresh, unused approval receipt
 #       for <digest> exists in this conversation (written by
@@ -13,8 +17,9 @@
 #       with a `tools called:` line and a WARNING for any non-read-only tool that completed.
 #
 #   consult-dispatch.sh providers [--named <name>]
-#       List the providers eligible when the user named none: the opt-in list
-#       consultation.providers (default ["codex"]) plus --named. Sends nothing.
+#       List the eligible providers, one `<name> available` or `<name> unavailable (<reason>)`
+#       line each: the opt-in list consultation.providers (default ["codex"]) plus --named.
+#       An invalid list or unknown name is announced on a `note:` line. Sends nothing.
 #
 # Exit codes: 0 sent · 2 usage/unsupported · 3 CANNOT VERIFY · 4 NOT APPROVED ·
 #             5 MAY HAVE SENT · 6 secret-scan findings
@@ -100,7 +105,7 @@ _prepare() {
         codex) _name="Codex"; _vendor="OpenAI"
                _mode_note="Codex runs read-only but its sandbox can still read other files on this machine" ;;
         gemini) _name="Gemini"; _vendor="Google"
-               _mode_note="Gemini runs with writes, commands and URL fetches denied, but can still search the web" ;;
+               _mode_note="Gemini runs with writes, commands and URL fetches denied, but can still search the web; the names and descriptions of the skills in ~/.agents/skills are also sent" ;;
         *)
             _err "unsupported provider '${_prov}' (supported: codex, gemini) — nothing was prepared. Ask the user how to proceed."
             exit 2 ;;
@@ -253,9 +258,10 @@ _cleanup() {
 }
 trap _cleanup EXIT
 
-# The read-only tools a consult may complete without a warning (design step 7). An allowlist,
-# because agy's step_update tool names differ from its init.tools names.
-_AGY_CONSULT_ALLOW="read_file view_file list_dir grep_search find_by_name search_web"
+# The tools a consult may complete without a warning (design step 7). An allowlist, because
+# agy's step_update tool names differ from its init.tools names. Only search_web (which no
+# deny rule blocks): the workspace is empty, so no legitimate consult needs a read tool.
+_AGY_CONSULT_ALLOW="search_web"
 
 # Runs after the approval is claimed, from the isolated directory, on the verified private
 # copy already wrapped in ${_OUT}/message.json. Always exits: 0 sent, 5 MAY HAVE SENT.
@@ -283,7 +289,7 @@ _send_gemini() {
     case "${_cid}" in
         '') _err "note: no agy conversation id was seen, so no saved conversation was deleted." ;;
         -*|*[!A-Za-z0-9_-]*) _err "note: unexpected agy conversation id, not deleted: ${_cid}" ;;
-        *) agy_forget_conversation "${_cid}" >&2 ;;
+        *) agy_forget_conversation "${_cid}" "${_ISO}" >&2 ;;
     esac
     if [ "${_ok}" = "true" ]; then
         printf 'sent to gemini (locked down, isolated working directory)\n'
@@ -347,8 +353,16 @@ _send() {
             # shellcheck source=/dev/null
             { . "${_ROOT}/hooks/lib/agy-headless.sh" 2>/dev/null \
                 && command -v agy_lockdown_settings >/dev/null 2>&1 \
-                && command -v agy_tool_audit >/dev/null 2>&1; } \
+                && command -v agy_tool_audit >/dev/null 2>&1 \
+                && command -v agy_ready >/dev/null 2>&1; } \
                 || _cannot "the agy library is not loadable under ${_ROOT}"
+            # Signed out: refuse now, so the approval is not spent on a run that cannot start.
+            _rc=0; agy_ready || _rc=$?
+            case "${_rc}" in
+                0) ;;
+                13) _err "agy CLI not found — nothing was sent. Ask the user how to proceed."; exit 2 ;;
+                *) _err 'agy is not signed in — run `agy login`; nothing was sent.'; exit 2 ;;
+            esac
             # The package goes on stdin as one stream-json user message, never in argv.
             agy_wrap_message < "${_copy}" > "${_OUT}/message.json" 2>/dev/null && [ -s "${_OUT}/message.json" ] \
                 || _cannot "could not wrap the package for agy (jq failed)" ;;
