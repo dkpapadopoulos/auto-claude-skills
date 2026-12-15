@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-agy-headless-lib.sh — the shared agy lib: lock-down settings, stream-json wrapping,
 # line-tolerant parsing and the tool audit. Inputs are the REAL captures under
-# openspec/changes/consult-gemini-provider/captures/ (a variant derived by jq is fine;
+# openspec/changes/archive/2026-12-15-consult-gemini-provider/captures/ (a variant derived by jq is fine;
 # a hand-written event shape is not).
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -10,7 +10,7 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 echo "=== test-agy-headless-lib.sh ==="
 
 LIB="${PROJECT_ROOT}/hooks/lib/agy-headless.sh"
-CAP="${PROJECT_ROOT}/openspec/changes/consult-gemini-provider/captures"
+CAP="${PROJECT_ROOT}/openspec/changes/archive/2026-12-15-consult-gemini-provider/captures"
 assert_file_exists "agy-headless.sh exists" "${LIB}"
 # shellcheck source=/dev/null
 . "${LIB}" 2>/dev/null || true
@@ -155,7 +155,7 @@ out="$(agy_tool_audit "${SEARCH}" read_file 2>/dev/null)"; rc=$?
 assert_contains "allowlist is a parameter: search_web warns when not allowed" "WARNING: lock-down did not hold: search_web" "${out}"
 
 # --- subagent conversation ids (the image capture's image-generator subagent) ---
-IMGCAP="${PROJECT_ROOT}/openspec/changes/image-generation-skill/captures/locked-down-image-generation.ndjson"
+IMGCAP="${PROJECT_ROOT}/openspec/changes/archive/2026-12-15-image-generation-skill/captures/locked-down-image-generation.ndjson"
 WANT_SUB="$(jq -r 'select(.event=="step_update") | .step_update.subagent_info.subagents[]?.conversation_id // empty' "${IMGCAP}" | head -n 1)"
 assert_not_empty "the image capture names a subagent conversation" "${WANT_SUB}"
 assert_equals "subagent ids: one id, de-duplicated across ACTIVE and DONE updates" "${WANT_SUB}" "$(agy_subagent_conversation_ids "${IMGCAP}" 2>/dev/null)"

@@ -14,7 +14,7 @@
 # "image of" needs an indefinite object too, for every verb: "an image of the disk" is a
 # disk image.
 
-# Explicit requests (openspec/changes/image-generation-skill/specs/image-generation/spec.md
+# Explicit requests (openspec/changes/archive/2026-12-15-image-generation-skill/specs/image-generation/spec.md
 # and the plan's Task 8).
 MATCH: generate an icon of a satellite for the app
 MATCH: make a hero image for the landing page with nano banana
@@ -36,10 +36,10 @@ NO_MATCH: deployment failing with ImagePullBackOff on new image tag
 NO_MATCH: pods stuck in ImagePullBackOff after we pushed the new tag, getting ErrImagePull on the registry
 #   tests/fixtures/incident-analysis/evals/routing.json
 NO_MATCH: pods stuck in ImagePullBackOff after the deploy, nothing is starting
-#   openspec/changes/image-generation-skill/specs/image-generation/spec.md (routing scenario)
+#   openspec/changes/archive/2026-12-15-image-generation-skill/specs/image-generation/spec.md (routing scenario)
 NO_MATCH: ImagePullBackOff on the worker pod
 NO_MATCH: add an image component to the card
-#   openspec/changes/image-generation-skill/design.md (anti-goals and routing)
+#   openspec/changes/archive/2026-12-15-image-generation-skill/design.md (anti-goals and routing)
 NO_MATCH: the image doesn't load
 NO_MATCH: the image is broken
 #   improvement-miner.txt NO_MATCH, and negatives.txt
