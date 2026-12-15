@@ -521,6 +521,16 @@ OUT="$(cd "${T}" && env PATH="${P_FULL}" HOME="${H}" CLAUDE_PLUGIN_ROOT="${PROJE
     TMPDIR="${T}/repo/tmp" /bin/bash "${DISPATCH}" send "${D}" 2>&1 < /dev/null)"; RC=$?
 assert_equals "a TMPDIR inside a git repository -> 3 (codex would load its AGENTS.md)" "3" "${RC}"
 assert_equals "git TMPDIR: the approval is not used" "1" "$(unconsumed)"
+assert_contains "git TMPDIR: the refusal names Codex for a codex package" "Codex could load that repository's context" "${OUT}"
+reset; dispatch "${P_FULL}" "${SID}" prepare gemini "${GPKF}"
+approve "${GD}" "$(cat "${GPKF}")" toolu_gittmp_g
+OUT="$(cd "${T}" && env PATH="${P_FULL}" HOME="${H}" CLAUDE_PLUGIN_ROOT="${PROJECT_ROOT}" CLAUDE_CODE_SESSION_ID="${SID}" \
+    TMPDIR="${T}/repo/tmp" /bin/bash "${DISPATCH}" send "${GD}" 2>&1 < /dev/null)"; RC=$?
+assert_equals "git TMPDIR, gemini package -> 3" "3" "${RC}"
+assert_contains "git TMPDIR: the refusal names Gemini for a gemini package" "Gemini (agy) could load that repository's context" "${OUT}"
+assert_not_contains "git TMPDIR: a gemini refusal does not name Codex" "Codex could load" "${OUT}"
+assert_equals "git TMPDIR, gemini: the approval is not used" "1" "$(unconsumed)"
+assert_equals "git TMPDIR, gemini: neither stub invoked" "0 0" "$(calls) $(acalls)"
 
 # A1: parallel asks for one package, the decline's answer processed FIRST.
 reset; dispatch "${P_FULL}" "${SID}" prepare codex "${PKGF}"

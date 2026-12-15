@@ -94,6 +94,47 @@ out="$(agy_tool_audit "${T}/write-done.ndjson" ${READONLY} 2>/dev/null)"; rc=$?
 assert_contains "audit warns on DONE write" "WARNING: lock-down did not hold: write_file" "${out}"
 assert_equals "audit returns 1 on DONE write" "1" "${rc}"
 
+# Deny-by-default: only a FINAL state of ERROR clears a non-allowlisted tool.
+jq -c 'select(.event != "step_update" or .step_update.tool_name != "write_file" or .step_update.state != "ERROR")' \
+    "${T}/denied-only.ndjson" > "${T}/write-active.ndjson"
+out="$(agy_tool_audit "${T}/write-active.ndjson" ${READONLY} 2>/dev/null)"; rc=$?
+assert_contains "a write left at final ACTIVE is listed" "write_file:ACTIVE" "${out}"
+assert_contains "a write left at final ACTIVE warns (turn cut off mid-step)" "WARNING: lock-down did not hold: write_file" "${out}"
+assert_equals "a write left at final ACTIVE returns 1" "1" "${rc}"
+
+jq -c 'if .event=="step_update" and .step_update.tool_name=="write_file" and .step_update.state=="ERROR" then .step_update.state="CANCELLED" else . end' \
+    "${T}/denied-only.ndjson" > "${T}/write-cancelled.ndjson"
+out="$(agy_tool_audit "${T}/write-cancelled.ndjson" ${READONLY} 2>/dev/null)"; rc=$?
+assert_contains "an unknown final state is listed" "write_file:CANCELLED" "${out}"
+assert_contains "an unknown final state warns" "WARNING: lock-down did not hold: write_file" "${out}"
+assert_equals "an unknown final state returns 1" "1" "${rc}"
+
+jq -c 'if .event=="step_update" and .step_update.tool_name=="write_file" and .step_update.state=="ERROR" then .step_update.state="DONE" | .step_update.tool_name=null else . end' \
+    "${T}/denied-only.ndjson" > "${T}/write-null-done.ndjson"
+out="$(agy_tool_audit "${T}/write-null-done.ndjson" ${READONLY} 2>/dev/null)"; rc=$?
+assert_contains "a final state-only update (tool_name null) keeps the step's tool" "write_file:DONE" "${out}"
+assert_contains "a final state-only DONE after an ACTIVE write warns for write_file" "WARNING: lock-down did not hold: write_file" "${out}"
+assert_equals "a final state-only DONE returns 1" "1" "${rc}"
+jq -c 'if .event=="step_update" and .step_update.tool_name=="write_file" and .step_update.state=="ERROR" then .step_update.tool_name=null else . end' \
+    "${T}/denied-only.ndjson" > "${T}/write-null-error.ndjson"
+out="$(agy_tool_audit "${T}/write-null-error.ndjson" ${READONLY} 2>/dev/null)"; rc=$?
+assert_contains "control: a final state-only ERROR keeps the step's tool" "tools called: write_file:ERROR run_command:ERROR read_file:ERROR" "${out}"
+assert_equals "control: a final state-only ERROR returns 0" "0" "${rc}"
+
+jq -c 'select(.event != "step_update" or .step_update.tool_name != "search_web" or .step_update.state != "DONE")' \
+    "${SEARCH}" > "${T}/search-active.ndjson"
+out="$(agy_tool_audit "${T}/search-active.ndjson" ${READONLY} 2>/dev/null)"; rc=$?
+assert_contains "an allowlisted tool at final ACTIVE is listed" "tools called: search_web:ACTIVE" "${out}"
+assert_not_contains "an allowlisted tool at final ACTIVE does not warn" "WARNING" "${out}"
+assert_equals "an allowlisted tool at final ACTIVE returns 0" "0" "${rc}"
+
+# A tool name with whitespace cannot pass as its allowlisted first word.
+jq -c 'if .event=="step_update" and .step_update.tool_name=="search_web" then .step_update.tool_name="search_web extra" else . end' \
+    "${SEARCH}" > "${T}/search-spaced.ndjson"
+out="$(agy_tool_audit "${T}/search-spaced.ndjson" ${READONLY} 2>/dev/null)"; rc=$?
+assert_contains "a tool name with whitespace is not its allowlisted first word" "WARNING: lock-down did not hold: search_web_extra" "${out}"
+assert_equals "a tool name with whitespace returns 1" "1" "${rc}"
+
 out="$(agy_tool_audit "${SEARCH}" ${READONLY} 2>/dev/null)"; rc=$?
 assert_contains "search_web DONE is allowed" "tools called: search_web:DONE" "${out}"
 assert_not_contains "search_web DONE raises no warning" "WARNING" "${out}"

@@ -22,6 +22,7 @@ _agy_events() {
 }
 
 # agy_event_field <events-file> <event> <jq-path> -> first non-null match, empty if none.
+# Returns only the FIRST LINE of a multi-line value, and <jq-path> must be a literal jq path.
 agy_event_field() {
     [ -f "${1:-}" ] || return 0
     _agy_events "$1" | jq -r --arg e "${2:-}" "select(.event == \$e) | (${3:-empty}) | select(. != null)" 2>/dev/null | head -n 1
@@ -41,19 +42,24 @@ agy_result_ok() {
 }
 
 # agy_tool_audit <events-file> <allowlist words...>
-# Final state per step index. Prints "tools called: name:STATE ..." or "tools called: none",
-# then a WARNING per tool that reached DONE outside the allowlist. Returns 1 on any warning.
+# Final state per step index; a step's tool is the last non-null tool_name seen for it, so a
+# state-only final update still counts against that tool. Prints "tools called: name:STATE ..."
+# or "tools called: none", then a WARNING per tool outside the allowlist whose final state is
+# anything but ERROR (DONE, ACTIVE from a cut-off turn, or an unknown state): deny-by-default.
+# Returns 1 on any warning.
 agy_tool_audit() {
     local file="${1:-}" allow="" w rows line name state warned=0 listed=""
     shift
     for w in "$@"; do allow="${allow} ${w} "; done
     if [ -f "${file}" ]; then
         rows="$(_agy_events "${file}" | jq -rs '
-            [.[] | select(.event == "step_update") | .step_update
-             | select(.tool_name != null and .step_index != null)]
-            | reduce .[] as $s ({}; .[($s.step_index | tostring)] = $s)
-            | to_entries | sort_by(.value.step_index) | .[].value
-            | "\(.tool_name) \(.state)"' 2>/dev/null)"
+            [.[] | select(.event == "step_update") | .step_update | objects
+             | select(.step_index != null)]
+            | reduce .[] as $s ({}; ($s.step_index | tostring) as $k
+                | .[$k] = {step_index: $s.step_index, state: $s.state,
+                           tool_name: ($s.tool_name // .[$k].tool_name)})
+            | [.[] | select(.tool_name != null)] | sort_by(.step_index) | .[]
+            | "\(.tool_name | tostring | gsub("\\s"; "_")) \(.state | tostring | gsub("\\s"; "_"))"' 2>/dev/null)"
     else
         rows=""
     fi
@@ -71,7 +77,7 @@ EOF2
     while IFS= read -r line; do
         [ -n "${line}" ] || continue
         name="${line%% *}"; state="${line#* }"
-        [ "${state}" = "DONE" ] || continue
+        [ "${state}" = "ERROR" ] && continue
         case "${allow}" in
             *" ${name} "*) ;;
             *) echo "WARNING: lock-down did not hold: ${name}"; warned=1 ;;

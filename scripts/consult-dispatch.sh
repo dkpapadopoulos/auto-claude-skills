@@ -258,13 +258,6 @@ _send() {
     _OUT="$(mktemp -d "${_tmpd}/consult-run.XXXXXX" 2>/dev/null)" || _OUT=""
     { [ -n "${_ISO}" ] && [ -n "${_OUT}" ] && chmod 0700 "${_ISO}" "${_OUT}"; } \
         || _cannot "could not create private scratch directories under ${_tmpd}"
-    # Codex would load AGENTS.md and git context from an enclosing repository — content the
-    # user never saw in the preview.
-    if command -v git >/dev/null 2>&1 \
-        && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM \
-            git -C "${_ISO}" rev-parse --git-dir > /dev/null 2>&1; then
-        _cannot "the isolated directory ${_ISO} is inside a git repository (TMPDIR=${_tmpd}); Codex would load that repository's context" "Point TMPDIR outside any repository."
-    fi
 
     # Read the frozen package exactly ONCE. Everything after this point — digest check,
     # secret scan, send — uses the private copy, so nothing can change in between.
@@ -295,6 +288,16 @@ _send() {
             _err "the package has no recognised destination line, so it names no provider — nothing was sent. Prepare it again with a destination line."
             exit 2 ;;
     esac
+
+    # The provider could load AGENTS.md or other git context from an enclosing repository —
+    # content the user never saw in the preview. Checked once the provider is known, so the
+    # refusal names it; still before any approval is claimed.
+    if command -v git >/dev/null 2>&1 \
+        && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM \
+            git -C "${_ISO}" rev-parse --git-dir > /dev/null 2>&1; then
+        if [ "${_prov}" = "gemini" ]; then _v="Gemini (agy)"; else _v="Codex"; fi
+        _cannot "the isolated directory ${_ISO} is inside a git repository (TMPDIR=${_tmpd}); ${_v} could load that repository's context" "Point TMPDIR outside any repository."
+    fi
 
     if command -v gitleaks >/dev/null 2>&1; then
         # From the empty isolated directory, without config overrides, ignoring inline
