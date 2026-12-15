@@ -70,6 +70,28 @@ assert_eq "gemini subagent shape" "agent:gemini-bridge" "$(tail -1 "$LOG" | jq -
 o="$(run "$(jq -nc --arg tp "$TP" '{tool_name:"Bash",transcript_path:$tp,agent_id:"agent-7",tool_input:{command:"codex exec hi"}}')")"
 assert_eq "sidechain dispatch is marked" "true" "$(tail -1 "$LOG" | jq -r .sidechain)"
 
+echo "-- test: agy (Antigravity) print-mode dispatch is announced and recorded --"
+for c in 'agy -p "review"' 'agy --print x' 'printf x | agy --input-format stream-json --output-format stream-json' \
+         '/Users/u/.local/bin/agy --prompt hi' 'cd /p && agy -p "x"' 'FOO=1 agy -p x'; do
+    n0="$(records)"
+    o="$(run "$(bash_payload "$c")")"
+    assert_has "announced: $c" "outside scripts/consult-dispatch.sh" "$o"
+    assert_eq "recorded: $c" "$((n0 + 1))" "$(records)"
+    assert_eq "shape: $c" "bash:agy-cli" "$(tail -1 "$LOG" | jq -r .shape)"
+done
+o="$(run "$(agent_payload antigravity:antigravity-delegate 'SECRET AGY PROMPT')")"
+assert_has "antigravity subagent is announced" "outside scripts/consult-dispatch.sh" "$o"
+assert_eq "antigravity subagent shape" "agent:antigravity:antigravity-delegate" "$(tail -1 "$LOG" | jq -r .shape)"
+assert_no "antigravity prompt is never recorded" "SECRET AGY" "$(cat "$LOG")"
+n0="$(records)"
+for c in 'agy models' 'agy usage' 'agy login --status' 'agy conversations clean -y x' 'ls ~/.local/bin/agy' \
+         'agy models; grep -p foo x' 'echo agy -p x' 'grep -p agy file' \
+         'bash /p/scripts/consult-dispatch.sh send 0123abc' 'bash /p/scripts/consult-dispatch.sh prepare gemini /tmp/pkg.md' \
+         'scripts/gemini-image.sh "icon" --out a.jpg'; do
+    assert_empty "silent: $c" "$(run "$(bash_payload "$c")")"
+done
+assert_eq "none of the silent agy commands recorded" "$n0" "$(records)"
+
 echo "-- test: reading the frozen package is normal, not a forgery --"
 n0="$(records)"
 assert_empty "cat of a frozen package is silent" "$(run "$(bash_payload 'cat ~/.claude/.skill-egress-pkg-session-abc.0123')")"

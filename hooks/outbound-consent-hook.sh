@@ -36,7 +36,7 @@ _INPUT="$(cat)"
 # like codex_settings.yaml) fall through to the precise classification below and exit
 # silently. A false NEGATIVE is the unsafe direction and is the documented ceiling.
 case "${_INPUT}" in
-    *codex*|*Codex*|*CODEX*|*gemini*|*Gemini*|*GEMINI*|*openai*|*OpenAI*|*OPENAI*|*skill-egress-*) ;;
+    *codex*|*Codex*|*CODEX*|*gemini*|*Gemini*|*GEMINI*|*agy*|*antigravity*|*Antigravity*|*openai*|*OpenAI*|*OPENAI*|*skill-egress-*) ;;
     *) exit 0 ;;
 esac
 
@@ -65,7 +65,7 @@ _TOUCH=false
 case "${_TOOL}" in
     Agent|Task)
         case "${_SUB}" in
-            *codex*|*gemini*|*openai*) _SHAPE="agent:${_SUB}" ;;
+            *codex*|*gemini*|*openai*|*antigravity*) _SHAPE="agent:${_SUB}" ;;
         esac
         ;;
     Bash)
@@ -75,8 +75,50 @@ case "${_TOOL}" in
         case "${_CMD}" in
             *"codex exec"*|*"codex resume"*) _SHAPE="bash:codex-cli" ;;
         esac
+        # Walk segments (split on ; & | and newlines) and WORDS, not the whole line: `agy`
+        # counts only as a segment's command word (bare or a path ending /agy) whose own
+        # arguments carry a print flag. Segments that run a sanctioned path (the dispatcher,
+        # gemini-image.sh) are dropped from _CMD_EFF so a vendor name in their args is silent.
+        _CMD_EFF=""
+        _AGY=false
+        while IFS= read -r _SEG; do
+            _CW=""; _REST=""
+            set -f
+            # shellcheck disable=SC2086
+            set -- ${_SEG}
+            set +f
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    [A-Za-z_]*=*) shift ;;
+                    *) break ;;
+                esac
+            done
+            [ $# -gt 0 ] || continue
+            _CW="$1"; shift
+            case "${_CW}" in
+                */consult-dispatch.sh|consult-dispatch.sh|*/gemini-image.sh|gemini-image.sh) continue ;;
+                bash|sh|/bin/bash|/bin/sh)
+                    case "${1:-}" in
+                        */consult-dispatch.sh|consult-dispatch.sh|*/gemini-image.sh|gemini-image.sh) continue ;;
+                    esac
+                    ;;
+            esac
+            _CMD_EFF="${_CMD_EFF}${_CW} $* ;"
+            case "${_CW}" in
+                agy|*/agy)
+                    for _W in "$@"; do
+                        case "${_W}" in
+                            -p|--print|--prompt|--input-format|--input-format=*|--prompt=*) _AGY=true ;;
+                        esac
+                    done
+                    ;;
+            esac
+        done <<EOSEG
+$(printf '%s\n' "${_CMD}" | tr ';&|' '\n\n\n')
+EOSEG
+        [ "${_AGY}" = "true" ] && _SHAPE="bash:agy-cli"
         if [ -z "${_SHAPE}" ]; then
-            case "${_CMD}" in
+            case "${_CMD_EFF}" in
                 *"gemini "*|*"openai "*|*"llm -m"*) _SHAPE="bash:other-vendor" ;;
             esac
         fi
