@@ -56,9 +56,20 @@ fi
 # --- unavailable ---------------------------------------------------------------
 assert_contains "signed-out fix" "agy login" "${skill}"
 assert_contains "install line" "curl -fsSL https://antigravity.google/cli/install.sh | bash" "${skill}"
-assert_contains "exit 13 handled" "13" "${skill}"
-assert_contains "exit 11 handled" "11" "${skill}"
+assert_contains "exit 13 handled" "Exit 13, \`agy\` not installed" "${skill}"
+assert_contains "exit 11 handled" "Exit 11, not signed in" "${skill}"
 assert_contains "no other generator is substituted" "never substitute another image generator" "${skill}"
+
+# --- long runs and usage errors (task review I1, R2) ------------------------------
+# A foreground call capped below the script's own timeout loses the result, so the run and
+# the timeout retry go to the background, and the retry's --timeout fits under a 10-minute cap.
+assert_contains "runs in the background when the shell tool can" "run_in_background: true" "${skill}"
+assert_contains "fallback: a timeout above the script's --timeout" "timeout above the script's \`--timeout\`" "${skill}"
+assert_contains "timeout retry passes --timeout 9m" "\`--timeout 9m\`" "${skill}"
+assert_contains "timeout retry also runs in the background" "Retry once, in the background as in step 3" "${skill}"
+assert_not_contains "no fixed foreground timeout" "360000" "${skill}"
+assert_not_contains "no retry timeout that cannot fit a 10-minute cap" "--timeout 10m" "${skill}"
+assert_contains "usage errors: act on the script's own error line" "Show the script's error line and act on what it names" "${skill}"
 
 # --- the documented line runs in zsh and bash -----------------------------------
 T="$(mktemp -d "${TMPDIR:-/tmp}/img-skill.XXXXXX")" || exit 1

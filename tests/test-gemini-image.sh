@@ -22,7 +22,7 @@ CAPID="$(jq -rs '[.[] | select(.event == "init") | .conversation_id] | first' "$
 
 TOOLS="${T}/tools"; mkdir -p "${TOOLS}"
 for tool in bash sh cat mv rm cp date basename dirname sed tr cut mkdir chmod stat find head tail wc env \
-            mktemp cmp grep printf ln ls rmdir touch file sips od awk; do
+            mktemp cmp grep printf ln ls rmdir touch file sips od awk sleep; do
     src="$(command -v "${tool}" 2>/dev/null)"; [ -n "${src}" ] && [ -x "${src}" ] && ln -sf "${src}" "${TOOLS}/${tool}"
 done
 JQD="${T}/jqd"; mkdir -p "${JQD}"; ln -sf "$(command -v jq)" "${JQD}/jq"
@@ -52,6 +52,11 @@ if [ ! -f "${T}/agy.noimage" ]; then
     printf 'SYSTEM-COPY' > "\$b/.system_generated/logs/media/sys_3.png"; touch -t 202201010000 "\$b/.system_generated/logs/media/sys_3.png"
 fi
 sed "s/${CAPID}/\${cid}/g" "\$ev"
+if [ -f "${T}/agy.hang" ]; then
+    # An interrupted run: the events so far are out, then agy hangs. exec keeps the pid.
+    printf '%s' "\$\$" > "${T}/agy.pid"
+    exec sleep 20
+fi
 exit "\$(cat "${T}/agy.rc" 2>/dev/null || echo 0)"
 EOF
 chmod +x "${STUBS}/agy"
@@ -60,7 +65,7 @@ P_FULL="${STUBS}:${JQD}:${TOOLS}"
 P_NOAGY="${NOAGY}:${JQD}:${TOOLS}"
 
 acalls() { ls "${AREC}" | wc -l | tr -d ' '; }
-reset() { rm -rf "${AREC:?}"/* "${H:?}"/.gemini "${W:?}"/*; rm -f "${T}/agy.rc" "${T}/agy.events" "${T}/agy.login.rc" "${T}/agy.clean.rc" "${T}/agy-clean" "${T}/agy.noimage" "${T}/agy.cid"; }
+reset() { rm -rf "${AREC:?}"/* "${H:?}"/.gemini "${W:?}"/*; rm -f "${T}/agy.rc" "${T}/agy.events" "${T}/agy.login.rc" "${T}/agy.clean.rc" "${T}/agy-clean" "${T}/agy.noimage" "${T}/agy.cid" "${T}/agy.hang" "${T}/agy.pid"; }
 # run <PATH> args... : sets OUT (stdout+stderr) and RC
 run() {
     local p="$1"; shift
@@ -218,6 +223,36 @@ jq -c 'if .event == "init" then .conversation_id = "../../evil" else . end' "${C
 run "${P_FULL}" "p" --out "${W}/o.png"
 assert_equals "unsafe conversation id: nothing cleaned" "no" "$([ -e "${T}/agy-clean" ] && echo yes || echo no)"
 assert_equals "unsafe conversation id: no image is 2" "2" "${RC}"
+
+echo "-- interrupted run (TERM) still deletes the conversation --"
+# A shell tool that times out sends TERM while agy is still running. The conversation id is
+# already in the init event, so the saved conversation must be deleted before exit 130.
+reset
+jq -c 'select(.event == "init")' "${CAP}" > "${T}/agy.events"
+: > "${T}/agy.hang"; : > "${T}/agy.noimage"
+TD="${T}/tmpd"; rm -rf "${TD:?}"; mkdir -p "${TD}"
+( cd "${W}" && PATH="${P_FULL}" HOME="${H}" TMPDIR="${TD}" exec /bin/bash "${IMG}" "p" --out "${W}/o.png" \
+    > "${T}/term.out" 2>&1 < /dev/null ) &
+SPID=$!
+# Wait on the artifact (the init event in the script's scratch dir), never a fixed sleep.
+n=0
+until [ -s "${T}/agy.pid" ] && grep -q '"init"' "${TD}"/gemini-image.*/agy.ndjson 2>/dev/null; do
+    n=$((n + 1)); [ "${n}" -ge 100 ] && break; sleep 0.1
+done
+assert_equals "TERM cell: the init event was written before the signal" "yes" "$([ "${n}" -lt 100 ] && echo yes || echo no)"
+T0=$(date +%s)
+kill -TERM "${SPID}" 2>/dev/null
+wait "${SPID}"; RC=$?
+T1=$(date +%s)
+assert_equals "TERM: exit code is 130" "130" "${RC}"
+assert_equals "TERM: the script exits promptly, not after agy finishes" "yes" "$([ $((T1 - T0)) -lt 10 ] && echo yes || echo no)"
+assert_equals "TERM: conversation deleted" "conversations clean -y $(cat "${T}/agy.cid" 2>/dev/null)" "$(cat "${T}/agy-clean" 2>/dev/null)"
+assert_contains "TERM: the interruption is announced" "interrupted; no image was delivered." "$(cat "${T}/term.out" 2>/dev/null)"
+APID="$(cat "${T}/agy.pid" 2>/dev/null)"
+assert_equals "TERM: agy is not left running" "no" "$([ -n "${APID}" ] && kill -0 "${APID}" 2>/dev/null && echo yes || echo no)"
+[ -n "${APID}" ] && kill "${APID}" 2>/dev/null
+assert_equals "TERM: no scratch dir left behind" "0" "$(ls -A "${TD}" | wc -l | tr -d ' ')"
+assert_equals "TERM: nothing written to the out dir" "0" "$(ls -A "${W}" | wc -l | tr -d ' ')"
 
 echo "-- extension mismatch --"
 reset

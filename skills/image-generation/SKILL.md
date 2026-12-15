@@ -28,13 +28,17 @@ through `scripts/gemini-image.sh`.
    pointed you to, such as hex colours from their theme file, may go in as words. If a
    file they named does not exist or a detail you need is missing, ask.
 
-3. **Run the script.** Single-quote the prompt and write any apostrophe inside it as
-   `'\''`. Give the Bash call a timeout of 360000 ms; the script waits up to 5 minutes.
+3. **Run the script in the background.** Single-quote the prompt and write any apostrophe
+   inside it as `'\''`.
 
    ```bash
    bash '<PLUGIN_ROOT>/scripts/gemini-image.sh' '<prompt>' --out '<path>'
    ```
 
+   A run can take minutes. If your shell tool can run a command in the background (Claude
+   Code's Bash tool: `run_in_background: true`), do that and read the output when the
+   completion notification arrives; a long foreground call can be cut off and its result
+   lost. Otherwise give the call a timeout above the script's `--timeout` (default 5m).
    Leave out `--model`: the image tool picks its own.
 
 4. **View the file before you say it matches.** Open the image with the Read tool and
@@ -51,11 +55,14 @@ through `scripts/gemini-image.sh`.
 - **Exit 13, `agy` not installed.** Tell the user, with the script's install line:
   `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then `agy login`.
 - **Exit 11, not signed in.** Tell the user to run `agy login`.
-- **Exit 12, timed out.** Retry once with a simpler prompt or `--timeout 10m`.
+- **Exit 12, timed out.** Retry once, in the background as in step 3, with a simpler
+  prompt and `--timeout 9m`.
 - **Exit 2, no image produced.** Say so and offer one retry with a reworded prompt.
 - **Exit 3, `agy` error.** Show the error the script printed.
-- **Exit 1, usage.** The path exists, is a directory, or its folder is missing. Pick
-  another path; pass `--force` only when the user wants that file replaced.
+- **Exit 1, usage.** Show the script's error line and act on what it names: an existing
+  or directory `--out`, a missing folder, an empty prompt, a quoting slip that split the
+  prompt, a bad `--model` or `--timeout`. Pass `--force` only when the user wants that
+  file replaced.
 
 When `agy` is missing or signed out, stop there:
 never substitute another image generator, an API, a hand-drawn SVG or a placeholder

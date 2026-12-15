@@ -5,10 +5,14 @@
 # Tested deterministically by tests/test-regex-fixtures.sh (zero LLM cost).
 #
 # The trigger needs a generation verb next to an image-asset noun that HEADS its phrase
-# (followed by the end, punctuation or a function word), or a generation verb followed by
-# "with/using/via ... nano banana". `create`/`make` additionally need an indefinite object
-# ("a", "an", "some", a number) and at most one modifier: "make the hero image ..." is about
-# an image that already exists, and "create a folder for icons" is not a request for icons.
+# (followed by the end, punctuation or a function word). "nano banana" routes only after a
+# generation verb whose object is an image noun (or "it"/"one"/"them" directly before
+# "with/using/via/through nano banana"), and not when "nano banana" is followed by a word
+# like "api" or "format". `create`/`make` additionally need an indefinite object ("a", "an",
+# "some", a number) and at most one modifier: "make the hero image ..." is about an image
+# that already exists, and "create a folder for icons" is not a request for icons. A bare
+# "image of" needs an indefinite object too, for every verb: "an image of the disk" is a
+# disk image.
 
 # Explicit requests (openspec/changes/image-generation-skill/specs/image-generation/spec.md
 # and the plan's Task 8).
@@ -21,6 +25,7 @@ MATCH: make me an image of a lighthouse at dusk
 MATCH: generate an image showing three servers in a rack
 # CONSTRUCTED: "nano banana" routes when a generation verb comes before "with/using/via ...".
 MATCH: generate the onboarding art with nano banana
+MATCH: make one with nano banana
 
 # Decoys borrowed VERBATIM. Sources:
 #   supply-chain-investigation.txt NO_MATCH, and tests/probes/negative-corpus/negatives.txt
@@ -65,3 +70,12 @@ NO_MATCH: nano banana 2 tops the image arena this week
 NO_MATCH: create a folder for icons
 NO_MATCH: make one bench for the photos and sell the rest
 NO_MATCH: create a good picture of the cash position
+
+# CONSTRUCTED by the task review (2026-12-15): "nano banana" next to a generation verb whose
+# object is not an image, or naming an API, a request or a format; and "an image of the ..."
+# with the strong verb, held to the same rule as the make/create form above.
+NO_MATCH: make the request via nano banana and handle 429s
+NO_MATCH: write a function to generate images using nano banana api
+NO_MATCH: add a feature that lets users create avatars with nano banana
+NO_MATCH: generate the report in nano banana format
+NO_MATCH: generate an image of the disk before the upgrade

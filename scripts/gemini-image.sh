@@ -89,21 +89,18 @@ printf '%s' "${_wrapped}" | agy_wrap_message > "${_WORK}/message.json" 2>/dev/nu
     || { _err "could not wrap the prompt for agy (jq failed)"; exit 3; }
 
 _ev="${_WORK}/agy.ndjson"
-( cd "${_ISO}" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
-    -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM \
-    agy ${_model:+--model "${_model}"} --settings "$(agy_lockdown_settings)" --disable-slash-commands \
-    --print-timeout "${_timeout}" --input-format stream-json --output-format stream-json ) \
-    < "${_WORK}/message.json" > "${_ev}" 2> "${_WORK}/agy.log"
-_arc=$?
-
-_cid="$(agy_conversation_id "${_ev}")"
-[ -n "${_cid}" ] || _cid="$(agy_event_field "${_ev}" result '.result.conversation_id')"
-case "${_cid}" in
-    '') _safe_cid="" ;;
-    -*|*[!A-Za-z0-9_-]*) _err "note: unexpected agy conversation id, not used or deleted: ${_cid}"; _safe_cid="" ;;
-    *) _safe_cid="${_cid}" ;;
-esac
-
+_safe_cid=""
+# Set _safe_cid from the events written so far (init event first, result event second).
+_resolve_cid() {
+    local _cid
+    _cid="$(agy_conversation_id "${_ev}")"
+    [ -n "${_cid}" ] || _cid="$(agy_event_field "${_ev}" result '.result.conversation_id')"
+    case "${_cid}" in
+        '') _safe_cid="" ;;
+        -*|*[!A-Za-z0-9_-]*) _err "note: unexpected agy conversation id, not used or deleted: ${_cid}"; _safe_cid="" ;;
+        *) _safe_cid="${_cid}" ;;
+    esac
+}
 # Delete the saved conversation (announce, never fail) and print the audit; used on every path.
 _forget() {
     if [ -n "${_safe_cid}" ]; then
@@ -116,6 +113,36 @@ _audit() {
     # shellcheck disable=SC2086 # the allowlist is a fixed word list
     agy_tool_audit "${_ev}" ${_AGY_IMAGE_ALLOW} || true
 }
+
+# agy runs in the background and the script waits for it: bash defers a trap until a
+# FOREGROUND child exits, so a TERM from a timed-out shell tool would otherwise be handled
+# only after agy finishes (measured: the test's 20 s hang). Interrupted: stop agy, delete the
+# conversation if its id was already seen, exit 130 (the EXIT trap removes the scratch dir).
+_APID=""
+_on_signal() {
+    trap '' INT TERM
+    if [ -n "${_APID}" ]; then
+        kill -TERM "${_APID}" 2>/dev/null
+        wait "${_APID}" 2>/dev/null
+    fi
+    _resolve_cid
+    [ -n "${_safe_cid}" ] && _forget
+    _err "interrupted; no image was delivered."
+    exit 130
+}
+trap _on_signal INT TERM
+
+( cd "${_ISO}" && exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+    -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM \
+    agy ${_model:+--model "${_model}"} --settings "$(agy_lockdown_settings)" --disable-slash-commands \
+    --print-timeout "${_timeout}" --input-format stream-json --output-format stream-json ) \
+    < "${_WORK}/message.json" > "${_ev}" 2> "${_WORK}/agy.log" &
+_APID=$!
+wait "${_APID}"
+_arc=$?
+_APID=""
+
+_resolve_cid
 
 _reason="$(agy_event_field "${_ev}" result '.result.finished_reason')"
 if [ "${_reason}" = "print_timeout" ]; then
