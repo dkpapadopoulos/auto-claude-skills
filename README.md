@@ -29,7 +29,7 @@ Run `/skill-explain "your prompt"` to see how any prompt is scored and what woul
 
 - An agent-run `git push` or `gh pr merge` is refused unless both a code review and a verification run are recorded for the branch. [docs/enforcement-map.md](docs/enforcement-map.md) lists each push gate and its remedy, and `bash scripts/gate-status.sh` shows what would be refused on your current branch. To bypass, push from your own terminal or start Claude Code with `ACSM_SKIP_PUSH_GATE=1`.
 - An agent-run `gh` issue or pull-request post is refused when its body reproduces text from your private Claude memory files.
-- Sending a prompt to another vendor's model (`panel` and `second-opinion` can consult Codex) is refused until you have approved that exact package in a question Claude asks you. Set `consultation.egress_consent` to `"warn"` in `~/.claude/skill-config.json` to turn the approval check off.
+- Sending a prompt to another vendor's model (`panel` and `second-opinion` can consult Codex or Gemini) is refused until you have approved that exact package in a question Claude asks you. Set `consultation.egress_consent` to `"warn"` in `~/.claude/skill-config.json` to turn the approval check off. Image generation (`image-generation`) is different: it sends only the image prompt to Google, with no approval step, after a Gitleaks secret scan when Gitleaks is installed.
 - Invoking a skill out of sequence produces a warning. It is a block only in this plugin's own repository, or when you set `phase_enforcement.skill_sequencing` to `deny` in `~/.claude/skill-config.json`.
 
 <picture>
@@ -193,7 +193,7 @@ The first command refreshes the marketplace catalogue, the second installs the n
 
 ## Bundled Skills
 
-This plugin ships 26 skills that phase composition selects automatically. All but `unified-context-stack` (which registers as a plugin) are listed in `config/default-triggers.json` and discoverable at session start. Invoke one explicitly when the routing hasn't picked it up yet.
+This plugin ships 27 skills that phase composition selects automatically. All but `unified-context-stack` (which registers as a plugin) are listed in `config/default-triggers.json` and discoverable at session start. Invoke one explicitly when the routing hasn't picked it up yet.
 
 Three slash commands come with them: `/setup` (install companions and integrations), `/skill-explain "<prompt>"` (show how a prompt is scored), and `/investigate "<service and symptoms>"` (start `incident-analysis` directly).
 
@@ -205,8 +205,9 @@ Three slash commands come with them: `/setup` (install companions and integratio
 | DESIGN | [agent-safety-review](skills/agent-safety-review/SKILL.md) | Evaluates autonomous-agent designs for the lethal trifecta (private data + untrusted input + outbound action) |
 | DESIGN | [skill-scaffold](skills/skill-scaffold/SKILL.md) | Emits repo-native seed files (SKILL.md skeleton, routing entry, test snippets) when creating new skills |
 | PLAN | [second-opinion](skills/second-opinion/SKILL.md) | ONE other model's view — independent opinion (your prior answer withheld) or critique (deliberately included) |
-| PLAN | [panel](skills/panel/SKILL.md) | Independent perspectives from SEVERAL models (default: the strongest available Claude model plus Codex) — single round, verbatim attributed delivery |
+| PLAN | [panel](skills/panel/SKILL.md) | Independent perspectives from SEVERAL models (default: the strongest available Claude model plus each opted-in provider that is available, Codex unless you opt in to Gemini) — single round, verbatim attributed delivery |
 | PLAN | [synthesize](skills/synthesize/SKILL.md) | Disagreement-preserving merge of panel output — composition-only |
+| PLAN | [image-generation](skills/image-generation/SKILL.md) | Generates one image (icon, illustration, hero) with Gemini through your own `agy` sign-in, locked down; sends only the secret-scanned prompt, and the result is viewed before it is called a match |
 | IMPLEMENT | [agent-team-execution](skills/agent-team-execution/SKILL.md) | Executes plans with 3+ independent file-disjoint tasks via parallel specialist agents with shared contracts |
 | IMPLEMENT | [batch-scripting](skills/batch-scripting/SKILL.md) | Bulk file operations using `claude -p` with manifest, dry-run, and log-based retry |
 | IMPLEMENT | [authorial-judgment](skills/authorial-judgment/SKILL.md) | Editorial pass on a draft the reader will judge the writer by — essays, posts, talks, product copy, letters, outreach emails; not for README/API docs, specs or code |
@@ -238,7 +239,7 @@ Installed via `/setup` unless noted. The routing engine discovers these automati
 
 **Standalone skills** — Anthropic's doc-coauthoring and webapp-testing, and optionally Vercel's web-design-guidelines and react-best-practices for frontend review.
 
-**Command-line tools** — Opengrep or Semgrep, Trivy and Gitleaks for `security-scanner`, which runs whichever are installed; the OpenSpec CLI for `openspec-ship` and spec-driven mode; Codex as the second model for `panel` and `second-opinion`; `gcloud` and `kubectl` for incident work.
+**Command-line tools** — Opengrep or Semgrep, Trivy and Gitleaks for `security-scanner`, which runs whichever are installed; the OpenSpec CLI for `openspec-ship` and spec-driven mode; Codex or Gemini (through Google's `agy` CLI) as the second model for `panel` and `second-opinion`, and `agy` for `image-generation`; `gcloud` and `kubectl` for incident work.
 
 **Agent teams** — `agent-team-execution`, `agent-team-review` and `design-debate` use Claude Code's experimental agent teams; `/setup` offers to set `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`.
 
