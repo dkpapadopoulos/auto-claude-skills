@@ -60,7 +60,7 @@ exit "\$(cat "${T}/gitleaks.rc" 2>/dev/null || echo 0)"
 EOF
 # agy: replays a REAL capture (never a hand-written event shape) on stdout. `login --status`
 # and `conversations clean -y <id>` are answered separately so later tasks can reuse it.
-CAPS="${PROJECT_ROOT}/openspec/changes/consult-gemini-provider/captures"
+CAPS="${PROJECT_ROOT}/openspec/changes/archive/2026-12-15-consult-gemini-provider/captures"
 AREC="${T}/agy-calls"; mkdir -p "${AREC}"
 cat > "${STUBS}/agy" <<EOF
 #!/bin/bash

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-gemini-image.sh — scripts/gemini-image.sh generates one image through a locked-down
 # agy run and delivers a verified file. agy is a PATH stub that replays the REAL capture
-# (openspec/changes/image-generation-skill/captures/) with its conversation id rewritten to a
+# (openspec/changes/archive/2026-12-15-image-generation-skill/captures/) with its conversation id rewritten to a
 # fresh one, and writes images under $HOME/.gemini/antigravity-cli/brain/<id>/. HOME is a temp
 # dir for every run. No test ever runs the real agy.
 set -u
@@ -17,7 +17,7 @@ T="$(mktemp -d "${TMPDIR:-/tmp}/gemini-image.XXXXXX")" || exit 1
 trap 'rm -rf "${T}"' EXIT
 H="${T}/home"; mkdir -p "${H}"
 W="${T}/work"; mkdir -p "${W}"
-CAP="${PROJECT_ROOT}/openspec/changes/image-generation-skill/captures/locked-down-image-generation.ndjson"
+CAP="${PROJECT_ROOT}/openspec/changes/archive/2026-12-15-image-generation-skill/captures/locked-down-image-generation.ndjson"
 CAPID="$(jq -rs '[.[] | select(.event == "init") | .conversation_id] | first' "${CAP}")"
 # The image-generator subagent's own conversation (not rewritten by the stub).
 CAPSUB="$(jq -r 'select(.event == "step_update") | .step_update.subagent_info.subagents[]?.conversation_id // empty' "${CAP}" | head -n 1)"
@@ -362,7 +362,7 @@ reset
 { grep -vF '"event":"result"' "${CAP}"
   jq -c 'select(.event == "step_update" and .step_update.tool_name == "read_file")
          | .step_update.state = "DONE" | .step_update.step_index = 90 | del(.step_update.tool_info.error)' \
-      "${PROJECT_ROOT}/openspec/changes/consult-gemini-provider/captures/lockdown-denials-write-command-outside-read.ndjson"
+      "${PROJECT_ROOT}/openspec/changes/archive/2026-12-15-consult-gemini-provider/captures/lockdown-denials-write-command-outside-read.ndjson"
   grep -F '"event":"result"' "${CAP}"; } > "${T}/agy.events"
 run "${P_FULL}" "p" --out "${W}/o.png"
 assert_contains "image allowlist: a completed read_file warns" "WARNING: lock-down did not hold: read_file" "${OUT}"

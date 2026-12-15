@@ -6,7 +6,7 @@
 # stdout and never exit the caller. Bash 3.2: no associative arrays, no set -e.
 # The binary is whatever `agy` is first on PATH; no variable may change that.
 
-# The exact lock-down (one line). Real captures: openspec/changes/consult-gemini-provider/captures/.
+# The exact lock-down (one line). Real captures: openspec/changes/archive/2026-12-15-consult-gemini-provider/captures/.
 agy_lockdown_settings() {
     printf '%s\n' '{"agentMode":"","toolPermission":"strict","allowNonWorkspaceAccess":false,"permissions":{"deny":["write_file(*)","command(*)","read_url(*)","mcp(*)"]}}'
 }

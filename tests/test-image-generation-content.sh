@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test-image-generation-content.sh — guards the load-bearing contract of
-# skills/image-generation/SKILL.md (openspec/changes/image-generation-skill, requirement 2):
+# skills/image-generation/SKILL.md (openspec/changes/archive/2026-12-15-image-generation-skill, requirement 2):
 # images go through scripts/gemini-image.sh and never through a hand-rolled `agy` call; the
 # prompt carries no repository code; the file is viewed before a match is claimed; an
 # unavailable `agy` is reported with its fix and never replaced by another generator.
