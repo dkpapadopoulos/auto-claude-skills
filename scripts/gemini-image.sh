@@ -53,6 +53,8 @@ case "${_timeout}" in
     *) _usage "invalid --timeout (use e.g. 90s, 5m, 1h): ${_timeout}" ;;
 esac
 
+case "${_out}" in -*) _out="./${_out}" ;; esac   # an --out starting with - is never an option
+[ -d "${_out}" ] && _usage "${_out} is a directory; --out must name a file"
 _pdir="$(dirname "${_out}")"
 [ -d "${_pdir}" ] || _usage "the directory for --out does not exist: ${_pdir}"
 if [ -e "${_out}" ] && [ "${_force}" -ne 1 ]; then
@@ -68,7 +70,7 @@ command -v jq >/dev/null 2>&1 || { _err "jq is required"; exit 3; }
 agy_ready
 _rc=$?
 case "${_rc}" in
-    13) _err "agy (the Antigravity CLI) is not installed. Install it from Google's Antigravity documentation, then run 'agy login'."; exit 13 ;;
+    13) _err "agy (the Antigravity CLI) is not installed. Install it with: curl -fsSL https://antigravity.google/cli/install.sh | bash   (then run: agy login)"; exit 13 ;;
     11) _err "agy is not signed in. Run: agy login"; exit 11 ;;
 esac
 
@@ -77,7 +79,10 @@ _WORK="$(mktemp -d "${_tmpd}/gemini-image.XXXXXX" 2>/dev/null)" || { _err "could
 _ISO="${_WORK}/iso"
 mkdir -p "${_ISO}" && chmod 0700 "${_WORK}" "${_ISO}" || { rm -rf "${_WORK}"; _err "could not create a private scratch directory"; exit 3; }
 # Never name HOME here: the scratch dir is removed by its own variable.
-trap 'rm -rf "${_WORK}"' EXIT
+_STAGE=""
+_cleanup() { [ -n "${_STAGE}" ] && rm -f "${_STAGE}"; rm -rf "${_WORK}"; }
+trap _cleanup EXIT
+trap 'exit 130' INT TERM
 
 _wrapped="Generate exactly one image with your image tool. Do not run commands or write files. Prompt: ${_prompt}"
 printf '%s' "${_wrapped}" | agy_wrap_message > "${_WORK}/message.json" 2>/dev/null && [ -s "${_WORK}/message.json" ] \
@@ -147,7 +152,7 @@ if [ -z "${_src}" ]; then
     exit 2
 fi
 
-_mime() { file --mime-type -b "$1" 2>/dev/null; }
+_mime() { file --mime-type -b -- "$1" 2>/dev/null; }
 _ext_lc="$(printf '%s' "${_out##*.}" | tr 'A-Z' 'a-z')"
 case "${_ext_lc}" in
     jpg|jpeg) _want="image/jpeg" ;;
@@ -156,8 +161,10 @@ case "${_ext_lc}" in
     *) _want="" ;;
 esac
 
-_tmp="${_out}.partial.$$"
-if ! cp "${_src}" "${_tmp}" 2>/dev/null; then
+# Random, exclusively created staging file in the destination directory (same-filesystem rename).
+_tmp="$(mktemp "${_pdir}/.gemini-image.XXXXXX" 2>/dev/null)" || _tmp=""
+_STAGE="${_tmp}"
+if [ -z "${_tmp}" ] || ! cp -- "${_src}" "${_tmp}" 2>/dev/null; then
     rm -f "${_tmp}"; _forget
     _err "could not copy the image to ${_out}"
     _audit
@@ -166,14 +173,14 @@ fi
 _note=""
 _have="$(_mime "${_tmp}")"
 if [ -n "${_want}" ] && [ "${_have}" != "${_want}" ]; then
-    _conv="${_out}.convert.$$"
+    _conv="${_WORK}/converted"
     _fmt=""; case "${_want}" in image/jpeg) _fmt="jpeg" ;; image/png) _fmt="png" ;; esac
     if [ -n "${_fmt}" ] && command -v sips >/dev/null 2>&1 \
         && sips -s format "${_fmt}" "${_tmp}" --out "${_conv}" >/dev/null 2>&1 && [ "$(_mime "${_conv}")" = "${_want}" ]; then
-        mv -f "${_conv}" "${_tmp}"; _note="converted ${_have} to ${_want} (sips)"
+        cat "${_conv}" > "${_tmp}"; _note="converted ${_have} to ${_want} (sips)"
     elif command -v magick >/dev/null 2>&1 \
         && magick "${_tmp}" "${_conv}" >/dev/null 2>&1 && [ "$(_mime "${_conv}")" = "${_want}" ]; then
-        mv -f "${_conv}" "${_tmp}"; _note="converted ${_have} to ${_want} (magick)"
+        cat "${_conv}" > "${_tmp}"; _note="converted ${_have} to ${_want} (magick)"
     else
         rm -f "${_conv}"
         _note="kept source format (${_have}); the .${_ext_lc} extension does not match and no converter (sips, magick) worked"
@@ -187,7 +194,13 @@ case "${_final}" in
        _audit
        exit 2 ;;
 esac
-if ! mv -f "${_tmp}" "${_out}" 2>/dev/null; then
+if [ "${_force}" -ne 1 ] && [ -e "${_out}" ]; then
+    rm -f "${_tmp}"; _forget
+    _err "${_out} appeared during the run; not overwriting it (pass --force)."
+    _audit
+    exit 1
+fi
+if ! mv -f -- "${_tmp}" "${_out}" 2>/dev/null; then
     rm -f "${_tmp}"; _forget
     _err "could not write ${_out}"
     _audit
@@ -195,7 +208,7 @@ if ! mv -f "${_tmp}" "${_out}" 2>/dev/null; then
 fi
 
 # Pixel size: `file` first, then sips.
-_size="$(file -b "${_out}" 2>/dev/null | sed -n -E 's/.*[^0-9]([0-9]+) ?x ?([0-9]+).*/\1x\2/p' | head -n 1)"
+_size="$(file -b -- "${_out}" 2>/dev/null | sed -n -E 's/.*[^0-9]([0-9]+) ?x ?([0-9]+).*/\1x\2/p' | head -n 1)"
 if [ -z "${_size}" ] && command -v sips >/dev/null 2>&1; then
     _w="$(sips -g pixelWidth "${_out}" 2>/dev/null | sed -n 's/.*pixelWidth: *//p')"
     _h="$(sips -g pixelHeight "${_out}" 2>/dev/null | sed -n 's/.*pixelHeight: *//p')"

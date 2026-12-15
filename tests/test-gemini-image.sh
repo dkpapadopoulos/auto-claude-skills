@@ -143,11 +143,38 @@ run "${P_FULL}" "p" --out "${W}/exists.png" --force
 assert_equals "--force overwrites (0)" "0" "${RC}"
 assert_equals "--force: the new image replaced it" "image/png" "$(file --mime-type -b "${W}/exists.png")"
 
+echo "-- directory --out, staging hygiene --"
+reset
+mkdir -p "${W}/adir"; ln -s "${W}/adir" "${W}/alink"
+run "${P_FULL}" "p" --out "${W}/adir" --force
+assert_equals "--out naming a directory is 1 (with --force)" "1" "${RC}"
+run "${P_FULL}" "p" --out "${W}/alink"
+assert_equals "--out naming a symlink to a directory is 1" "1" "${RC}"
+run "${P_FULL}" "p" --out "${W}/alink" --force
+assert_equals "symlink to a directory is 1 even with --force" "1" "${RC}"
+assert_equals "directory --out: no agy call" "0" "$(acalls)"
+assert_equals "directory --out: nothing placed inside it" "0" "$(ls -A "${W}/adir" | wc -l | tr -d ' ')"
+reset
+printf 'victim' > "${W}/victim"
+ln -s "${W}/victim" "${W}/o.png.partial.1"; ln -s "${W}/victim" "${W}/o.png.convert.1"
+run "${P_FULL}" "p" --out "${W}/o.png"
+assert_equals "pre-planted staging symlinks are not followed" "victim" "$(cat "${W}/victim")"
+assert_equals "after success only --out and the planted links remain (no staging litter)" "o.png o.png.convert.1 o.png.partial.1 victim" "$(ls -A "${W}" | tr '\n' ' ' | sed 's/ $//')"
+reset
+: > "${T}/agy.noimage"
+run "${P_FULL}" "p" --out "${W}/o.png"
+assert_equals "after a failure the out dir is empty" "0" "$(ls -A "${W}" | wc -l | tr -d ' ')"
+reset
+run "${P_FULL}" "p" --out "-dash.png"
+assert_equals "--out starting with - is not read as an option" "0" "${RC}"
+assert_equals "dash-leading out written relative" "image/png" "$(file --mime-type -b -- "${W}/-dash.png")"
+
 echo "-- readiness --"
 reset
 run "${P_NOAGY}" "p" --out "${W}/o.png"
 assert_equals "agy missing is 13" "13" "${RC}"
-assert_contains "agy missing says so" "agy" "${OUT}"
+assert_contains "agy missing gives the documented install line" "curl -fsSL https://antigravity.google/cli/install.sh | bash" "${OUT}"
+assert_contains "agy missing then says agy login" "agy login" "${OUT}"
 assert_equals "agy missing writes nothing" "no" "$([ -e "${W}/o.png" ] && echo yes || echo no)"
 echo 1 > "${T}/agy.login.rc"
 run "${P_FULL}" "p" --out "${W}/o.png"
