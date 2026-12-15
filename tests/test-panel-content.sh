@@ -45,6 +45,19 @@ verbatim|responses delivered verbatim
 Adapted from patforna/core-skills (MIT)|attribution present
 NEEDLES
 
+# Roster from the opt-in list, one package per cross-family panelist (consult-gemini-provider).
+# Asserted on the BODY: the frontmatter also names the roster, so a whole-file needle could
+# pass against a file whose recipe was deleted.
+_PN_BODY="$(awk 'NR==1 && /^---$/{f=1; next} f && /^---$/{f=0; next} !f' "${F}" 2>/dev/null || true)"
+assert_contains "panel: roster is every available opted-in provider" \
+    "every opted-in provider it marks \`available\`" "${_PN_BODY}"
+assert_contains "panel: one package per cross-family panelist" \
+    "one package per cross-family panelist" "${_PN_BODY}"
+assert_contains "panel: one consent question per package" \
+    "one \`AskUserQuestion\` call per package" "${_PN_BODY}"
+assert_contains "panel: claims only the families that answered" \
+    "name only the families that actually answered" "${_PN_BODY}"
+
 # Negative pin: panel must never claim to synthesize
 if grep -qiE '^panel synthesi' "${F}"; then
     _record_fail "panel: does not claim to synthesize" "found a 'panel synthesi...' claim"

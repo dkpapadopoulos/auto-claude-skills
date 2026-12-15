@@ -926,6 +926,28 @@
       "invoke": "Skill(auto-claude-skills:authorial-judgment)",
       "available": false,
       "enabled": true
+    },
+    {
+      "name": "image-generation",
+      "role": "domain",
+      "phase": "PLAN",
+      "triggers": [
+        "(^|[^a-z])(generate|draw|sketch)( +(me|us))?( +(a|an|the|some|one|two|three|four|five|six|a few|a couple of|several|another|new|[0-9]+))?( +[a-z0-9-]+){0,3} +(icons?|logos?|illustrations?|pictures?|photos?|drawings?|artwork|wallpapers?|mascots?|(hero|banner|header|cover|splash|background) images?)($|[.,!?;:)]| +(of|for|that|showing|depicting|with|like|using|via|and|please)($| +[a-z0-9-]+|[^a-z ]))",
+        "(^|[^a-z])(create|make)( +(me|us))? +(a|an|some|two|three|four|five|six|a few|a couple of|several|another|[0-9]+)( +[a-z0-9-]+)? +(icons?|logos?|illustrations?|drawings?|artwork|wallpapers?|mascots?|(hero|banner|header|cover|splash|background) images?)($|[.,!?;:)]| +(of|for|that|showing|depicting|with|like|using|via|and|please)($| +[a-z0-9-]+|[^a-z ]))",
+        "(^|[^a-z])(generate|draw|sketch)( +(me|us))?( +(a|an|the|some|one|two|three|four|five|six|a few|a couple of|several|another|new|[0-9]+))?( +[a-z0-9-]+){0,3} +images? +(of|showing|depicting|illustrating) +(a|an|some|one|two|three|four|five|six|[0-9]+)($| +[a-z0-9-]+|[^a-z ])",
+        "(^|[^a-z])(create|make)( +(me|us))? +(a|an|some|two|three|four|five|six|a few|a couple of|several|another|[0-9]+)( +[a-z0-9-]+)? +(images?|pictures?|photos?) +(of|showing|depicting|illustrating) +(a|an|some|one|two|three|four|five|six|[0-9]+)($| +[a-z0-9-]+|[^a-z ])",
+        "(^|[^a-z])(generate|generating|create|creating|make|making|draw|drawing|sketch)( +(me|us))?( +(a|an|the|some|one|two|three|four|five|six|a few|a couple of|several|another|new|[0-9]+))?( +[a-z0-9-]+){0,3} +(icons?|logos?|illustrations?|pictures?|photos?|drawings?|art|artwork|wallpapers?|mascots?|images?)( [^.!?;:]{0,40})? +(with|using|via|through) +nano.?banana($|[.,!?;:)]| +(to|for|and|please|then|so|that|in|on|at|as|instead|now)($| +[a-z0-9-]+|[^a-z ]))",
+        "(^|[^a-z])(generate|create|make|draw|sketch) +(it|one|them) +(with|using|via|through) +nano.?banana($|[.,!?;:)]| +(to|for|and|please|then|so|that|in|on|at|as|instead|now)($| +[a-z0-9-]+|[^a-z ]))"
+      ],
+      "keywords": [],
+      "trigger_mode": "regex",
+      "priority": 16,
+      "precedes": [],
+      "requires": [],
+      "description": "Use when the user asks to generate, create, make or draw an image, icon, logo, illustration, picture, hero or banner image, or names Nano Banana or Gemini for making an image.",
+      "invoke": "Skill(auto-claude-skills:image-generation)",
+      "available": false,
+      "enabled": true
     }
   ],
   "plugins": [

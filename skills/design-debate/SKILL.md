@@ -13,8 +13,8 @@ Escalation skill for the DESIGN phase. When brainstorming detects competing arch
 `general-purpose` subagents on this machine. Nothing here leaves the machine and there is
 no disclosure preview, because there is nothing to disclose. If a prompt names another
 vendor ("have codex and gemini argue this out"), say plainly that this skill debates with
-local Claude subagents and offer `panel` or `second-opinion` for an actual cross-vendor
-pass — do not silently substitute. Anyone wiring real cross-vendor dispatch in here must
+local Claude subagents and offer `panel` or `second-opinion`, which send to Codex or Gemini,
+for an actual cross-vendor pass — do not silently substitute. Anyone wiring real cross-vendor dispatch in here must
 send through `scripts/consult-dispatch.sh`, which refuses without the user's approval of
 the exact package; any other path is only observed (by `hooks/outbound-consent-hook.sh`,
 advisory, partial coverage), never consent-gated.

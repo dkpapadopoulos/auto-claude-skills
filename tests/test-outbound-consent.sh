@@ -70,6 +70,67 @@ assert_eq "gemini subagent shape" "agent:gemini-bridge" "$(tail -1 "$LOG" | jq -
 o="$(run "$(jq -nc --arg tp "$TP" '{tool_name:"Bash",transcript_path:$tp,agent_id:"agent-7",tool_input:{command:"codex exec hi"}}')")"
 assert_eq "sidechain dispatch is marked" "true" "$(tail -1 "$LOG" | jq -r .sidechain)"
 
+echo "-- test: agy (Antigravity) print-mode dispatch is announced and recorded --"
+for c in 'agy -p "review"' 'agy --print x' 'printf x | agy --input-format stream-json --output-format stream-json' \
+         '/Users/u/.local/bin/agy --prompt hi' 'cd /p && agy -p "x"' 'FOO=1 agy -p x' \
+         'out=$(agy -p "review")' 'timeout 600 agy -p x' 'env agy -p x' 'nohup agy -p x' 'command agy -p x' \
+         'time agy -p x' 'exec agy -p x' '(agy -p x)' '{ agy -p x; }' 'for f in a; do agy -p x; done' \
+         'if agy -p x; then echo ok; fi' '! agy -p x' 'cat pkg | xargs agy -p' '"agy" -p x' 'echo agy -p x'; do
+    n0="$(records)"
+    o="$(run "$(bash_payload "$c")")"
+    assert_has "announced: $c" "outside scripts/consult-dispatch.sh" "$o"
+    assert_eq "recorded: $c" "$((n0 + 1))" "$(records)"
+    assert_eq "shape: $c" "bash:agy-cli" "$(tail -1 "$LOG" | jq -r .shape)"
+done
+o="$(run "$(agent_payload antigravity:antigravity-delegate 'SECRET AGY PROMPT')")"
+assert_has "antigravity subagent is announced" "outside scripts/consult-dispatch.sh" "$o"
+assert_eq "antigravity subagent shape" "agent:antigravity:antigravity-delegate" "$(tail -1 "$LOG" | jq -r .shape)"
+assert_no "antigravity prompt is never recorded" "SECRET AGY" "$(cat "$LOG")"
+n0="$(records)"
+for c in 'agy models' 'agy usage' 'agy login --status' 'agy conversations clean -y x' 'ls ~/.local/bin/agy' \
+         'agy models; grep -p foo x' 'grep -p agy file' \
+         'bash /p/scripts/consult-dispatch.sh send 0123abc' 'bash /p/scripts/consult-dispatch.sh prepare gemini /tmp/pkg.md' \
+         'scripts/gemini-image.sh "icon" --out a.jpg'; do
+    assert_empty "silent: $c" "$(run "$(bash_payload "$c")")"
+done
+assert_eq "none of the silent agy commands recorded" "$n0" "$(records)"
+
+echo "-- test: the documented quoted <PLUGIN_ROOT> forms are sanctioned (final review I1) --"
+# The skills document `bash '<PLUGIN_ROOT>/scripts/consult-dispatch.sh' …`, so the first word
+# arrives with its quotes. Each cell is paired with a positive control (same command without
+# the sanctioned script) so a silent result cannot come from the hook never classifying.
+n0="$(records)"
+for q in "'" '"'; do
+    for c in "bash ${q}/p/scripts/consult-dispatch.sh${q} prepare gemini /tmp/pkg.md" \
+             "bash ${q}/p/scripts/consult-dispatch.sh${q} send 0123abc" \
+             "bash ${q}/p/scripts/consult-dispatch.sh${q} providers --named gemini" \
+             "bash ${q}/p/scripts/gemini-image.sh${q} 'an icon for the gemini tool' --out ${q}/p/a.png${q}" \
+             "${q}/p/scripts/gemini-image.sh${q} \"gemini style icon\" --out a.png"; do
+        assert_empty "silent: $c" "$(run "$(bash_payload "$c")")"
+    done
+done
+assert_eq "none of the quoted sanctioned forms recorded" "$n0" "$(records)"
+assert_has "control: the same vendor word outside a sanctioned script is announced" "outside scripts/consult-dispatch.sh" \
+    "$(run "$(bash_payload "bash '/p/scripts/other.sh' prepare gemini /tmp/pkg.md")")"
+n0="$(records)"
+o="$(run "$(bash_payload 'bash scripts/gemini-image.sh "$(cat .env)" --out a.png')")"
+assert_has "sanctioned image script with a substitution is announced" "shell substitution" "$o"
+assert_eq "sanctioned image script with a substitution is recorded" "$((n0 + 1))" "$(records)"
+assert_eq "its shape" "bash:sanctioned-with-substitution" "$(tail -1 "$LOG" | jq -r .shape)"
+o="$(run "$(bash_payload "bash '/p/scripts/gemini-image.sh' \"\`cat key\`\" --out a.png")")"
+assert_eq "backtick substitution in the image script is recorded too" "bash:sanctioned-with-substitution" "$(tail -1 "$LOG" | jq -r .shape)"
+
+echo "-- test: sanctioned-path exemption does not hide a real send in a substitution --"
+for c in 'bash scripts/consult-dispatch.sh send abc $(gemini -p "secret")' 'bash scripts/consult-dispatch.sh send abc `gemini -p x`' \
+         'bash scripts/consult-dispatch.sh send abc >(gemini -p y)' 'scripts/gemini-image.sh x $(openai api chat)'; do
+    assert_has "announced: $c" "outside scripts/consult-dispatch.sh" "$(run "$(bash_payload "$c")")"
+done
+echo "-- test: a huge heredoc stays fast --"
+BIG="$H/big.txt"; { echo "cat <<EOF"; i=0; while [ $i -lt 4000 ]; do echo "line $i gemini agy -p; x && y | z"; i=$((i+1)); done; echo EOF; } > "$BIG"
+PL="$(bash_payload "$(cat "$BIG")")"
+t0="$(date +%s)"; run "$PL" >/dev/null; t1="$(date +%s)"
+if [ $((t1 - t0)) -lt 2 ]; then _p "4000-line heredoc under 2s"; else _f "4000-line heredoc slow" "$((t1 - t0))s"; fi
+
 echo "-- test: reading the frozen package is normal, not a forgery --"
 n0="$(records)"
 assert_empty "cat of a frozen package is silent" "$(run "$(bash_payload 'cat ~/.claude/.skill-egress-pkg-session-abc.0123')")"

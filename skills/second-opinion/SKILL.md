@@ -8,9 +8,10 @@ description: Use when the user wants ONE other model's view — an independent o
 One other model. Two modes, and the mode decides what that model is allowed to see.
 
 This is a **cross-family dispatch**: it sends repository content off this machine, to
-another vendor. Steps 3 and 4 below are the outbound-data controls `panel` applies, for
-the same reason, and they are not optional because the roster is smaller. (Steps 1 and 2
-are mode selection and the anti-sycophancy block — not data controls.)
+another vendor. Steps 4 and 5 below are the outbound-data controls `panel` applies, for
+the same reason, and they are not optional because the roster is smaller. (Steps 1 to 3
+are mode selection, the anti-sycophancy block and the participant choice — not data
+controls.)
 
 ## Preconditions
 
@@ -37,7 +38,7 @@ property that makes the result worth having, and a wrong guess is invisible in t
 If the question explicitly invokes a skill (`/name` form only — not bare names in prose),
 inline that skill's SKILL.md, clearly fenced, after the instruction. Single level: never
 recurse into references found inside an expanded body. **Expanded bodies COUNT as outbound
-content for Step 3's preview** — otherwise a `/skill`-referencing question ships a body the
+content for Step 4's preview** — otherwise a `/skill`-referencing question ships a body the
 user never saw listed.
 
 ## Step 2: Append the anti-sycophancy block
@@ -46,7 +47,32 @@ Append verbatim to the question:
 
 > Answer directly and honestly. Do not hedge or soften to be agreeable. If your honest answer differs substantively from what the prompt seems to expect, give that one.
 
-## Step 3: Disclosure preview and consent (before any dispatch)
+## Step 3: Pick the participant
+
+Availability is probed at dispatch, never assumed from cached or inherited beliefs. Run
+`bash '<PLUGIN_ROOT>/scripts/consult-dispatch.sh' providers`, adding `--named codex` or
+`--named gemini` when the user named that model. It prints one line per eligible provider,
+`<name> available` or `<name> unavailable (<reason>)`, in the order of the user's opt-in
+list `consultation.providers` in `~/.claude/skill-config.json` (default `["codex"]`). A
+provider missing from that list is used only when the user names it. Before choosing,
+relay every `note:` line it prints to the user verbatim (an invalid `consultation.providers`
+that fell back to Codex, or an unknown model name).
+
+- **The user named Codex or Gemini:** use it when its line says `available`. When it says
+  `unavailable`, give the reason and ask how to proceed. Never silently substitute another model for an explicit request.
+- **The user named any other model:** the dispatcher reaches only Codex and Gemini, so
+  that model is unavailable through this skill: say so and ask how to proceed.
+- **No model was named:** use the first provider it marks `available`, and
+  say which provider you chose and why (e.g. "Gemini, because Codex is not installed").
+- **No model was named and no line says `available`:** announce the degradation
+  and ask whether to proceed same-family or abort. A same-family "second opinion" is
+  materially weaker — it shares the training and the failure modes of the answer it is
+  meant to check — and most requests this skill serves name no participant at all
+  ("a second opinion from another model", "an independent read"), so this is the common
+  case, not the edge one. Proceeding silently would deliver correlated agreement dressed
+  as independent confirmation.
+
+## Step 4: Disclosure preview and consent (before any dispatch)
 
 Cross-family dispatch sends content off this machine. The only permitted sender is
 `scripts/consult-dispatch.sh`, which **refuses to send unless the user approved the exact
@@ -55,29 +81,45 @@ asked for another model's opinion; treating the invocation as the go-ahead makes
 routing false positive indistinguishable from a user request, which is the one failure
 that sends content off the machine by accident.
 
-1. Write the package to a file: the question, the source material, in **critique** mode
-   the prior answer being critiqued, the anti-sycophancy block, and the line
-   `Read-only: do not modify any file.` Least-data: never the whole session context.
-2. `bash '<PLUGIN_ROOT>/scripts/consult-dispatch.sh' prepare codex <file>` —
-   it freezes the package and prints its digest and the exact question to ask.
-3. Ask with `AskUserQuestion`, exactly as `prepare` prints: ONE single-select question
-   whose text names the destination provider (e.g. Codex / OpenAI), **states the MODE**,
+1. Write the package to a file. Its FIRST line is the destination line for the Step 3
+   provider, exactly `Destination: Codex (OpenAI)` or `Destination: Gemini (Google)`:
+   it binds the approval to one vendor, and `prepare` refuses any other spelling. Below
+   it: the question, the source material, in **critique** mode the prior answer being
+   critiqued, the anti-sycophancy block, and the line `Read-only: do not modify any file.`
+   Least-data: never the whole session context.
+2. `bash '<PLUGIN_ROOT>/scripts/consult-dispatch.sh' prepare <codex|gemini> <file>` —
+   it freezes the package and prints either the exact question to ask (enforce mode) or
+   a disclosure (warn mode).
+3. **Warn mode — `prepare`'s output starts with `consent enforcement is OFF`:**
+   1. Check that the user's own message asked for another model's view (named a model,
+      or asked for a second opinion or a critique from another model). If it did not,
+      ask in plain text whether to consult that provider, and send nothing before a yes.
+   2. Show that disclosure in chat, with the MODE (for Gemini its `mode:` line names both
+      known limits below).
+   3. Run `bash '<PLUGIN_ROOT>/scripts/consult-dispatch.sh' send <digest>` with the digest
+      it printed, without an `AskUserQuestion`: in warn mode `send` checks no approval, so
+      there is nothing for a consent question to record.
+4. **Enforce mode — `prepare`'s output starts with `digest:`:** ask with
+   `AskUserQuestion`, exactly as `prepare` prints: ONE single-select question
+   whose text names the destination provider (Codex / OpenAI or Gemini / Google), **states the MODE**,
    and ends with `[egress-consent:<digest>]`; FIRST an option labelled `Do not send` (the default, so a
    reflexive Enter declines); then an option labelled `Approve and send` whose
    preview is the complete package, verbatim, so the user sees exactly what will be sent.
-   Say in the question that Codex runs read-only but its
-   sandbox can still read other files on this machine. Never pre-fill answers or
+   Say in the question the read-only note `prepare` prints: Codex runs read-only but its
+   sandbox can still read other files on this machine; Gemini runs with writes, commands
+   and URL fetches denied, but can still search the web, and the names and descriptions of
+   the skills in `~/.agents/skills` are also sent. Never pre-fill answers or
    annotations: a hook denies a consent question that arrives pre-answered, and only the
    user's own answer produces an approval. Ask even when the user named a model — the
    cost is one cheap confirmation.
-4. An approval covers one exact package, once, **within the current turn** (a new user
+5. An approval covers one exact package, once, **within the current turn** (a new user
    prompt withdraws it) and for at most 15 minutes. Asking again about the same package
    withdraws the earlier approval, and any "Do not send" withdraws every unused approval. If the payload grew
    beyond what they approved, prepare it again and ask again.
 
-State the MODE in the preview question. It is the user's only chance to catch the
-expensive mistake — a payload that includes your prior answer when they asked for an
-independent read.
+State the MODE in the preview question (in warn mode, with the disclosure). It is the
+user's only chance to catch the expensive mistake — a payload that includes your prior
+answer when they asked for an independent read.
 
 The dispatcher runs secret detection (gitleaks) over the package before sending, and
 **announces when it is not available** rather than proceeding silently. Read its
@@ -97,26 +139,21 @@ refusals literally:
 the dispatcher. It is advisory, its coverage is partial, and its silence is not
 compliance. Never send this content any other way.
 
-## Step 4: Dispatch — exactly one participant, read-only
-
-Availability is probed at dispatch, never assumed from cached or inherited beliefs.
-
-- **A model the user named is unavailable:** say so and ask how to proceed. Never silently
-  substitute another model for an explicit request. The dispatcher supports only Codex
-  today, so any other named model is unavailable through this skill.
-- **No model was named and no cross-family model is available:** announce the degradation
-  and ask whether to proceed same-family or abort. A same-family "second opinion" is
-  materially weaker — it shares the training and the failure modes of the answer it is
-  meant to check — and most requests this skill serves name no participant at all
-  ("a second opinion from another model", "an independent read"), so this is the common
-  case, not the edge one. Proceeding silently would deliver correlated agreement dressed
-  as independent confirmation.
+## Step 5: Dispatch — exactly one participant, read-only
 
 Send **one** participant with `consult-dispatch.sh send <digest>`, in a fresh context
-containing only the approved material. Every cross-family dispatch is **read-only**: the
-dispatcher runs `codex exec -s read-only` from an empty, isolated directory. Do NOT use
-the `codex-rescue` subagent here — it defaults to a write-capable run and bypasses the
-consent check. A second opinion must never be able to mutate the repository.
+containing only the approved material; the provider comes from the package's destination
+line. Every cross-family dispatch is **read-only**, from an empty, isolated directory:
+Codex runs as `codex exec -s read-only`; Gemini runs through `agy` with file writes,
+commands, URL fetches and MCP tools denied. Do NOT use the `codex-rescue` subagent here —
+it defaults to a write-capable run and bypasses the consent check. A second opinion must
+never be able to mutate the repository.
+
+When the participant is Gemini, state its two known limits in the consent question or the
+disclosure, before anything is sent: web search cannot be blocked, so untrusted web text
+can reach its answer; and the names and descriptions of the skills in `~/.agents/skills`
+are sent with every Gemini call. Its `send` output lists `tools called:`; relay any
+`WARNING: lock-down did not hold: <tool>` line verbatim.
 
 The dispatcher writes the raw response into its own private run directory and prints the
 path. For a same-family participant, write the raw response into a per-run scratch

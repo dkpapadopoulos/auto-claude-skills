@@ -58,13 +58,35 @@ case "\$in" in *gitleaks:allow*) [ "\$ignore_allow" = yes ] || exit 0 ;; esac
 if [ -n "\${GITLEAKS_CONFIG:-}" ] || [ -n "\${GITLEAKS_CONFIG_TOML:-}" ] || [ -f .gitleaks.toml ]; then exit 0; fi
 exit "\$(cat "${T}/gitleaks.rc" 2>/dev/null || echo 0)"
 EOF
-chmod +x "${STUBS}/codex" "${STUBS}/gitleaks"
+# agy: replays a REAL capture (never a hand-written event shape) on stdout. `login --status`
+# and `conversations clean -y <id>` are answered separately so later tasks can reuse it.
+CAPS="${PROJECT_ROOT}/openspec/changes/consult-gemini-provider/captures"
+AREC="${T}/agy-calls"; mkdir -p "${AREC}"
+cat > "${STUBS}/agy" <<EOF
+#!/bin/bash
+if [ "\${1:-}" = "login" ] && [ "\${2:-}" = "--status" ]; then
+    printf 'login\n' >> "${T}/agy-login"
+    exit "\$(cat "${T}/agy.login.rc" 2>/dev/null || echo 0)"
+fi
+if [ "\${1:-}" = "conversations" ] && [ "\${2:-}" = "clean" ]; then
+    printf '%s\n' "\$*" >> "${T}/agy-clean"; pwd > "${T}/agy-clean.cwd"
+    exit "\$(cat "${T}/agy.clean.rc" 2>/dev/null || echo 0)"
+fi
+n=\$(ls "${AREC}" | wc -l | tr -d ' '); n=\$((n + 1)); d="${AREC}/\${n}"; mkdir -p "\$d"
+printf '%s\n' "\$@" > "\$d/argv"; cat > "\$d/stdin"; pwd > "\$d/cwd"; env > "\$d/env"
+ev="${CAPS}/success-text-answer.ndjson"; [ -f "${T}/agy.events" ] && ev="${T}/agy.events"
+cat "\$ev"
+exit "\$(cat "${T}/agy.rc" 2>/dev/null || echo 0)"
+EOF
+chmod +x "${STUBS}/codex" "${STUBS}/gitleaks" "${STUBS}/agy"
 NOGL="${T}/nogl"; mkdir -p "${NOGL}"; ln -sf "${STUBS}/codex" "${NOGL}/codex"
+NOAGY="${T}/noagy"; mkdir -p "${NOAGY}"; ln -sf "${STUBS}/codex" "${NOAGY}/codex"; ln -sf "${STUBS}/gitleaks" "${NOAGY}/gitleaks"
 P_FULL="${STUBS}:${JQD}:${TOOLS}"
 P_NOGITLEAKS="${NOGL}:${JQD}:${TOOLS}"
 P_NOJQ="${STUBS}:${TOOLS}"
 
 calls() { ls "${REC}" | wc -l | tr -d ' '; }
+acalls() { ls "${AREC}" | wc -l | tr -d ' '; }
 # The dispatcher keeps each successful run's answer dir under TMPDIR; point it at this
 # test's own temp dir so a suite run does not leave hundreds of them in the user's TMPDIR.
 export TMPDIR="${T}/tmp"; mkdir -p "${TMPDIR}"
@@ -95,10 +117,12 @@ approve() {
          | .tool_response={questions:.tool_input.questions, answers:{($q):$l}, annotations:$a}')"
     hook "${RCPT_HOOK}" "${_post}"
 }
-reset() { rm -f "${H}"/.claude/.skill-egress-* "${T}/codex.rc" "${T}/gitleaks.rc" "${T}/gitleaks.sleep" "${T}/gitleaks.cwd" "${T}/.gitleaks.toml" "${H}/.claude/skill-config.json"; rm -rf "${REC:?}"/*; }
+reset() { rm -f "${H}"/.claude/.skill-egress-* "${T}/codex.rc" "${T}/gitleaks.rc" "${T}/gitleaks.sleep" "${T}/gitleaks.cwd" "${T}/.gitleaks.toml" "${H}/.claude/skill-config.json" \
+    "${T}/agy.rc" "${T}/agy.events" "${T}/agy.login.rc" "${T}/agy.clean.rc" "${T}/agy-clean" "${T}/agy-clean.cwd" "${T}/agy-login"; rm -rf "${REC:?}"/* "${AREC:?}"/* "${H:?}/.gemini"; }
 
 PKGF="${T}/package.md"
-printf 'Question: is this plan sound?\nRead-only: do not modify files.\n\n' > "${PKGF}"
+DEST_CODEX='Destination: Codex (OpenAI)'; DEST_GEMINI='Destination: Gemini (Google)'
+printf '%s\nQuestion: is this plan sound?\nRead-only: do not modify files.\n\n' "${DEST_CODEX}" > "${PKGF}"
 PKG="$(cat "${PKGF}")"
 
 echo "-- prepare --"
@@ -112,16 +136,98 @@ assert_contains "prepare names the approve label" "Approve and send" "${OUT}"
 assert_contains "prepare prints the send command" "consult-dispatch.sh\" send ${D}" "${OUT}"
 assert_equals "prepare freezes the package owner-only" "600" \
     "$(stat -f '%Lp' "${H}/.claude/.skill-egress-pkg-${TOK}.${D}" 2>/dev/null)"
-dispatch "${P_FULL}" "${SID}" prepare gemini "${PKGF}"
-assert_equals "unsupported provider -> 2" "2" "${RC}"
+dispatch "${P_FULL}" "${SID}" prepare openai "${PKGF}"
+assert_equals "unsupported provider still refused -> 2" "2" "${RC}"
 dispatch "${P_FULL}" "${SID}" prepare codex "${T}/nope"
 assert_equals "missing package -> 2" "2" "${RC}"
 : > "${T}/empty.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/empty.md"
 assert_equals "empty package -> 2" "2" "${RC}"
-printf 'a\000b' > "${T}/nul.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/nul.md"
+printf '%s\na\000b' "${DEST_CODEX}" > "${T}/nul.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/nul.md"
 assert_equals "NUL bytes in package -> 2" "2" "${RC}"
+assert_contains "NUL refusal comes from the NUL check" "NUL bytes" "${OUT}"
+assert_not_contains "NUL refusal is not the destination check" "destination line" "${OUT}"
 dispatch "${P_FULL}" - prepare codex "${PKGF}"
 assert_equals "prepare without own session identity -> 3 (singleton not borrowed)" "3" "${RC}"
+
+echo "-- prepare: destination binding (Gemini) --"
+GPKF="${T}/gpackage.md"
+printf '%s\nQuestion: is this plan sound?\nRead-only: do not modify files.\n\n' "${DEST_GEMINI}" > "${GPKF}"
+reset
+dispatch "${P_FULL}" "${SID}" prepare gemini "${GPKF}"
+assert_equals "prepare gemini accepts a Gemini package" "0" "${RC}"
+GD="$(printf '%s' "${OUT}" | sed -n 's/^digest: \([0-9a-f]\{64\}\)$/\1/p' | head -1)"
+assert_equals "gemini prepare prints a digest" "64" "${#GD}"
+assert_contains "gemini question names Gemini / Google" "Gemini / Google" "${OUT}"
+assert_contains "gemini question says it can still search the web" "can still search the web" "${OUT}"
+assert_contains "gemini question discloses the ~/.agents/skills names (final review I6)" "the names and descriptions of the skills in ~/.agents/skills are also sent" "${OUT}"
+assert_contains "gemini prepare keeps the consent marker" "[egress-consent:${GD}]" "${OUT}"
+assert_contains "gemini prepare keeps the approve label" "Approve and send" "${OUT}"
+assert_not_contains "gemini ask text does not claim Codex" "Codex runs read-only" "${OUT}"
+# The consent marker and labels still bind through the REAL ask + receipt hooks.
+approve "${GD}" "$(cat "${GPKF}")" toolu_gem1
+assert_equals "a Gemini package approved through the real hooks writes a receipt" "1" \
+    "$(ls "${H}"/.claude/.skill-egress-receipt-"${TOK}"."${GD}".* 2>/dev/null | wc -l | tr -d ' ')"
+
+reset
+dispatch "${P_FULL}" "${SID}" prepare gemini "${PKGF}"
+assert_equals "prepare refuses a mismatched destination (Codex line, gemini arg) -> 2" "2" "${RC}"
+assert_contains "mismatch names the destination line" "destination line" "${OUT}"
+assert_equals "mismatch freezes nothing" "0" "$(ls "${H}"/.claude/.skill-egress-pkg-* 2>/dev/null | wc -l | tr -d ' ')"
+dispatch "${P_FULL}" "${SID}" prepare codex "${GPKF}"
+assert_equals "prepare refuses a Gemini package for codex -> 2" "2" "${RC}"
+assert_equals "reverse mismatch freezes nothing" "0" "$(ls "${H}"/.claude/.skill-egress-pkg-* 2>/dev/null | wc -l | tr -d ' ')"
+
+BODY='Question: is this plan sound?
+Read-only: do not modify files.
+'
+printf '%s' "${BODY}" > "${T}/nm1.md"
+printf 'destination: codex (openai)\n%s' "${BODY}" > "${T}/nm2.md"
+printf 'Destination: Codex (OpenAI) \n%s' "${BODY}" > "${T}/nm3.md"
+printf 'Destination: Codex (OpenAI)\r\n%s' "${BODY}" > "${T}/nm4.md"
+printf '\nDestination: Codex (OpenAI)\n%s' "${BODY}" > "${T}/nm5.md"
+printf ' Destination: Codex (OpenAI)\n%s' "${BODY}" > "${T}/nm6.md"
+for n in 1 2 3 4 5 6; do
+    reset; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/nm${n}.md"
+    assert_equals "near-miss destination line #${n} -> 2" "2" "${RC}"
+    assert_equals "near-miss destination line #${n} freezes nothing" "0" "$(ls "${H}"/.claude/.skill-egress-pkg-* 2>/dev/null | wc -l | tr -d ' ')"
+done
+# nm4 has a CR in line 1: it is refused for the destination, not only for the CR byte.
+reset; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/nm1.md"
+assert_contains "missing destination line is named" "destination line" "${OUT}"
+
+reset
+printf '%s\nSame body.\n' "${DEST_CODEX}" > "${T}/sb-c.md"
+printf '%s\nSame body.\n' "${DEST_GEMINI}" > "${T}/sb-g.md"
+dispatch "${P_FULL}" "${SID}" prepare codex "${T}/sb-c.md"
+DC="$(printf '%s' "${OUT}" | sed -n 's/^digest: \([0-9a-f]\{64\}\)$/\1/p' | head -1)"
+dispatch "${P_FULL}" "${SID}" prepare gemini "${T}/sb-g.md"
+DG="$(printf '%s' "${OUT}" | sed -n 's/^digest: \([0-9a-f]\{64\}\)$/\1/p' | head -1)"
+assert_equals "same body, two providers, two digests" "different" \
+    "$([ -n "${DC}" ] && [ -n "${DG}" ] && [ "${DC}" != "${DG}" ] && echo different || echo same)"
+
+echo "-- prepare: warn mode discloses instead of asking --"
+reset
+printf '{"consultation":{"egress_consent":"warn"}}' > "${H}/.claude/skill-config.json"
+dispatch "${P_FULL}" "${SID}" prepare gemini "${GPKF}"
+assert_equals "warn mode prepare -> 0" "0" "${RC}"
+assert_contains "warn mode says enforcement is OFF" "consent enforcement is OFF" "${OUT}"
+assert_contains "warn mode names the provider" "provider: gemini" "${OUT}"
+assert_contains "warn mode gives the gemini run mode" "mode: Gemini runs with writes, commands and URL fetches denied, but can still search the web" "${OUT}"
+assert_contains "warn mode discloses the ~/.agents/skills names (final review I6)" "the names and descriptions of the skills in ~/.agents/skills are also sent" "${OUT}"
+dispatch "${P_FULL}" "${SID}" prepare codex "${PKGF}"
+assert_contains "warn mode gives the codex run mode" "mode: Codex runs read-only but its sandbox can still read other files on this machine" "${OUT}"
+dispatch "${P_FULL}" "${SID}" prepare gemini "${GPKF}"
+assert_contains "warn mode gives the byte size" "bytes: " "${OUT}"
+assert_contains "warn mode lists headings" "headings:" "${OUT}"
+assert_contains "warn mode names the frozen package" "frozen package:" "${OUT}"
+assert_not_contains "warn mode has no consent marker" "[egress-consent:" "${OUT}"
+case "${OUT}" in "consent enforcement is OFF"*) first=yes ;; *) first=no ;; esac
+assert_equals "warn mode output starts with the OFF line" "yes" "${first}"
+printf '%s\n# Heading One\ntext\n## Sub Two\n' "${DEST_GEMINI}" > "${T}/hd.md"
+dispatch "${P_FULL}" "${SID}" prepare gemini "${T}/hd.md"
+assert_contains "warn mode lists the package's # headings" "# Heading One" "${OUT}"
+assert_contains "warn mode lists sub-headings" "## Sub Two" "${OUT}"
+reset
 
 echo "-- send: the approved path --"
 reset
@@ -192,11 +298,11 @@ approve "${D}" "${PKG}" toolu_empty
 dispatch "${P_FULL}" "${SID}" send "${D}"
 assert_equals "empty receipt file -> 4" "4" "${RC}"
 
-reset; printf 'other package\n' > "${T}/other.md"
+reset; printf '%s\nother package\n' "${DEST_CODEX}" > "${T}/other.md"
 dispatch "${P_FULL}" "${SID}" prepare codex "${T}/other.md"
 D2="$(printf '%s' "${OUT}" | sed -n 's/^digest: \([0-9a-f]\{64\}\)$/\1/p' | head -1)"
 dispatch "${P_FULL}" "${SID}" prepare codex "${PKGF}"
-approve "${D2}" "other package" toolu_o
+approve "${D2}" "$(cat "${T}/other.md")" toolu_o
 dispatch "${P_FULL}" "${SID}" send "${D}"
 assert_equals "approval of another package does not authorise this one -> 4" "4" "${RC}"
 
@@ -344,8 +450,10 @@ dispatch "${P_FULL}" "${SID}" send "${D}" --model -sdanger-full-access
 assert_equals "a model name starting with '-' -> 2" "2" "${RC}"
 printf '\n\n\n' > "${T}/blank.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/blank.md"
 assert_equals "a newline-only package -> 2" "2" "${RC}"
-printf 'caf\351\n' > "${T}/latin1.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/latin1.md"
+printf '%s\ncaf\351\n' "${DEST_CODEX}" > "${T}/latin1.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/latin1.md"
 assert_equals "a package that is not UTF-8 -> 2" "2" "${RC}"
+assert_contains "latin1 refusal comes from the UTF-8 check" "not valid UTF-8" "${OUT}"
+assert_not_contains "latin1 refusal is not the destination check" "destination line" "${OUT}"
 
 # H1 (dispatcher view): a decline whose payload is not the expected shape still revokes.
 reset; dispatch "${P_FULL}" "${SID}" prepare codex "${PKGF}"
@@ -368,7 +476,7 @@ assert_equals "H1: asking again about a package supersedes the earlier approval 
 
 echo "-- review round 2 (adversarial) --"
 # A3: an allow comment in the package, or a .gitleaksignore in the caller's cwd.
-reset; printf 'token here # gitleaks:allow\n' > "${T}/allow.md"
+reset; printf '%s\ntoken here # gitleaks:allow\n' "${DEST_CODEX}" > "${T}/allow.md"
 dispatch "${P_FULL}" "${SID}" prepare codex "${T}/allow.md"
 DA="$(printf '%s' "${OUT}" | sed -n 's/^digest: \([0-9a-f]\{64\}\)$/\1/p' | head -1)"
 approve "${DA}" "$(cat "${T}/allow.md")" toolu_a3a
@@ -387,11 +495,15 @@ assert_equals "A3: a .gitleaksignore in the caller's cwd does not silence the sc
 rm -f "${T}/.gitleaksignore"
 
 # Control characters that could hide text in a preview are refused.
-printf 'visible\033[8mhidden\033[0m\n' > "${T}/esc.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/esc.md"
+printf '%s\nvisible\033[8mhidden\033[0m\n' "${DEST_CODEX}" > "${T}/esc.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/esc.md"
 assert_equals "an ESC control sequence in the package -> 2" "2" "${RC}"
-printf 'a\r\n' > "${T}/cr.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/cr.md"
+assert_contains "ESC refusal comes from the hidden-character check" "could hide or reorder" "${OUT}"
+assert_not_contains "ESC refusal is not the destination check" "destination line" "${OUT}"
+printf '%s\na\r\n' "${DEST_CODEX}" > "${T}/cr.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/cr.md"
 assert_equals "a carriage return in the package -> 2" "2" "${RC}"
-printf 'a\tb\n' > "${T}/tab.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/tab.md"
+assert_contains "CR refusal comes from the hidden-character check" "could hide or reorder" "${OUT}"
+assert_not_contains "CR refusal is not the destination check" "destination line" "${OUT}"
+printf '%s\na\tb\n' "${DEST_CODEX}" > "${T}/tab.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/tab.md"
 assert_equals "control: a tab is fine" "0" "${RC}"
 
 # Relative TMPDIR and a TMPDIR inside a git repository refuse before claiming.
@@ -411,6 +523,16 @@ OUT="$(cd "${T}" && env PATH="${P_FULL}" HOME="${H}" CLAUDE_PLUGIN_ROOT="${PROJE
     TMPDIR="${T}/repo/tmp" /bin/bash "${DISPATCH}" send "${D}" 2>&1 < /dev/null)"; RC=$?
 assert_equals "a TMPDIR inside a git repository -> 3 (codex would load its AGENTS.md)" "3" "${RC}"
 assert_equals "git TMPDIR: the approval is not used" "1" "$(unconsumed)"
+assert_contains "git TMPDIR: the refusal names Codex for a codex package" "Codex could load that repository's context" "${OUT}"
+reset; dispatch "${P_FULL}" "${SID}" prepare gemini "${GPKF}"
+approve "${GD}" "$(cat "${GPKF}")" toolu_gittmp_g
+OUT="$(cd "${T}" && env PATH="${P_FULL}" HOME="${H}" CLAUDE_PLUGIN_ROOT="${PROJECT_ROOT}" CLAUDE_CODE_SESSION_ID="${SID}" \
+    TMPDIR="${T}/repo/tmp" /bin/bash "${DISPATCH}" send "${GD}" 2>&1 < /dev/null)"; RC=$?
+assert_equals "git TMPDIR, gemini package -> 3" "3" "${RC}"
+assert_contains "git TMPDIR: the refusal names Gemini for a gemini package" "Gemini (agy) could load that repository's context" "${OUT}"
+assert_not_contains "git TMPDIR: a gemini refusal does not name Codex" "Codex could load" "${OUT}"
+assert_equals "git TMPDIR, gemini: the approval is not used" "1" "$(unconsumed)"
+assert_equals "git TMPDIR, gemini: neither stub invoked" "0 0" "$(calls) $(acalls)"
 
 # A1: parallel asks for one package, the decline's answer processed FIRST.
 reset; dispatch "${P_FULL}" "${SID}" prepare codex "${PKGF}"
@@ -430,9 +552,9 @@ assert_equals "A1: codex not invoked" "0" "$(calls)"
 # A2: declining a REVISED package withdraws the older package's approval too.
 reset; dispatch "${P_FULL}" "${SID}" prepare codex "${PKGF}"
 approve "${D}" "${PKG}" toolu_a2old
-printf 'revised package\n' > "${T}/rev.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/rev.md"
+printf '%s\nrevised package\n' "${DEST_CODEX}" > "${T}/rev.md"; dispatch "${P_FULL}" "${SID}" prepare codex "${T}/rev.md"
 D3="$(printf '%s' "${OUT}" | sed -n 's/^digest: \([0-9a-f]\{64\}\)$/\1/p' | head -1)"
-approve "${D3}" "revised package" toolu_a2new "Do not send"
+approve "${D3}" "$(cat "${T}/rev.md")" toolu_a2new "Do not send"
 dispatch "${P_FULL}" "${SID}" send "${D}"
 assert_equals "A2: declining any consent question withdraws other unused approvals -> 4" "4" "${RC}"
 
@@ -635,6 +757,232 @@ OUT="$(jq -nc --arg tp "${H}/.claude/projects/p/x
 ${SID}.jsonl" '{hook_event_name:"UserPromptSubmit", transcript_path:$tp, prompt:"no, do not send"}' \
     | env HOME="${H}" CLAUDE_PLUGIN_ROOT="${PROJECT_ROOT}" /bin/bash "${TURN}" 2>/dev/null)"
 assert_contains "R5: a transcript_path with a newline is announced" "NOT withdrawn" "${OUT}"
+
+echo "-- send: gemini through agy (locked down, audited) --"
+GPKG="$(cat "${GPKF}")"
+SUCC="${CAPS}/success-text-answer.ndjson"
+DENY="${CAPS}/lockdown-denials-write-command-outside-read.ndjson"
+argafter() { printf '%s\n' "$2" | awk -v f="$1" 'p{print; exit} $0==f{p=1}'; }
+gprep() { reset; dispatch "${P_FULL}" "${SID}" prepare gemini "${GPKF}"; approve "${GD}" "${GPKG}" "$1"; }
+cid_of() { jq -r 'select(.event == "init") | .conversation_id' "$1" | head -n 1; }
+assert_equals "setup: the captures exist" "yes" "$([ -s "${SUCC}" ] && [ -s "${DENY}" ] && echo yes || echo no)"
+
+gprep toolu_g1
+# agy keeps brain/<id>/ (with the full transcript) after `conversations clean`; the send
+# must remove it too (final review I2). Another conversation's brain dir must survive.
+GBR="${H}/.gemini/antigravity-cli/brain"
+mkdir -p "${GBR}/$(cid_of "${SUCC}")/.system_generated/logs" "${GBR}/other-conv"
+printf 'FULL PACKAGE' > "${GBR}/$(cid_of "${SUCC}")/.system_generated/logs/transcript.jsonl"
+dispatch "${P_FULL}" "${SID}" send "${GD}"
+assert_equals "gemini send -> 0" "0" "${RC}"
+assert_equals "gemini send removes the conversation's brain dir (transcript included)" "no" \
+    "$([ -e "${GBR}/$(cid_of "${SUCC}")" ] && echo yes || echo no)"
+assert_equals "gemini send leaves other conversations' brain dirs" "yes" "$([ -d "${GBR}/other-conv" ] && echo yes || echo no)"
+case "$(cat "${T}/agy-clean.cwd" 2>/dev/null)" in */consult-iso.*) gcc=isolated ;; *) gcc="$(cat "${T}/agy-clean.cwd" 2>/dev/null)" ;; esac
+assert_equals "the conversation clean runs from the isolated dir" "isolated" "${gcc}"
+assert_equals "gemini send: agy invoked exactly once" "1" "$(acalls)"
+assert_equals "gemini send: the gemini package never reaches codex" "0" "$(calls)"
+gargv="$(cat "${AREC}/1/argv" 2>/dev/null)"
+LOCK="$(. "${PROJECT_ROOT}/hooks/lib/agy-headless.sh" && agy_lockdown_settings)"
+assert_equals "gemini send runs locked down: --settings is exactly the lock-down JSON" \
+    "$(printf '%s' "${LOCK}" | jq -cS .)" "$(argafter --settings "${gargv}" | jq -cS . 2>/dev/null)"
+assert_equals "gemini send runs locked down: default model gemini-4-neon-high" "gemini-4-neon-high" "$(argafter --model "${gargv}")"
+assert_contains "gemini send runs locked down: slash commands disabled" "--disable-slash-commands" "${gargv}"
+assert_equals "gemini send runs locked down: stream-json input" "stream-json" "$(argafter --input-format "${gargv}")"
+assert_equals "gemini send runs locked down: stream-json output" "stream-json" "$(argafter --output-format "${gargv}")"
+assert_equals "gemini send runs locked down: print timeout 10m" "10m" "$(argafter --print-timeout "${gargv}")"
+case "$(cat "${AREC}/1/cwd" 2>/dev/null)" in */consult-iso.*) giso=yes ;; *) giso=no ;; esac
+assert_equals "gemini send runs locked down: cwd is the isolated dir" "yes" "${giso}"
+assert_equals "gemini send runs locked down: stdin is ONE line" "1" "$(wc -l < "${AREC}/1/stdin" 2>/dev/null | tr -d ' ')"
+assert_equals "gemini send runs locked down: stdin is a user event" "user" "$(jq -r '.event' "${AREC}/1/stdin" 2>/dev/null)"
+assert_equals "gemini send runs locked down: stdin .message.content is the package" "${GPKG}" \
+    "$(jq -r '.message.content' "${AREC}/1/stdin" 2>/dev/null)"
+assert_not_contains "gemini send runs locked down: the package text never appears in argv" "Question: is this plan sound?" "${gargv}"
+assert_equals "gemini send: first line names gemini" "sent to gemini (locked down, isolated working directory)" \
+    "$(printf '%s\n' "${OUT}" | sed -n 1p)"
+gans="$(printf '%s\n' "${OUT}" | sed -n 's/^answer: //p')"
+assert_equals "gemini answer written: answer.md is the capture's result.response" \
+    "$(jq -r 'select(.event == "result") | .result.response' "${SUCC}")" "$(cat "${gans}" 2>/dev/null)"
+assert_contains "gemini send prints the run directory" "run directory (session scratch; delete with: rm -rf " "$(printf '%s\n' "${OUT}" | sed -n 3p)"
+assert_equals "gemini send: the tool audit follows (no tools in this capture)" "tools called: none" "$(printf '%s\n' "${OUT}" | sed -n 4p)"
+assert_equals "conversation deleted after success" "conversations clean -y $(cid_of "${SUCC}")" "$(cat "${T}/agy-clean" 2>/dev/null)"
+dispatch "${P_FULL}" "${SID}" send "${GD}"
+assert_equals "gemini: the approval authorises one send -> 4" "4" "${RC}"
+assert_equals "gemini: a spent approval never reaches agy again" "1" "$(acalls)"
+
+gprep toolu_g2
+dispatch "${P_FULL}" "${SID}" send "${GD}" --model gemini-test-other
+assert_equals "--model overrides: send -> 0" "0" "${RC}"
+assert_equals "--model overrides the default" "gemini-test-other" "$(argafter --model "$(cat "${AREC}/1/argv" 2>/dev/null)")"
+assert_equals "--model overrides: exactly one --model" "1" "$(grep -cx -e '--model' "${AREC}/1/argv" 2>/dev/null)"
+
+gprep toolu_g3
+cp "${DENY}" "${T}/agy.events"
+dispatch "${P_FULL}" "${SID}" send "${GD}"
+assert_equals "SUCCESS with an empty response -> 5" "5" "${RC}"
+assert_contains "empty response says MAY HAVE SENT" "MAY HAVE SENT" "${OUT}"
+assert_equals "conversation deleted after failure" "conversations clean -y $(cid_of "${DENY}")" "$(cat "${T}/agy-clean" 2>/dev/null)"
+assert_contains "failure still prints the tool audit" "tools called: write_file:ERROR run_command:ERROR read_file:ERROR run_command:DONE search_web:DONE" "${OUT}"
+assert_contains "failure still warns on a non-allowlisted DONE" "WARNING: lock-down did not hold: run_command" "${OUT}"
+assert_not_contains "search_web is on the consult allowlist" "lock-down did not hold: search_web" "${OUT}"
+assert_not_contains "a denied (ERROR) write is not a warning" "lock-down did not hold: write_file" "${OUT}"
+dispatch "${P_FULL}" "${SID}" send "${GD}"
+assert_equals "after an uncertain gemini send the approval is gone -> 4" "4" "${RC}"
+
+gprep toolu_g4
+jq -c 'if .event == "result" then .result.finished_reason = "print_timeout" else . end' "${SUCC}" > "${T}/agy.events"
+echo 3 > "${T}/agy.rc"
+dispatch "${P_FULL}" "${SID}" send "${GD}"
+assert_equals "print timeout is MAY HAVE SENT -> 5 (even with a response in the result)" "5" "${RC}"
+assert_contains "print timeout says MAY HAVE SENT" "MAY HAVE SENT" "${OUT}"
+assert_contains "print timeout names the exit code" "agy exited 3" "${OUT}"
+assert_equals "print timeout: the conversation is still deleted" "conversations clean -y $(cid_of "${SUCC}")" "$(cat "${T}/agy-clean" 2>/dev/null)"
+
+gprep toolu_g5
+{ grep -vF '"event":"result"' "${SUCC}"
+  jq -c 'select(.event == "step_update" and .step_update.tool_name == "write_file")
+         | .step_update.state = "DONE" | del(.step_update.tool_info.error)' "${DENY}"
+  grep -F '"event":"result"' "${SUCC}"; } > "${T}/agy.events"
+dispatch "${P_FULL}" "${SID}" send "${GD}"
+assert_equals "lock-down warning surfaces: a response still succeeds -> 0" "0" "${RC}"
+assert_contains "lock-down warning surfaces: tool listed" "tools called: write_file:DONE" "${OUT}"
+assert_contains "lock-down warning surfaces" "WARNING: lock-down did not hold: write_file" "${OUT}"
+
+gprep toolu_g6
+echo 1 > "${T}/agy.clean.rc"
+dispatch "${P_FULL}" "${SID}" send "${GD}"
+assert_equals "a failed conversation clean does not change the exit code -> 0" "0" "${RC}"
+assert_contains "a failed conversation clean is announced" "could not delete agy conversation $(cid_of "${SUCC}")" "${OUT}"
+
+# A completed read tool is outside the consult allowlist (final review I4): the workspace
+# is empty, so nothing legitimate needs one.
+gprep toolu_g5b
+{ grep -vF '"event":"result"' "${SUCC}"
+  jq -c 'select(.event == "step_update" and .step_update.tool_name == "read_file")
+         | .step_update.state = "DONE" | del(.step_update.tool_info.error)' "${DENY}"
+  grep -F '"event":"result"' "${SUCC}"; } > "${T}/agy.events"
+dispatch "${P_FULL}" "${SID}" send "${GD}"
+assert_contains "consult allowlist: a completed read_file is listed" "tools called: read_file:DONE" "${OUT}"
+assert_contains "consult allowlist: a completed read_file warns" "WARNING: lock-down did not hold: read_file" "${OUT}"
+
+# Signed out (final review M2): refused before the approval is claimed.
+gprep toolu_g6b
+printf '1' > "${T}/agy.login.rc"
+dispatch "${P_FULL}" "${SID}" send "${GD}"
+assert_equals "agy signed out refuses before claiming -> 2" "2" "${RC}"
+assert_contains "agy signed out: names the fix" "agy is not signed in — run \`agy login\`; nothing was sent" "${OUT}"
+assert_equals "agy signed out: the receipt is still unconsumed" "1" "$(unconsumed)"
+assert_equals "agy signed out: agy is not run" "0" "$(acalls)"
+
+gprep toolu_g7
+dispatch "${NOAGY}:${JQD}:${TOOLS}" "${SID}" send "${GD}"
+assert_equals "agy missing refuses before claiming -> 2" "2" "${RC}"
+assert_contains "agy missing: says agy was not found" "agy CLI not found" "${OUT}"
+assert_contains "agy missing: says nothing was sent" "nothing was sent" "${OUT}"
+assert_equals "agy missing: the receipt is still unconsumed" "1" "$(unconsumed)"
+assert_equals "agy missing: codex is not used instead" "0" "$(calls)"
+
+gprep toolu_g8
+echo 3 > "${T}/gitleaks.rc"
+dispatch "${P_FULL}" "${SID}" send "${GD}"
+assert_equals "gemini: gitleaks findings -> 6" "6" "${RC}"
+assert_equals "gemini: findings never reach agy" "0" "$(acalls)"
+assert_equals "gemini: findings leave the approval unused" "1" "$(unconsumed)"
+
+reset; dispatch "${P_FULL}" "${SID}" prepare gemini "${GPKF}"
+printf '{"consultation":{"egress_consent":"warn"}}' > "${H}/.claude/skill-config.json"
+dispatch "${P_FULL}" "${SID}" send "${GD}"
+assert_equals "gemini: warn mode sends without an approval -> 0" "0" "${RC}"
+assert_contains "gemini: warn mode announces enforcement is OFF" "consent enforcement is OFF" "${OUT}"
+assert_equals "gemini: warn mode reaches agy" "1" "$(acalls)"
+
+echo "-- send: the provider comes from the frozen bytes --"
+reset; dispatch "${P_FULL}" "${SID}" prepare codex "${PKGF}"
+approve "${D}" "${PKG}" toolu_x1
+dispatch "${P_FULL}" "${SID}" send "${D}"
+assert_equals "codex package still goes to codex -> 0" "0" "${RC}"
+assert_equals "codex package still goes to codex: codex stub invoked" "1" "$(calls)"
+assert_equals "codex package never reaches agy" "0" "$(acalls)"
+assert_contains "codex package: codex wording" "sent to codex (read-only, isolated working directory)" "${OUT}"
+
+gprep toolu_x2
+dispatch "${P_FULL}" "${SID}" send "${GD}" gemini
+assert_equals "provider comes from the frozen bytes: 'send <digest> gemini' -> 2" "2" "${RC}"
+dispatch "${P_FULL}" "${SID}" send "${GD}" --provider gemini
+assert_equals "provider comes from the frozen bytes: 'send <digest> --provider gemini' -> 2" "2" "${RC}"
+assert_equals "provider usage errors send nothing" "0 0" "$(calls) $(acalls)"
+assert_equals "provider usage errors leave the approval unused" "1" "$(unconsumed)"
+reset; dispatch "${P_FULL}" "${SID}" prepare codex "${PKGF}"
+approve "${D}" "${PKG}" toolu_x3
+dispatch "${P_FULL}" "${SID}" send "${D}" --provider gemini
+assert_equals "provider comes from the frozen bytes: a codex package with --provider gemini -> 2" "2" "${RC}"
+dispatch "${P_FULL}" "${SID}" send "${D}" gemini
+assert_equals "provider comes from the frozen bytes: a codex package with a trailing 'gemini' -> 2" "2" "${RC}"
+dispatch "${P_FULL}" "${SID}" send "${D}"
+assert_equals "provider comes from the frozen bytes: the codex package then sends -> 0" "0" "${RC}"
+assert_equals "provider comes from the frozen bytes: a codex-destination package reaches codex, never agy" "1 0" "$(calls) $(acalls)"
+
+# A frozen package with no destination line (written directly, since prepare refuses it)
+# is sent nowhere, and its approval is not used.
+reset; printf 'Question: no destination line\n' > "${T}/nodest.md"
+XD="$(printf '%s' "$(cat "${T}/nodest.md")" | shasum -a 256 | cut -d' ' -f1)"
+cp "${T}/nodest.md" "${H}/.claude/.skill-egress-pkg-${TOK}.${XD}"; chmod 600 "${H}/.claude/.skill-egress-pkg-${TOK}.${XD}"
+approve "${XD}" "$(cat "${T}/nodest.md")" toolu_x4
+assert_equals "no-destination setup: an approval exists" "1" "$(unconsumed)"
+dispatch "${P_FULL}" "${SID}" send "${XD}"
+assert_equals "a frozen package with no destination line -> 2" "2" "${RC}"
+assert_contains "no destination: says nothing was sent" "nothing was sent" "${OUT}"
+assert_equals "no destination: neither codex nor agy is invoked" "0 0" "$(calls) $(acalls)"
+assert_equals "no destination: the approval is not used" "1" "$(unconsumed)"
+
+echo "-- providers (opt-in list) --"
+cfg() { printf '%s' "$1" > "${H}/.claude/skill-config.json"; }
+reset; dispatch "${P_FULL}" "${SID}" providers
+assert_equals "absent config lists codex only -> 0" "0" "${RC}"
+assert_equals "absent config lists codex only" "codex available" "${OUT}"
+reset; cfg '{"consultation":{"providers":["codex","gemini"]}}'; dispatch "${P_FULL}" "${SID}" providers
+assert_equals "opt-in lists codex then gemini" "codex available
+gemini available" "${OUT}"
+reset; cfg '{"consultation":{"providers":["gemini","codex"]}}'; dispatch "${P_FULL}" "${SID}" providers
+assert_equals "order is respected" "gemini available
+codex available" "${OUT}"
+reset; cfg '{"consultation":{"providers":["codex","codex","gemini","codex"]}}'; dispatch "${P_FULL}" "${SID}" providers
+assert_equals "duplicates print once" "codex available
+gemini available" "${OUT}"
+for _bad in '"gemini"' '["gemini","openai"]' '{}' '[]' '7' '[7]' '["codex",7]' '[null]'; do
+    reset; cfg "{\"consultation\":{\"providers\":${_bad}}}"; dispatch "${P_FULL}" "${SID}" providers
+    assert_equals "invalid value ${_bad} is announced and defaults" "note: consultation.providers is invalid; using [\"codex\"]
+codex available" "${OUT}"
+done
+reset; printf '{ not json' > "${H}/.claude/skill-config.json"; dispatch "${P_FULL}" "${SID}" providers
+assert_equals "unparseable config defaults to codex" "codex available" "$(printf '%s' "${OUT}" | tail -1)"
+reset; dispatch "${P_FULL}" "${SID}" providers --named gemini
+assert_equals "named gemini is eligible unlisted" "codex available
+gemini available" "${OUT}"
+reset; cfg '{"consultation":{"providers":["gemini","codex"]}}'; dispatch "${P_FULL}" "${SID}" providers --named codex
+assert_equals "named provider already listed prints once, in list position" "gemini available
+codex available" "${OUT}"
+reset; dispatch "${P_FULL}" "${SID}" providers --named openai
+assert_equals "unknown named provider -> 0" "0" "${RC}"
+assert_equals "unknown named provider is noted, list still printed" "note: unknown provider 'openai'
+codex available" "${OUT}"
+reset; cfg '{"consultation":{"providers":["codex","gemini"]}}'; printf '1' > "${T}/agy.login.rc"
+dispatch "${P_FULL}" "${SID}" providers
+assert_equals "gemini unavailable when signed out" "codex available
+gemini unavailable (not signed in)" "${OUT}"
+reset; cfg '{"consultation":{"providers":["codex","gemini"]}}'
+dispatch "${NOAGY}:${JQD}:${TOOLS}" "${SID}" providers
+assert_equals "gemini unavailable when agy is not installed" "codex available
+gemini unavailable (agy not installed)" "${OUT}"
+reset; dispatch "${JQD}:${TOOLS}" "${SID}" providers
+assert_equals "codex unavailable when not installed" "codex unavailable (codex not installed)" "${OUT}"
+reset; cfg '{"consultation":{"providers":["codex","gemini"]}}'; dispatch "${P_FULL}" "${SID}" providers
+assert_equals "providers sends nothing" "0 0" "$(calls) $(acalls)"
+assert_equals "providers touches no receipts" "0" "$(ls "${H}"/.claude/.skill-egress-* 2>/dev/null | wc -l | tr -d ' ')"
+dispatch "${P_FULL}" "${SID}" providers extra
+assert_equals "providers with a stray argument -> 2" "2" "${RC}"
+dispatch "${P_FULL}" "${SID}" providers --named
+assert_equals "providers --named without a value -> 2" "2" "${RC}"
 
 echo "-- usage --"
 dispatch "${P_FULL}" "${SID}" send "not-a-digest"

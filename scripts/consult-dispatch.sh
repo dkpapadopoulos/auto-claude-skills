@@ -2,12 +2,24 @@
 # consult-dispatch.sh — the ONLY sender panel and second-opinion may use for cross-family
 # content. It refuses to send unless the user approved this exact package.
 #
-#   consult-dispatch.sh prepare <provider> <package-file>
-#       Freeze the package and print its digest plus the exact AskUserQuestion to use.
+#   consult-dispatch.sh prepare <codex|gemini> <package-file>
+#       The package's FIRST line must be the provider's destination line, exactly
+#       `Destination: Codex (OpenAI)` or `Destination: Gemini (Google)`. Freeze the package
+#       and print its digest plus the exact AskUserQuestion to use; in warn mode
+#       (consultation.egress_consent: "warn") print instead a disclosure to show in chat,
+#       starting `consent enforcement is OFF`, and the send command.
 #   consult-dispatch.sh send <digest> [--model <name>]
 #       Send the frozen package read-only, if and only if a fresh, unused approval receipt
 #       for <digest> exists in this conversation (written by
-#       hooks/egress-consent-receipt-hook.sh from the user's answer).
+#       hooks/egress-consent-receipt-hook.sh from the user's answer). The provider (codex
+#       or gemini) is read from the package's own destination line, never from an argument.
+#       Gemini runs through `agy` locked down (hooks/lib/agy-headless.sh); its output ends
+#       with a `tools called:` line and a WARNING for any non-read-only tool that completed.
+#
+#   consult-dispatch.sh providers [--named <name>]
+#       List the eligible providers, one `<name> available` or `<name> unavailable (<reason>)`
+#       line each: the opt-in list consultation.providers (default ["codex"]) plus --named.
+#       An invalid list or unknown name is announced on a `note:` line. Sends nothing.
 #
 # Exit codes: 0 sent · 2 usage/unsupported · 3 CANNOT VERIFY · 4 NOT APPROVED ·
 #             5 MAY HAVE SENT · 6 secret-scan findings
@@ -32,6 +44,7 @@ _err() { printf 'consult-dispatch: %s\n' "$*" >&2; }
 _usage() {
     _err "usage: consult-dispatch.sh prepare <provider> <package-file>"
     _err "       consult-dispatch.sh send <digest> [--model <name>]"
+    _err "       consult-dispatch.sh providers [--named <name>]"
     exit 2
 }
 _cannot() {
@@ -62,15 +75,47 @@ _own_token() {
 }
 _NO_IDENTITY="no session identity for this conversation (CLAUDE_CODE_SESSION_ID is unset or has no transcript); the shared session token is never used here because it can name another conversation's approval"
 
+# The provider is bound into the package bytes by its first line, so an approval of a
+# digest names exactly one vendor. Exact byte match (a CR, trailing space or other case
+# does not match); prints codex or gemini, else nothing.
+_package_provider() {
+    local _l=""
+    IFS= read -r _l < "$1" 2>/dev/null || [ -n "${_l}" ] || return 0
+    case "${_l}" in
+        "Destination: Codex (OpenAI)") printf 'codex' ;;
+        "Destination: Gemini (Google)") printf 'gemini' ;;
+    esac
+    return 0
+}
+
+# enforce (default) or warn, from ~/.claude/skill-config.json; anything else enforces.
+_consent_mode() {
+    local _v
+    if [ -f "${HOME}/.claude/skill-config.json" ]; then
+        _v="$(jq -r '.consultation.egress_consent // "enforce"' "${HOME}/.claude/skill-config.json" 2>/dev/null)"
+        [ "${_v}" = "warn" ] && { printf 'warn'; return 0; }
+    fi
+    printf 'enforce'
+}
+
 _prepare() {
     [ $# -eq 2 ] || _usage
-    local _prov="$1" _file="$2" _tok _d _pkg _tmp
-    if [ "${_prov}" != "codex" ]; then
-        _err "unsupported provider '${_prov}' (supported: codex) — nothing was prepared. Ask the user how to proceed."
-        exit 2
-    fi
+    local _prov="$1" _file="$2" _tok _d _pkg _tmp _name _vendor _mode_note _bytes
+    case "${_prov}" in
+        codex) _name="Codex"; _vendor="OpenAI"
+               _mode_note="Codex runs read-only but its sandbox can still read other files on this machine" ;;
+        gemini) _name="Gemini"; _vendor="Google"
+               _mode_note="Gemini runs with writes, commands and URL fetches denied, but can still search the web; the names and descriptions of the skills in ~/.agents/skills are also sent" ;;
+        *)
+            _err "unsupported provider '${_prov}' (supported: codex, gemini) — nothing was prepared. Ask the user how to proceed."
+            exit 2 ;;
+    esac
     if [ ! -f "${_file}" ] || [ ! -r "${_file}" ] || [ -z "$(cat "${_file}" 2>/dev/null)" ]; then
         _err "package file missing, unreadable, empty or blank: ${_file}"
+        exit 2
+    fi
+    if [ "$(_package_provider "${_file}")" != "${_prov}" ]; then
+        _err "the package's first line must be exactly the destination line for ${_prov} (\"Destination: ${_name} (${_vendor})\", no other spacing, case or line ending) — nothing was prepared. The destination line is what binds an approval to one vendor."
         exit 2
     fi
     # NUL, and anything that can hide or reorder text in a rendered preview: the user
@@ -104,23 +149,103 @@ _prepare() {
     fi
     _pkg="$(egress_pkg_path "${_tok}" "${_d}")"
     mv -f "${_tmp}" "${_pkg}" 2>/dev/null || { rm -f "${_tmp}"; _cannot "could not freeze the package at ${_pkg}"; }
+    _bytes="$(wc -c < "${_pkg}" | tr -d ' ')"
+    if [ "$(_consent_mode)" = "warn" ]; then
+        cat <<EOF
+consent enforcement is OFF (egress_consent=warn in ~/.claude/skill-config.json) — there is no approval step; show this disclosure in chat, then send.
+provider: ${_prov}
+mode: ${_mode_note}
+bytes: ${_bytes}
+headings:
+$(grep '^#' "${_pkg}" 2>/dev/null | sed 's/^/  /')
+digest: ${_d}
+frozen package: ${_pkg}
+  (this exact text is what will be sent; trailing newlines aside, nothing may differ)
+
+Send only if the user's own message asked for another model's view; being routed here is not enough.
+  bash "${_ROOT}/scripts/consult-dispatch.sh" send ${_d}
+EOF
+        return 0
+    fi
     cat <<EOF
 digest: ${_d}
 frozen package: ${_pkg}
   (this exact text is what will be sent; trailing newlines aside, nothing may differ)
 
 Now ask the user with AskUserQuestion — exactly ONE question, single-select:
-  question: "<one line: what is sent, to whom> [egress-consent:${_d}]"
+  question: "<one line: what is sent, to ${_name} / ${_vendor}> [egress-consent:${_d}]"
   option 1: label "${EGRESS_DECLINE_LABEL}"   (no preview) — FIRST, so the default declines
   option 2: label "${EGRESS_APPROVE_LABEL}"  preview: the COMPLETE package text, verbatim
 The marker goes in the question text only. Never pre-fill answers or annotations.
-The preview must be the whole package; say in the question that Codex runs read-only
-but its sandbox can still read other files on this machine.
+The preview must be the whole package; say in the question that ${_mode_note}.
 Asking again about this package withdraws any earlier, unused approval of it.
 
 After the user chooses "${EGRESS_APPROVE_LABEL}":
   bash "${_ROOT}/scripts/consult-dispatch.sh" send ${_d}
 EOF
+}
+
+# `providers [--named <name>]`: which providers a skill may use when the user named none.
+# Only the opt-in list (consultation.providers, default ["codex"]) plus an explicitly named
+# provider. Sends nothing, reads no receipts. Availability is probed now, never cached.
+_provider_status() {
+    local _rc=0
+    case "$1" in
+        codex) command -v codex >/dev/null 2>&1 && printf 'codex available\n' || printf 'codex unavailable (codex not installed)\n' ;;
+        gemini)
+            # shellcheck source=/dev/null
+            if ! { . "${_ROOT}/hooks/lib/agy-headless.sh" 2>/dev/null && command -v agy_ready >/dev/null 2>&1; }; then
+                printf 'gemini unavailable (agy library not loadable)\n'; return 0
+            fi
+            agy_ready || _rc=$?
+            case "${_rc}" in
+                0) printf 'gemini available\n' ;;
+                13) printf 'gemini unavailable (agy not installed)\n' ;;
+                *) printf 'gemini unavailable (not signed in)\n' ;;
+            esac ;;
+    esac
+    return 0
+}
+
+_providers() {
+    local _named="" _cfg="${HOME}/.claude/skill-config.json" _r="" _list="" _p _seen=" "
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --named) [ $# -ge 2 ] || _usage; _named="$2"; shift 2 ;;
+            *) _usage ;;
+        esac
+    done
+    if [ -f "${_cfg}" ] && command -v jq >/dev/null 2>&1; then
+        # One jq call reads egress_consent and providers together: line 1 is the consent
+        # mode, line 2 "absent", "invalid", or the validated, de-duplicated names.
+        _r="$(jq -r 'def known: . == "codex" or . == "gemini";
+            (try .consultation.egress_consent catch null) as $m
+            | (try .consultation.providers catch "bad") as $p
+            | ($m // "enforce"),
+              (if $p == null then "absent"
+               elif ($p | type) == "array" and ($p | length) > 0 and ($p | all(.[]; type == "string" and known))
+               then ($p | reduce .[] as $x ([]; if index($x) then . else . + [$x] end) | join(" "))
+               else "invalid" end)' "${_cfg}" 2>/dev/null)" || _r=""
+        _list="$(printf '%s\n' "${_r}" | sed -n '2p')"
+        [ -n "${_list}" ] || _list="invalid"
+    else
+        _list="absent"
+    fi
+    case "${_list}" in
+        absent) _list="codex" ;;
+        invalid) printf 'note: consultation.providers is invalid; using ["codex"]\n'; _list="codex" ;;
+    esac
+    case "${_named}" in
+        '') ;;
+        codex|gemini) case " ${_list} " in *" ${_named} "*) ;; *) _list="${_list} ${_named}" ;; esac ;;
+        *) printf "note: unknown provider '%s'\n" "${_named}" ;;
+    esac
+    for _p in ${_list}; do
+        case "${_seen}" in *" ${_p} "*) continue ;; esac
+        _seen="${_seen}${_p} "
+        _provider_status "${_p}"
+    done
+    return 0
 }
 
 _ISO=""
@@ -133,9 +258,56 @@ _cleanup() {
 }
 trap _cleanup EXIT
 
+# The tools a consult may complete without a warning (design step 7). An allowlist, because
+# agy's step_update tool names differ from its init.tools names. Only search_web (which no
+# deny rule blocks): the workspace is empty, so no legitimate consult needs a read tool.
+_AGY_CONSULT_ALLOW="search_web"
+
+# Runs after the approval is claimed, from the isolated directory, on the verified private
+# copy already wrapped in ${_OUT}/message.json. Always exits: 0 sent, 5 MAY HAVE SENT.
+_send_gemini() {
+    local _m="${1:-gemini-4-neon-high}" _ev="${_OUT}/agy.ndjson" _arc _cid _ok=false
+    [ -n "${_m}" ] || _m="gemini-4-neon-high"
+    ( cd "${_ISO}" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+        agy --model "${_m}" --settings "$(agy_lockdown_settings)" --disable-slash-commands \
+        --print-timeout 10m --input-format stream-json --output-format stream-json ) \
+        < "${_OUT}/message.json" > "${_ev}" 2> "${_OUT}/agy.log"
+    _arc=$?
+    # Success needs agy's own exit 0 AND a SUCCESS result with a non-empty response: an
+    # interrupted run (e.g. print_timeout, exit 3) may carry a partial result.
+    if [ "${_arc}" -eq 0 ] && agy_result_ok "${_ev}"; then
+        # Not agy_event_field: it keeps only the first line of a value.
+        jq -R 'fromjson? // empty' "${_ev}" 2>/dev/null \
+            | jq -rs '[.[] | objects | select(.event == "result") | .result
+                       | select(.status == "SUCCESS") | .response | strings | select(. != "")] | first // empty' \
+                > "${_OUT}/answer.md" 2>/dev/null
+        [ -s "${_OUT}/answer.md" ] && _ok=true
+    fi
+    # Delete the saved conversation whatever the outcome, when its id is known.
+    _cid="$(agy_conversation_id "${_ev}")"
+    [ -n "${_cid}" ] || _cid="$(agy_event_field "${_ev}" result '.result.conversation_id')"
+    case "${_cid}" in
+        '') _err "note: no agy conversation id was seen, so no saved conversation was deleted." ;;
+        -*|*[!A-Za-z0-9_-]*) _err "note: unexpected agy conversation id, not deleted: ${_cid}" ;;
+        *) agy_forget_conversation "${_cid}" "${_ISO}" >&2 ;;
+    esac
+    if [ "${_ok}" = "true" ]; then
+        printf 'sent to gemini (locked down, isolated working directory)\n'
+        printf 'answer: %s\n' "${_OUT}/answer.md"
+        printf 'run directory (session scratch; delete with: rm -rf %s)\n' "${_OUT}"
+        # shellcheck disable=SC2086 # the allowlist is a fixed word list
+        agy_tool_audit "${_ev}" ${_AGY_CONSULT_ALLOW}
+        exit 0
+    fi
+    _err "MAY HAVE SENT: agy exited ${_arc} without a complete answer; the package may already have left this machine. Events: ${_ev}; log: ${_OUT}/agy.log. The approval was used; a retry needs the user's approval again."
+    # shellcheck disable=SC2086
+    agy_tool_audit "${_ev}" ${_AGY_CONSULT_ALLOW}
+    exit 5
+}
+
 _send() {
     [ $# -ge 1 ] || _usage
-    local _d="$1" _model="" _tok _pkg _copy _pd _grc _mode _v _now _r _ts _ask _veto _claimed="" _tmpd _rc
+    local _d="$1" _model="" _tok _pkg _copy _pd _grc _mode _v _now _r _ts _ask _veto _claimed="" _tmpd _rc _prov
     shift
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -152,7 +324,6 @@ _send() {
     _tok="$(_own_token)" || _cannot "${_NO_IDENTITY}"
     _pkg="$(egress_pkg_path "${_tok}" "${_d}")"
     [ -f "${_pkg}" ] || _not_approved "no prepared package for digest ${_d} in this conversation (run prepare first)"
-    command -v codex >/dev/null 2>&1 || { _err "codex CLI not found — nothing was sent. Ask the user how to proceed."; exit 2; }
 
     # Private working space BEFORE anything is claimed, so a failure here costs no approval.
     _tmpd="$(cd "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P)" \
@@ -161,13 +332,6 @@ _send() {
     _OUT="$(mktemp -d "${_tmpd}/consult-run.XXXXXX" 2>/dev/null)" || _OUT=""
     { [ -n "${_ISO}" ] && [ -n "${_OUT}" ] && chmod 0700 "${_ISO}" "${_OUT}"; } \
         || _cannot "could not create private scratch directories under ${_tmpd}"
-    # Codex would load AGENTS.md and git context from an enclosing repository — content the
-    # user never saw in the preview.
-    if command -v git >/dev/null 2>&1 \
-        && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM \
-            git -C "${_ISO}" rev-parse --git-dir > /dev/null 2>&1; then
-        _cannot "the isolated directory ${_ISO} is inside a git repository (TMPDIR=${_tmpd}); Codex would load that repository's context" "Point TMPDIR outside any repository."
-    fi
 
     # Read the frozen package exactly ONCE. Everything after this point — digest check,
     # secret scan, send — uses the private copy, so nothing can change in between.
@@ -177,6 +341,45 @@ _send() {
     egress_valid_digest "${_pd}" || _cannot "could not hash the package (no shasum or sha256sum)"
     [ "${_pd}" = "${_d}" ] \
         || _cannot "the frozen package no longer matches its digest (it was modified after prepare)" "Prepare the package again; the user must approve the new one."
+
+    # The vendor is the one the user approved: the destination line of the verified copy.
+    # No argument can choose it. Binary checks sit here, before any approval is claimed.
+    _prov="$(_package_provider "${_copy}")"
+    case "${_prov}" in
+        codex)
+            command -v codex >/dev/null 2>&1 || { _err "codex CLI not found — nothing was sent. Ask the user how to proceed."; exit 2; } ;;
+        gemini)
+            command -v agy >/dev/null 2>&1 || { _err "agy CLI not found — nothing was sent. Ask the user how to proceed."; exit 2; }
+            # shellcheck source=/dev/null
+            { . "${_ROOT}/hooks/lib/agy-headless.sh" 2>/dev/null \
+                && command -v agy_lockdown_settings >/dev/null 2>&1 \
+                && command -v agy_tool_audit >/dev/null 2>&1 \
+                && command -v agy_ready >/dev/null 2>&1; } \
+                || _cannot "the agy library is not loadable under ${_ROOT}"
+            # Signed out: refuse now, so the approval is not spent on a run that cannot start.
+            _rc=0; agy_ready || _rc=$?
+            case "${_rc}" in
+                0) ;;
+                13) _err "agy CLI not found — nothing was sent. Ask the user how to proceed."; exit 2 ;;
+                *) _err 'agy is not signed in — run `agy login`; nothing was sent.'; exit 2 ;;
+            esac
+            # The package goes on stdin as one stream-json user message, never in argv.
+            agy_wrap_message < "${_copy}" > "${_OUT}/message.json" 2>/dev/null && [ -s "${_OUT}/message.json" ] \
+                || _cannot "could not wrap the package for agy (jq failed)" ;;
+        *)
+            _err "the package has no recognised destination line, so it names no provider — nothing was sent. Prepare it again with a destination line."
+            exit 2 ;;
+    esac
+
+    # The provider could load AGENTS.md or other git context from an enclosing repository —
+    # content the user never saw in the preview. Checked once the provider is known, so the
+    # refusal names it; still before any approval is claimed.
+    if command -v git >/dev/null 2>&1 \
+        && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM \
+            git -C "${_ISO}" rev-parse --git-dir > /dev/null 2>&1; then
+        if [ "${_prov}" = "gemini" ]; then _v="Gemini (agy)"; else _v="Codex"; fi
+        _cannot "the isolated directory ${_ISO} is inside a git repository (TMPDIR=${_tmpd}); ${_v} could load that repository's context" "Point TMPDIR outside any repository."
+    fi
 
     if command -v gitleaks >/dev/null 2>&1; then
         # From the empty isolated directory, without config overrides, ignoring inline
@@ -196,11 +399,7 @@ _send() {
         _err "note: gitleaks is not installed — this package was NOT secret-scanned."
     fi
 
-    _mode="enforce"
-    if [ -f "${HOME}/.claude/skill-config.json" ]; then
-        _v="$(jq -r '.consultation.egress_consent // "enforce"' "${HOME}/.claude/skill-config.json" 2>/dev/null)"
-        [ "${_v}" = "warn" ] && _mode="warn"
-    fi
+    _mode="$(_consent_mode)"
 
     if [ "${_mode}" = "warn" ]; then
         _err "consent enforcement is OFF (egress_consent=warn in ~/.claude/skill-config.json) — sending WITHOUT checking for the user's approval."
@@ -236,11 +435,17 @@ EOF
         [ -n "${_claimed}" ] || _not_approved "no fresh, unused approval for digest ${_d}. Approvals come only from the user's answer to the consent question, expire after 15 minutes, and authorise one send. Ask the user again with the consent question from 'prepare'"
     fi
 
+    _KEEP_OUT=true
+    if [ "${_prov}" = "gemini" ]; then
+        _send_gemini "${_model}"
+        exit 5   # not reached: _send_gemini always exits; never fall through to codex
+    fi
+    [ "${_prov}" = "codex" ] || exit 5   # not reached: the provider was checked before the claim
+
     # Everything Codex loads on its own is egress the preview never showed. Measured live
     # 2026-09-16: from an empty directory a plain `codex exec` still ran 18 user/plugin
     # hooks and started MCP servers. These flags removed both while still reaching the
     # model. A global ~/.codex/AGENTS.md is NOT known to be excluded (residual risk).
-    _KEEP_OUT=true
     ( cd "${_ISO}" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
         codex exec -s read-only -C "${_ISO}" --skip-git-repo-check --ephemeral \
         --ignore-user-config --disable hooks --disable plugins --disable memories --disable apps \
@@ -259,5 +464,6 @@ EOF
 case "${1:-}" in
     prepare) shift; _prepare "$@" ;;
     send) shift; _send "$@" ;;
+    providers) shift; _providers "$@" ;;
     *) _usage ;;
 esac
