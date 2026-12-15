@@ -917,7 +917,7 @@ codex available" "${OUT}"
 reset; cfg '{"consultation":{"providers":["codex","codex","gemini","codex"]}}'; dispatch "${P_FULL}" "${SID}" providers
 assert_equals "duplicates print once" "codex available
 gemini available" "${OUT}"
-for _bad in '"gemini"' '["gemini","openai"]' '{}' '[]' '7'; do
+for _bad in '"gemini"' '["gemini","openai"]' '{}' '[]' '7' '[7]' '["codex",7]' '[null]'; do
     reset; cfg "{\"consultation\":{\"providers\":${_bad}}}"; dispatch "${P_FULL}" "${SID}" providers
     assert_equals "invalid value ${_bad} is announced and defaults" "note: consultation.providers is invalid; using [\"codex\"]
 codex available" "${OUT}"

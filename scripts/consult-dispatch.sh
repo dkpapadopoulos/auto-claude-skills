@@ -218,7 +218,7 @@ _providers() {
             | (try .consultation.providers catch "bad") as $p
             | ($m // "enforce"),
               (if $p == null then "absent"
-               elif ($p | type) == "array" and ($p | length) > 0 and ($p | all(.[]; strings | known))
+               elif ($p | type) == "array" and ($p | length) > 0 and ($p | all(.[]; type == "string" and known))
                then ($p | reduce .[] as $x ([]; if index($x) then . else . + [$x] end) | join(" "))
                else "invalid" end)' "${_cfg}" 2>/dev/null)" || _r=""
         _list="$(printf '%s\n' "${_r}" | sed -n '2p')"
