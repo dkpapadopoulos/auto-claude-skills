@@ -168,7 +168,7 @@ npx playwright test "${VALIDATION_TMPDIR}/smoke.spec.ts" --reporter=json
 **axe-core a11y overlay** (runs alongside the browser path when axe is detected): read `references/a11y-overlay.md` and run its script. It self-gates on an installed axe (never an npx download), scans only a page that answers HTTP 2xx, and prints one of three outcomes: `findings`, `clean`, or `axe: COULD NOT CHECK`.
 
 Check for AA contrast, ARIA landmarks, keyboard navigation, form labels, and alt text.
-Report `axe: COULD NOT CHECK` as an unchecked a11y result, never as a pass; it ends no fix-rescan loop.
+Report `axe: COULD NOT CHECK` as an unchecked a11y result, never as a pass; a rescan that prints it does not verify a fix.
 
 **Lighthouse perf overlay** (runs alongside the browser path when a Lighthouse-family
 tool was detected AND the port probe found a dev-server URL). **Report-only:** perf

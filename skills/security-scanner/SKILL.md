@@ -94,15 +94,25 @@ If trivy is available, scan for vulnerable dependencies and IaC misconfiguration
 
 **Dependency scan:**
 ```bash
-trivy fs --scanners vuln,misconfig --format json --severity HIGH,CRITICAL --ignore-unfixed . 2>/dev/null | jq '{dep_targets: [.Results // [] | .[] | select(.Class == "lang-pkgs" or .Class == "os-pkgs") | .Target], misconfig_count: ([.Results // [] | .[].Misconfigurations // [] | .[]] | length), misconfigs: [.Results // [] | .[] | .Target as $t | .Misconfigurations // [] | .[] | {target: $t, id: .ID, severity: .Severity, title: .Title}], count: (.Results // [] | map(.Vulnerabilities // [] | length) | add // 0), results: [.Results // [] | .[].Vulnerabilities // [] | .[] | {pkg: .PkgName, installed: .InstalledVersion, fixed: .FixedVersion, severity: .Severity, cve: .VulnerabilityID, title: .Title}]}'
+TRIVY_REPORT="$(mktemp)"; trivy fs --scanners vuln,misconfig --format json --severity HIGH,CRITICAL --ignore-unfixed . > "$TRIVY_REPORT" 2>/dev/null; TRIVY_RC=$?
+if [ "$TRIVY_RC" -eq 0 ] && jq -se 'length == 1 and (.[0] | type == "object") and ((.[0].Results // []) | type == "array")' "$TRIVY_REPORT" >/dev/null 2>&1; then
+  jq '{dep_targets: [.Results // [] | .[] | select(.Class == "lang-pkgs" or .Class == "os-pkgs") | .Target], misconfig_count: ([.Results // [] | .[].Misconfigurations // [] | .[]] | length), misconfigs: [.Results // [] | .[] | .Target as $t | .Misconfigurations // [] | .[] | {target: $t, id: .ID, severity: .Severity, title: .Title}], count: (.Results // [] | map(.Vulnerabilities // [] | length) | add // 0), results: [.Results // [] | .[].Vulnerabilities // [] | .[] | {pkg: .PkgName, installed: .InstalledVersion, fixed: .FixedVersion, severity: .Severity, cve: .VulnerabilityID, title: .Title}]}' "$TRIVY_REPORT"
+else
+  echo "trivy fs: COULD NOT CHECK (exit ${TRIVY_RC}, or no single parseable report)"
+fi; rm -f "$TRIVY_REPORT"
 ```
 
 **If Dockerfile exists, also scan the image config:**
 ```bash
-trivy config --format json --severity HIGH,CRITICAL . 2>/dev/null | jq '{targets: [.Results // [] | .[].Target], results: (.Results // [])}'
+TRIVY_CFG="$(mktemp)"; trivy config --format json --severity HIGH,CRITICAL . > "$TRIVY_CFG" 2>/dev/null; TRIVY_CFG_RC=$?
+if [ "$TRIVY_CFG_RC" -eq 0 ] && jq -se 'length == 1 and (.[0] | type == "object") and ((.[0].Results // []) | type == "array")' "$TRIVY_CFG" >/dev/null 2>&1; then
+  jq '{targets: [.Results // [] | .[].Target], results: (.Results // [])}' "$TRIVY_CFG"
+else
+  echo "trivy config: COULD NOT CHECK (exit ${TRIVY_CFG_RC}, or no single parseable report)"
+fi; rm -f "$TRIVY_CFG"
 ```
 
-The dependency `count: 0` is a pass only when `dep_targets` is non-empty: no output at all (trivy failed; its errors are discarded) or `dep_targets: []` means no dependencies were scanned, so "could not check", never clean (measured on trivy 0.77.0: an empty directory returns no `Results`, and a Dockerfile-only one returns only a `config` target). `misconfig_count` is reported on its own; above 0 is findings. For `trivy config`, `targets: []` likewise means could not check.
+`COULD NOT CHECK` (trivy exited non-zero, which findings never cause without `--exit-code`, or printed no single parseable report) is never clean. `dep_targets: []` means trivy found no dependency manifest it recognises (trivy 0.77.0: an empty directory returns no `Results`; a Dockerfile-only one, only a `config` target): report the dependency scan as not checked. Otherwise `count: 0` is clean, and `misconfig_count` above 0 is findings. For `trivy config`, `targets: []` likewise means not checked.
 
 ## Step 3.5: Run OSV-Scanner (Registry-Native Advisories)
 
@@ -128,14 +138,20 @@ chmod +x ~/.local/bin/osv-scanner
 **Scan (recursive directory mode):**
 
 ```bash
-OSV_REPORT="$(mktemp)"; osv-scanner scan -r --format=json . > "$OSV_REPORT" 2>/dev/null; OSV_RC=$?; jq --argjson rc "$OSV_RC" '{exit: $rc, count: ([.results[]?.packages[]?.vulnerabilities[]?] | length), results: [.results[]?.packages[]? | {pkg: .package.name, ecosystem: .package.ecosystem, version: .package.version, vulns: [.vulnerabilities[]? | {id: .id, aliases: .aliases, severity: (.database_specific.severity // (.severity[0].score | if . != null then "cvss_vector:\(.)" else null end) // "unknown"), summary: .summary}]}]}' "$OSV_REPORT"; rm -f "$OSV_REPORT"
+OSV_REPORT="$(mktemp)"; osv-scanner scan -r --format=json . > "$OSV_REPORT" 2>/dev/null; OSV_RC=$?
+case "$OSV_RC" in 0|1) OSV_OK=1 ;; *) OSV_OK=0 ;; esac
+if [ "$OSV_OK" = 1 ] && jq -se 'length == 1 and (.[0] | type == "object") and ((.[0].results // []) | type == "array")' "$OSV_REPORT" >/dev/null 2>&1; then
+  jq --argjson rc "$OSV_RC" '{exit: $rc, count: ([.results[]?.packages[]?.vulnerabilities[]?] | length), results: [.results[]?.packages[]? | {pkg: .package.name, ecosystem: .package.ecosystem, version: .package.version, vulns: [.vulnerabilities[]? | {id: .id, aliases: .aliases, severity: (.database_specific.severity // (.severity[0].score | if . != null then "cvss_vector:\(.)" else null end) // "unknown"), summary: .summary}]}]}' "$OSV_REPORT"
+else
+  echo "osv-scanner: COULD NOT CHECK (exit ${OSV_RC}; 128 means no packages found; or no single parseable report)"
+fi; rm -f "$OSV_REPORT"
 ```
 
-Read the exit code, not the package list: without `--all-packages` the JSON lists only packages with findings, so a clean scan lists none. Per osv-scanner's documented return codes, `exit: 0` is a pass (packages found, none vulnerable), `exit: 1` is findings, and `exit: 128` (no packages found), any other code, or no output means "could not check", never clean.
+Read the exit code, not the package list: without `--all-packages` the JSON lists only packages with findings, so a clean scan lists none. Per osv-scanner's documented return codes, `exit: 0` is a pass (packages found, none vulnerable) and `exit: 1` is findings; exit 128 (no packages found), any other code, or no single parseable report prints `COULD NOT CHECK`, never clean.
 
 **De-duplicate against Trivy results.** Cross-check the `aliases` field: if a finding's `id` or any alias matches a CVE/GHSA already reported by Trivy in Step 3, treat as duplicate and surface only once. Label OSV-only findings (no Trivy counterpart) under the "Registry-native advisories" subsection of the report.
 
-If `osv-scanner` is not available, this step is skipped silently — no impact on Steps 4-6.
+If `osv-scanner` is not available, skip this step and list OSV under what was not scanned in Step 6; Steps 4-6 are otherwise unaffected.
 
 ## Step 3.6: Dependency Provenance (Slopsquatting / Hallucinated Packages)
 
@@ -191,6 +207,10 @@ Present findings as a structured table:
 | Severity | Package | Installed | Fixed | CVE | Title |
 |----------|---------|-----------|-------|-----|-------|
 
+### Trivy (Misconfigurations) — N findings
+| Severity | Target | ID | Title |
+|----------|--------|----|-------|
+
 ### OSV-Scanner (Registry-native advisories) — N findings
 | Severity | Package | Ecosystem | Version | Advisory ID | Aliases | Summary |
 |----------|---------|-----------|---------|-------------|---------|---------|
@@ -203,6 +223,8 @@ Present findings as a structured table:
 | Package | Ecosystem | Resolved? | Red flag | Action |
 |---------|-----------|-----------|----------|--------|
 ```
+
+For a scanner that printed `COULD NOT CHECK`, or scanned no targets, write `<tool>: not checked (<reason>)` under its heading in place of the table; never `0 findings`.
 
 **Fix priority:** CRITICAL > HIGH > ERROR > WARNING
 
@@ -219,7 +241,7 @@ After fixing, present a final summary:
 - Total findings by tool and severity
 - What was fixed (with file:line references)
 - What needs human review (and why — e.g., business logic dependency, false positive candidate)
-- What was NOT scanned (tools not installed) with install recommendations
+- What was NOT scanned: tools not installed, and any scan that could not check (with its reason), with install recommendations
 
 ## Ignore Files
 

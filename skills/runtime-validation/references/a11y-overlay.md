@@ -12,22 +12,25 @@ if [ -n "$AXE_BIN" ]; then
   # Three outcomes, never two: findings, clean, or COULD NOT CHECK. A failed run, an
   # error page, or an empty or malformed report is never read as clean.
   # --stdout prints the results as a JSON array, one entry per URL; errors go to stderr.
-  AXE_URL="http://localhost:${PORT}/"; AXE_JSON="$(mktemp)"
+  AXE_URL="http://localhost:${PORT}/"; AXE_JSON="$(mktemp)"; AXE_ERR="$(mktemp)"; AXE_RC=none
   # -L: a root that redirects (to /login, /en) is judged by the page it lands on, as axe's browser does.
   AXE_CODE="$(curl -sL -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 15 "$AXE_URL" 2>/dev/null)"
-  case "$AXE_CODE" in 2??) "$AXE_BIN" --stdout "$AXE_URL" > "$AXE_JSON" 2>/dev/null ;; esac
-  if jq -e 'type == "array" and length > 0 and (.[0].violations | type) == "array"
-      and (.[0].passes | type) == "array"
-      and ((.[0].violations | length) + (.[0].passes | length)) > 0' "$AXE_JSON" >/dev/null 2>&1; then
+  # axe exits 0 unless given --exit, so any other exit is a failed run (a chromedriver mismatch exits 2).
+  case "$AXE_CODE" in 2??) "$AXE_BIN" --stdout "$AXE_URL" > "$AXE_JSON" 2>"$AXE_ERR"; AXE_RC=$? ;; esac
+  if [ "$AXE_RC" = 0 ] && jq -se 'length == 1 and (.[0] | type == "array" and length > 0
+      and (.[0].violations | type) == "array" and (.[0].passes | type) == "array"
+      and ((.[0].violations | length) + (.[0].passes | length)) > 0)' "$AXE_JSON" >/dev/null 2>&1; then
     jq '{axe: (if (.[0].violations | length) > 0 then "findings" else "clean" end),
          rules_passed: (.[0].passes | length),
          violations: [.[0].violations[] | {id, impact, description, nodes: [.nodes[] | .target]}]}' "$AXE_JSON"
   else
-    echo "axe: COULD NOT CHECK (HTTP ${AXE_CODE:-none}, or an empty, malformed or rule-less report); not a clean result"
+    echo "axe: COULD NOT CHECK (HTTP ${AXE_CODE:-none}, axe exit ${AXE_RC}); not a clean result"
+    echo "  HTTP 000 from a dev server that compiles on first load: open the page once, then rerun."
+    head -n 5 "$AXE_JSON" "$AXE_ERR" 2>/dev/null   # axe's own words, e.g. a chromedriver fix
   fi
-  rm -f "$AXE_JSON"
+  rm -f "$AXE_JSON" "$AXE_ERR"
 else
-  echo "axe: not installed; a11y overlay skipped"
+  echo "axe: not installed; a11y not checked (overlay skipped)"
 fi
 
 # Capture screenshots with a11y annotations

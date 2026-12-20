@@ -311,82 +311,136 @@ test_sast_fast_scan_survives_a_deleted_file() {
   assert_not_contains "no main branch never reads as nothing to scan" "no changed files left" "$main_out"
 }
 
-# ── Test: trivy and OSV scans say when they scanned nothing ──
-# trivy fs on a directory with nothing it recognises returns no .Results, and on
-# a Dockerfile-only one returns only a `config` target, so the old projection
-# printed count: 0, the same as a clean scan, and dropped HIGH misconfigurations
-# (measured on trivy 0.77.0). The fs projection now lists the dependency targets
-# it scanned and counts misconfigurations; OSV is read by its exit code, because
-# without --all-packages its JSON lists only packages with findings. Runs the
-# documented trivy fs projection on the real producer's bytes when trivy is
-# installed: empty, lockfile-only and Dockerfile-only directories.
+# ── Test: trivy and OSV scans have three outcomes ──
+# Each documented block (trivy fs, trivy config, OSV) prints a projection, or
+# COULD NOT CHECK; a failed scan, an empty or unparseable report, or a report
+# followed by garbage must never print a clean-looking projection. Before this,
+# both trivy pipes discarded trivy's exit status, an empty directory read as
+# count: 0 (measured on trivy 0.77.0), and OSV was read by a package list that
+# lists only vulnerable packages. The blocks are lifted from SKILL.md and run
+# under bash and zsh against stub binaries, and the trivy fs block also against
+# real trivy when it is installed.
+_ss_block() {  # <heading-prefix>: the first ```bash fence after that heading line
+  awk -v h="$1" 'index($0, h) == 1 {f = 1; next} f && /^```bash$/ {b = 1; next} b && /^```$/ {exit} b {print}' \
+    skills/security-scanner/SKILL.md
+}
+_ss_run() {  # <shell> <block-file> <dir> <stub-out> <stub-rc> -> stdout+stderr
+  ( cd "$3" && PATH="${_SS_TMP}/bin:${PATH}" STUB_OUT="$4" STUB_RC="$5" "$1" "$2" ) 2>&1
+}
 test_dependency_scans_report_what_they_scanned() {
   echo "--- test_dependency_scans_report_what_they_scanned ---"
-  local skill_md cmd q tmp d raw out
+  local skill_md shells sh fs cfg osv out f n
   skill_md="$(cat skills/security-scanner/SKILL.md)"
   assert_contains "trivy fs projection lists the dependency targets it scanned" \
     'dep_targets: [.Results // [] | .[] | select(.Class == "lang-pkgs" or .Class == "os-pkgs") | .Target]' "$skill_md"
   assert_contains "trivy fs projection counts misconfigurations" \
     "misconfig_count: ([.Results // [] | .[].Misconfigurations // [] | .[]] | length)" "$skill_md"
-  assert_contains "trivy config projection lists its targets" \
-    "jq '{targets: [.Results // [] | .[].Target], results: (.Results // [])}'" "$skill_md"
-  assert_contains "SKILL.md gives the trivy pass rule" \
-    'The dependency `count: 0` is a pass only when `dep_targets` is non-empty' "$skill_md"
-  assert_contains "osv scan keeps its exit code" \
-    'osv-scanner scan -r --format=json . > "$OSV_REPORT" 2>/dev/null; OSV_RC=$?' "$skill_md"
+  assert_contains "SKILL.md gives the trivy rule" \
+    '`dep_targets: []` means trivy found no dependency manifest it recognises' "$skill_md"
   assert_contains "SKILL.md gives the OSV pass rule by exit code" \
     '`exit: 0` is a pass (packages found, none vulnerable)' "$skill_md"
-  assert_not_contains "OSV pass rule no longer counts listed packages" "packages_scanned" "$skill_md"
+  assert_not_contains "OSV is never skipped silently" "skipped silently" "$skill_md"
+  assert_contains "the report has a slot for an unchecked scan" '`<tool>: not checked (<reason>)`' "$skill_md"
+  assert_contains "the report has a trivy misconfigurations table" "### Trivy (Misconfigurations)" "$skill_md"
 
-  if ! command -v trivy >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: trivy or jq not installed; behavioural check not run"
+  if ! command -v jq >/dev/null 2>&1; then
+    echo "  SKIP: jq not installed; behavioural checks not run"
     return 0
   fi
-  cmd="$(grep -E '^trivy fs --scanners vuln,misconfig --format json --severity HIGH,CRITICAL --ignore-unfixed \. 2>/dev/null \| jq ' \
-    skills/security-scanner/SKILL.md | head -1)"
-  assert_contains "found the documented trivy fs command" "| jq '" "$cmd"
-  q="${cmd#*| jq \'}"; q="${q%\'}"
-  tmp="$(mktemp -d "${TMPDIR:-/tmp}/acs-trivy.XXXXXX")" || return 1
-  mkdir -p "${tmp}/empty" "${tmp}/lock" "${tmp}/docker" "${tmp}/cache"
+  _SS_TMP="$(mktemp -d "${TMPDIR:-/tmp}/acs-depscan.XXXXXX")" || return 1
+  trap 'rm -rf "${_SS_TMP}"' EXIT
+  mkdir -p "${_SS_TMP}/bin" "${_SS_TMP}/fx" "${_SS_TMP}/cwd"
+  printf '#!/bin/sh\n[ -f "$STUB_OUT" ] && cat "$STUB_OUT"\nexit "$STUB_RC"\n' > "${_SS_TMP}/bin/trivy"
+  cp "${_SS_TMP}/bin/trivy" "${_SS_TMP}/bin/osv-scanner"
+  chmod +x "${_SS_TMP}/bin/trivy" "${_SS_TMP}/bin/osv-scanner"
+  fs="${_SS_TMP}/fs.sh"; cfg="${_SS_TMP}/cfg.sh"; osv="${_SS_TMP}/osv.sh"
+  _ss_block '**Dependency scan:**' > "$fs"
+  _ss_block '**If Dockerfile exists' > "$cfg"
+  _ss_block '**Scan (recursive directory mode):**' > "$osv"
+  for f in "$fs" "$cfg" "$osv"; do
+    n="$(grep -c . "$f")"
+    case "$n" in [0-4]) FAIL=$((FAIL + 1)); ERRORS="${ERRORS}\n  FAIL: extracted $(basename "$f") has ${n} lines" ;; *) PASS=$((PASS + 1)) ;; esac
+  done
+  printf '%s' '{"Results":[{"Target":"package-lock.json","Class":"lang-pkgs"}]}' > "${_SS_TMP}/fx/lock.json"
+  printf '%s' '{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[{"ID":"DS-0002","Severity":"HIGH","Title":"root"}]}]}' > "${_SS_TMP}/fx/docker.json"
+  { cat "${_SS_TMP}/fx/lock.json"; printf ' BROKEN'; } > "${_SS_TMP}/fx/lock-garbage.json"
+  printf '%s' '{"Results":42}' > "${_SS_TMP}/fx/bad-shape.json"
+  : > "${_SS_TMP}/fx/empty.json"
+  printf '%s' '{"results":[]}' > "${_SS_TMP}/fx/osv-clean.json"
+  printf '%s' '{"results":[{"packages":[{"package":{"name":"lodash","ecosystem":"npm","version":"4.17.4"},"vulnerabilities":[{"id":"GHSA-x","aliases":["CVE-1"],"summary":"s"}]}]}]}' > "${_SS_TMP}/fx/osv-vuln.json"
+  printf '%s' 'null' > "${_SS_TMP}/fx/null.json"
+  printf '%s' '{"results":42}' > "${_SS_TMP}/fx/osv-bad.json"
+
+  shells="bash"; command -v zsh >/dev/null 2>&1 && shells="bash zsh"
+  for sh in $shells; do
+    out="$(_ss_run "$sh" "$fs" "${_SS_TMP}/cwd" "${_SS_TMP}/fx/lock.json" 0)"
+    assert_contains "${sh}: trivy fs report lists its dependency target" '"package-lock.json"' "$out"
+    assert_not_contains "${sh}: trivy fs report is not could-not-check" "COULD NOT CHECK" "$out"
+    out="$(_ss_run "$sh" "$fs" "${_SS_TMP}/cwd" "${_SS_TMP}/fx/docker.json" 0)"
+    assert_contains "${sh}: trivy fs counts a Dockerfile misconfiguration" '"misconfig_count": 1' "$out"
+    for f in "lock.json 1 trivy-exit-1" "lock-garbage.json 0 report-then-garbage" "bad-shape.json 0 Results-not-array" "empty.json 0 no-output"; do
+      set -- $f
+      out="$(_ss_run "$sh" "$fs" "${_SS_TMP}/cwd" "${_SS_TMP}/fx/$1" "$2")"
+      assert_contains "${sh}: trivy fs ${3} reads COULD NOT CHECK" "trivy fs: COULD NOT CHECK" "$out"
+      assert_not_contains "${sh}: trivy fs ${3} prints no projection" "dep_targets" "$out"
+    done
+    out="$(_ss_run "$sh" "$cfg" "${_SS_TMP}/cwd" "${_SS_TMP}/fx/docker.json" 0)"
+    assert_contains "${sh}: trivy config report lists its target" '"Dockerfile"' "$out"
+    out="$(_ss_run "$sh" "$cfg" "${_SS_TMP}/cwd" "${_SS_TMP}/fx/docker.json" 1)"
+    assert_contains "${sh}: trivy config exit 1 reads COULD NOT CHECK" "trivy config: COULD NOT CHECK" "$out"
+    out="$(_ss_run "$sh" "$osv" "${_SS_TMP}/cwd" "${_SS_TMP}/fx/osv-clean.json" 0)"
+    assert_contains "${sh}: osv exit 0 is a pass" '"exit": 0' "$out"
+    assert_not_contains "${sh}: osv exit 0 is not could-not-check" "COULD NOT CHECK" "$out"
+    out="$(_ss_run "$sh" "$osv" "${_SS_TMP}/cwd" "${_SS_TMP}/fx/osv-vuln.json" 1)"
+    assert_contains "${sh}: osv exit 1 reports its finding" '"count": 1' "$out"
+    for f in "osv-clean.json 128 no-packages" "osv-clean.json 127 general-error" "null.json 0 null-report" "osv-bad.json 0 results-not-array" "empty.json 0 no-output"; do
+      set -- $f
+      out="$(_ss_run "$sh" "$osv" "${_SS_TMP}/cwd" "${_SS_TMP}/fx/$1" "$2")"
+      assert_contains "${sh}: osv ${3} reads COULD NOT CHECK" "osv-scanner: COULD NOT CHECK" "$out"
+      assert_not_contains "${sh}: osv ${3} prints no pass" '"exit": 0' "$out"
+    done
+  done
+
+  local real; real="$(command -v trivy || true)"
+  if [ -z "$real" ]; then
+    echo "  SKIP: trivy not installed; real-output check not run"
+    return 0
+  fi
+  # The documented block runs unchanged; a shim adds a private scan cache and
+  # reuses the vulnerability DB and checks bundle from trivy's default cache,
+  # read-only. Without a cached DB trivy fails, which the block reports as
+  # COULD NOT CHECK: that is a skip, not a pass.
+  local default_cache d
+  default_cache="$("$real" fs --help 2>/dev/null | sed -n 's/.*--cache-dir .*(default "\(.*\)").*/\1/p' | head -1)"
+  mkdir -p "${_SS_TMP}/real/bin" "${_SS_TMP}/real/cache" "${_SS_TMP}/real/empty" "${_SS_TMP}/real/lock" "${_SS_TMP}/real/docker"
+  [ -n "$default_cache" ] && [ -d "${default_cache}/db" ] && ln -s "${default_cache}/db" "${_SS_TMP}/real/cache/db"
+  [ -n "$default_cache" ] && [ -d "${default_cache}/policy" ] && ln -s "${default_cache}/policy" "${_SS_TMP}/real/cache/policy"
+  printf '#!/bin/sh\nsub="$1"; shift\nexec "%s" "$sub" --cache-dir "%s" --skip-db-update --skip-check-update "$@"\n' \
+    "$real" "${_SS_TMP}/real/cache" > "${_SS_TMP}/real/bin/trivy"
+  chmod +x "${_SS_TMP}/real/bin/trivy"
   printf '%s' '{"name":"x","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"x","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}},"node_modules/left-pad":{"version":"1.3.0"}}}' \
-    > "${tmp}/lock/package-lock.json"
-  printf 'FROM ubuntu:latest\nUSER root\n' > "${tmp}/docker/Dockerfile"
-  # Reuse the vulnerability DB and checks bundle already in trivy's default
-  # cache, read-only (no update flags below), while its scan cache stays in $tmp.
-  local default_cache
-  default_cache="$(trivy fs --help 2>/dev/null | sed -n 's/.*--cache-dir .*(default "\(.*\)").*/\1/p' | head -1)"
-  [ -n "$default_cache" ] && [ -d "${default_cache}/db" ] && ln -s "${default_cache}/db" "${tmp}/cache/db"
-  [ -n "$default_cache" ] && [ -d "${default_cache}/policy" ] && ln -s "${default_cache}/policy" "${tmp}/cache/policy"
+    > "${_SS_TMP}/real/lock/package-lock.json"
+  printf 'FROM ubuntu:latest\nUSER root\n' > "${_SS_TMP}/real/docker/Dockerfile"
   for d in empty lock docker; do
-    # The documented flags, plus a private cache and no DB download. Without a
-    # cached DB trivy prints nothing: that is a skip, but a projection that
-    # fails on trivy's real output is a failure.
-    raw="$(trivy fs --cache-dir "${tmp}/cache" --skip-db-update --skip-check-update --scanners vuln,misconfig --format json \
-      --severity HIGH,CRITICAL --ignore-unfixed "${tmp}/${d}" 2>/dev/null)" || true
-    if [ -z "$raw" ]; then
-      echo "  SKIP: trivy produced no output for ${d} (no cached DB?); behavioural check not run"
-      continue
-    fi
-    if ! out="$(printf '%s' "$raw" | jq -c "${q} | {dep_targets, count, misconfig_count}")"; then
-      FAIL=$((FAIL + 1))
-      ERRORS="${ERRORS}\n  FAIL: documented trivy fs projection fails on real trivy output (${d})"
-      continue
-    fi
+    out="$( cd "${_SS_TMP}/real/${d}" && PATH="${_SS_TMP}/real/bin:${PATH}" bash "$fs" 2>&1 )"
+    case "$out" in
+      *"COULD NOT CHECK"*) echo "  SKIP: real trivy could not scan ${d} here (no cached DB?)"; continue ;;
+    esac
+    out="$(printf '%s' "$out" | jq -c '{dep_targets, count, misconfig_count}' 2>/dev/null)"
     case "$d" in
-      empty)  assert_contains "an empty directory reads as nothing scanned" \
+      empty)  assert_contains "real trivy: an empty directory reads as nothing scanned" \
                 '{"dep_targets":[],"count":0,"misconfig_count":0}' "$out" ;;
-      lock)   assert_contains "a lockfile is a scanned dependency target" \
+      lock)   assert_contains "real trivy: a lockfile is a scanned dependency target" \
                 '"dep_targets":["package-lock.json"]' "$out" ;;
-      docker) assert_contains "a Dockerfile alone scans no dependencies" '"dep_targets":[]' "$out"
-              case "$(printf '%s' "$out" | jq -r '.misconfig_count')" in
+      docker) assert_contains "real trivy: a Dockerfile alone scans no dependencies" '"dep_targets":[]' "$out"
+              case "$(printf '%s' "$out" | jq -r '.misconfig_count' 2>/dev/null)" in
                 ''|null|0|*[!0-9]*)
                   FAIL=$((FAIL + 1))
-                  ERRORS="${ERRORS}\n  FAIL: a Dockerfile's HIGH misconfigurations are counted\n    got: ${out}" ;;
+                  ERRORS="${ERRORS}\n  FAIL: real trivy: a Dockerfile's HIGH misconfigurations are counted\n    got: ${out}" ;;
                 *) PASS=$((PASS + 1)) ;;
               esac ;;
     esac
   done
-  rm -rf "$tmp"
 }
 
 # ══════════════════════════════════════════════════════════════════

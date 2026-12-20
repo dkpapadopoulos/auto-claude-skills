@@ -40,7 +40,8 @@ cat > "${T}/bin/axe" <<'EOF'
 #!/bin/sh
 : > "${AXE_CALLED}"
 [ -f "${AXE_FIXTURE}" ] && cat "${AXE_FIXTURE}"
-exit "${AXE_RC:-0}"
+[ -n "${AXE_STDERR:-}" ] && printf '%s\n' "${AXE_STDERR}" >&2
+exit "${STUB_AXE_RC:-0}"
 EOF
 cat > "${T}/bin/curl" <<'EOF'
 #!/bin/sh
@@ -58,12 +59,16 @@ printf '%s' '<html><body>Internal Server Error</body></html>' > "${T}/fx/malform
 printf '%s' '[{"url":"http://localhost:3000/","passes":[{"id":"x"}]}]' > "${T}/fx/missing-key.json"
 printf '%s' '[{"url":"http://localhost:3000/","passes":[],"violations":[],"incomplete":[],"inapplicable":[]}]' > "${T}/fx/rule-less.json"
 printf '%s' '[]' > "${T}/fx/empty-array.json"
+# Two reports in one stream: jq without -s would accept the first.
+cat "${T}/fx/clean.json" "${T}/fx/findings.json" > "${T}/fx/two-reports.json"
+# A valid report followed by garbage: jq prints the report before it errors.
+{ cat "${T}/fx/clean.json"; printf ' BROKEN'; } > "${T}/fx/trailing-garbage.json"
 
 # _run <shell> <fixture> <http-code> <axe-rc> → output in ${T}/out, call marker in ${T}/called
 _run() {
     rm -f "${T}/called"
     ( cd "${T}/cwd" && PATH="${T}/bin:${PATH}" PORT=3000 AXE_FIXTURE="${T}/fx/$2" \
-        CURL_CODE="$3" AXE_RC="$4" AXE_CALLED="${T}/called" CURL_ARGS="${T}/curl-args" \
+        CURL_CODE="$3" STUB_AXE_RC="$4" AXE_CALLED="${T}/called" CURL_ARGS="${T}/curl-args" \
         "$1" "${T}/snippet.sh" ) > "${T}/out" 2>&1
 }
 
@@ -102,7 +107,16 @@ for _sh in ${_shells}; do
     _case "${_sh}" "empty result array"     empty-array.json    200  0  cnc      yes
     _case "${_sh}" "HTTP 500 error page"    clean.json          500  0  cnc      no
     _case "${_sh}" "dev server unreachable" clean.json          000  0  cnc      no
-    _case "${_sh}" "non-zero exit, valid report" clean.json     200  2  clean    yes
+    # axe exits 0 unless given --exit, so a non-zero exit is a failed run even with a report.
+    _case "${_sh}" "non-zero exit, valid report" clean.json     200  2  cnc      yes
+    _case "${_sh}" "two reports in one stream" two-reports.json 200  0  cnc      yes
+    _case "${_sh}" "report then garbage"   trailing-garbage.json 200  0  cnc      yes
+    # A failed run shows axe's own words (a chromedriver mismatch prints its fix).
+    ( cd "${T}/cwd" && PATH="${T}/bin:${PATH}" PORT=3000 AXE_FIXTURE="${T}/fx/empty.json" CURL_CODE=200 \
+        STUB_AXE_RC=2 AXE_STDERR="session not created: ChromeDriver only supports Chrome version 140" \
+        AXE_CALLED="${T}/called" CURL_ARGS="${T}/curl-args" "${_sh}" "${T}/snippet.sh" ) > "${T}/out" 2>&1
+    assert_contains "${_sh}: a failed run shows axe's error" "ChromeDriver only supports" "$(cat "${T}/out")"
+    assert_contains "${_sh}: a failed run names axe's exit" "axe exit 2" "$(cat "${T}/out")"
     # A root that redirects (to /login, /en) is judged by where it lands, as axe's browser does.
     assert_contains "${_sh}: the HTTP probe follows redirects" "-sL" "$(cat "${T}/curl-args" 2>/dev/null)"
     assert_contains "${_sh}: the HTTP probe has a time limit" "--max-time" "$(cat "${T}/curl-args" 2>/dev/null)"
@@ -112,7 +126,7 @@ for _sh in ${_shells}; do
     ( cd "${T}/cwd" && PATH="${T}/bin-noaxe:/usr/bin:/bin" PORT=3000 CURL_CODE=200 \
         CURL_ARGS="${T}/curl-args" "${_shpath}" "${T}/snippet.sh" ) > "${T}/out" 2>&1
     assert_contains "${_sh}: no axe installed says the overlay skipped" \
-        "axe: not installed; a11y overlay skipped" "$(cat "${T}/out")"
+        "axe: not installed; a11y not checked (overlay skipped)" "$(cat "${T}/out")"
     assert_not_contains "${_sh}: no axe installed never reads clean" '"clean"' "$(cat "${T}/out")"
 done
 

@@ -40,6 +40,11 @@ _uninstall_all; _write_verdict
 out="$(run_guard)"
 assert_contains "uninstalled backbone still denies"        '"deny"' "${out:-<empty>}"
 assert_contains "deny message offers the achievable /setup" '/setup' "${out:-}"
+# /setup is user-only (disable-model-invocation in commands/setup.md), so the
+# agent cannot run it: the remedy it can take is asking the user, and it names
+# the namespaced command, since other plugins ship a `setup` too.
+assert_contains "deny message tells the agent to ask the user" \
+    'ask the user to run /setup (/auto-claude-skills:setup)' "${out:-}"
 
 # (2) Backbone installed but unrun: deny with the normal remedy, NO /setup hint.
 _install requesting-code-review verification-before-completion

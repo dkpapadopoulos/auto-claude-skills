@@ -21,8 +21,17 @@ for _f in "${PROJECT_ROOT}"/commands/*.md; do
     _name="$(basename "${_f}")"
     # The frontmatter: line 1 is `---`, up to the next `---`.
     _fm="$(awk 'NR==1 && $0!="---"{exit} NR>1 && $0=="---"{exit} NR>1{print}' "${_f}")"
-    assert_contains "${_name}: has frontmatter with a description" "description:" "${_fm}"
-    assert_contains "${_name}: is user-only" "disable-model-invocation: true" "${_fm}"
+    # Whole-line matches: a commented `# disable-model-invocation: true` sets nothing.
+    if printf '%s\n' "${_fm}" | grep -q '^description: '; then
+        _record_pass "${_name}: has frontmatter with a description"
+    else
+        _record_fail "${_name}: has frontmatter with a description" "no top-level description: line"
+    fi
+    if printf '%s\n' "${_fm}" | grep -qx 'disable-model-invocation: true'; then
+        _record_pass "${_name}: is user-only"
+    else
+        _record_fail "${_name}: is user-only" "no top-level 'disable-model-invocation: true' line"
+    fi
 done
 if [ "${_n}" -ge 3 ]; then
     _record_pass "commands/ holds at least the three known commands (${_n})"
