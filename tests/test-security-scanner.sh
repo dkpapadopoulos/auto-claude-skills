@@ -349,6 +349,9 @@ test_dependency_scans_report_what_they_scanned() {
   # A repo's trivy.yaml or TRIVY_EXIT_CODE would otherwise turn findings into exit 1.
   assert_contains "trivy fs overrides a repo's exit-code setting" "trivy fs --exit-code 0 " "$ref"
   assert_contains "trivy config overrides a repo's exit-code setting" "trivy config --exit-code 0 " "$ref"
+  # Without --all-vulns, uncalled Go vulnerabilities exit 0 while the JSON lists
+  # them, so the exit/count agreement check would hide real findings.
+  assert_contains "osv counts every listed vulnerability in its exit code" "osv-scanner scan -r --all-vulns " "$ref"
 
   if ! command -v jq >/dev/null 2>&1; then
     echo "  SKIP: jq not installed; behavioural checks not run"
@@ -356,7 +359,7 @@ test_dependency_scans_report_what_they_scanned() {
   fi
   _SS_TMP="$(mktemp -d "${TMPDIR:-/tmp}/acs-depscan.XXXXXX")" || return 1
   mkdir -p "${_SS_TMP}/bin" "${_SS_TMP}/fx" "${_SS_TMP}/cwd"
-  printf '#!/bin/sh\n[ -f "$STUB_OUT" ] && cat "$STUB_OUT"\nexit "$STUB_RC"\n' > "${_SS_TMP}/bin/trivy"
+  printf '#!/bin/sh\n[ -f "${STUB_ERR:-}" ] && cat "$STUB_ERR" >&2\n[ -f "$STUB_OUT" ] && cat "$STUB_OUT"\nexit "$STUB_RC"\n' > "${_SS_TMP}/bin/trivy"
   cp "${_SS_TMP}/bin/trivy" "${_SS_TMP}/bin/osv-scanner"
   chmod +x "${_SS_TMP}/bin/trivy" "${_SS_TMP}/bin/osv-scanner"
   fs="${_SS_TMP}/fs.sh"; cfg="${_SS_TMP}/cfg.sh"; osv="${_SS_TMP}/osv.sh"
@@ -377,6 +380,10 @@ test_dependency_scans_report_what_they_scanned() {
   printf '%s' '{"Results":false}' > "$x/results-false.json"
   printf '%s' '{"Results":[42]}' > "$x/results-elem-42.json"
   printf '%s' '{"Results":[]}' > "$x/results-empty.json"
+  printf '%s' '{"Results":[null]}' > "$x/results-elem-null.json"
+  printf '%s' '{"Results":[{"Class":"lang-pkgs"}]}' > "$x/results-no-target.json"
+  printf '%s' '{"Results":[{"Target":"package-lock.json","Class":"lang-pkgs","Vulnerabilities":false}]}' > "$x/vulns-false.json"
+  printf '%s' '{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":{"a":1}}]}' > "$x/misconf-object.json"
   printf '%s' '{"SchemaVersion":2,"ArtifactName":"."}' > "$x/no-results.json"
   : > "$x/empty.json"
   printf '%s' '{"results":[]}' > "$x/osv-clean.json"
@@ -388,6 +395,9 @@ test_dependency_scans_report_what_they_scanned() {
   printf '%s' '{"results":false}' > "$x/osv-results-false.json"
   printf '%s' '{"results":[{"packages":42}]}' > "$x/osv-packages-42.json"
   printf '%s' '{"results":[{"packages":[42]}]}' > "$x/osv-package-elem-42.json"
+  printf '%s' '{"results":[{"packages":false}]}' > "$x/osv-packages-false.json"
+  printf '%s' '{"results":[{"packages":[{"package":{"name":"a"},"vulnerabilities":false}]}]}' > "$x/osv-vulns-false.json"
+  printf 'INFO one\nINFO two\nINFO three\nINFO four\nINFO five\nINFO six\nFATAL db download failed\n' > "$x/trivy-stderr.txt"
 
   shells="bash"; command -v zsh >/dev/null 2>&1 && shells="bash zsh"
   for sh in $shells; do
@@ -410,10 +420,18 @@ two-reports.json 0 two-reports
 results-42.json 0 Results-not-array
 results-false.json 0 Results-false
 results-elem-42.json 0 Results-element-not-object
+results-elem-null.json 0 Results-element-null
+results-no-target.json 0 Results-element-without-Target
+vulns-false.json 0 Vulnerabilities-false
+misconf-object.json 0 Misconfigurations-object
 results-empty.json 0 no-targets
 no-results.json 0 no-Results-key
 empty.json 0 no-output
 CASES
+    # A failed run names its cause even behind more than five INFO lines.
+    out="$( cd "${_SS_TMP}/cwd" && PATH="${_SS_TMP}/bin:${PATH}" STUB_OUT="$x/lock.json" STUB_RC=1 \
+      STUB_ERR="$x/trivy-stderr.txt" "$sh" "$fs" 2>&1 )"
+    assert_contains "${sh}: trivy fs failure shows trivy's FATAL line" "FATAL db download failed" "$out"
     # trivy config
     out="$(_ss_run "$sh" "$cfg" "${_SS_TMP}/cwd" "$x/docker.json" 0)"
     assert_contains "${sh}: trivy config report lists its target" '"Dockerfile"' "$out"
@@ -426,6 +444,8 @@ docker.json 1 trivy-exit-1
 lock-garbage.json 0 report-then-garbage
 results-42.json 0 Results-not-array
 results-elem-42.json 0 Results-element-not-object
+results-elem-null.json 0 Results-element-null
+misconf-object.json 0 Misconfigurations-object
 results-empty.json 0 no-targets
 no-results.json 0 no-Results-key
 empty.json 0 no-output
@@ -451,6 +471,8 @@ osv-results-42.json 0 results-not-array
 osv-results-false.json 0 results-false
 osv-packages-42.json 0 packages-not-array
 osv-package-elem-42.json 0 package-element-not-object
+osv-packages-false.json 0 packages-false
+osv-vulns-false.json 0 vulnerabilities-false
 empty.json 0 no-output
 CASES
   done
@@ -468,7 +490,8 @@ CASES
   mkdir -p "$r/bin" "$r/cache" "$r/empty" "$r/lock" "$r/docker"
   [ -n "$default_cache" ] && [ -d "${default_cache}/db" ] && ln -s "${default_cache}/db" "$r/cache/db"
   [ -n "$default_cache" ] && [ -d "${default_cache}/policy" ] && ln -s "${default_cache}/policy" "$r/cache/policy"
-  printf '#!/bin/sh\nsub="$1"; shift\nexec "%s" "$sub" --cache-dir "%s" --skip-db-update --skip-check-update "$@"\n' \
+  # trivy config rejects --skip-db-update (it uses no vulnerability DB), so only fs gets it.
+  printf '#!/bin/sh\nsub="$1"; shift\ndb=""; [ "$sub" = fs ] && db="--skip-db-update"\nexec "%s" "$sub" --cache-dir "%s" $db --skip-check-update "$@"\n' \
     "$real" "$r/cache" > "$r/bin/trivy"
   chmod +x "$r/bin/trivy"
   printf '%s' '{"name":"x","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"x","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}},"node_modules/left-pad":{"version":"1.3.0"}}}' \
@@ -498,6 +521,15 @@ CASES
               esac ;;
     esac
   done
+  # The trivy config block, unchanged, against the same repo exit-code setting.
+  out="$( cd "$r/docker" && PATH="$r/bin:${PATH}" bash "$cfg" 2>&1 )"
+  assert_not_contains "real trivy config: a repo exit-code setting does not hide findings" "COULD NOT CHECK" "$out"
+  case "$(printf '%s' "$out" | jq -r '.misconfig_count' 2>/dev/null)" in
+    ''|null|0|*[!0-9]*)
+      FAIL=$((FAIL + 1))
+      ERRORS="${ERRORS}\n  FAIL: real trivy config: a root Dockerfile's misconfiguration is counted\n    got: ${out}" ;;
+    *) PASS=$((PASS + 1)) ;;
+  esac
   rm -rf "${_SS_TMP}"
 }
 

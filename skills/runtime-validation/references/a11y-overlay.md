@@ -27,8 +27,10 @@ if [ -n "$AXE_BIN" ]; then
   else
     echo "axe: COULD NOT CHECK (HTTP ${AXE_CODE:-none}, axe exit ${AXE_RC}); not a clean result"
     echo "  HTTP 000 from a dev server that compiles on first load: open the page once, then rerun."
-    echo "  axe's raw output (a diagnostic, not a result):"
-    { head -c 1000 "$AXE_JSON"; echo; head -c 1000 "$AXE_ERR"; } 2>/dev/null | head -n 10 | sed 's/^/    /'
+    if [ "$AXE_RC" != none ]; then
+      echo "  axe's raw output (a diagnostic, not a result):"
+      { head -c 1000 "$AXE_JSON"; echo; head -c 1000 "$AXE_ERR"; } 2>/dev/null | head -n 10 | sed 's/^/    /'
+    fi
   fi
   rm -f "$AXE_JSON" "$AXE_ERR"
 else
