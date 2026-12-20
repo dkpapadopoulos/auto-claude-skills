@@ -70,7 +70,7 @@ if [ "$OSV_OK" = 1 ] && jq -se 'length == 1 and (.[0] | type == "object" and (.r
      | .count = ([.results[].vulns[]] | length) | select((.exit == 1) == (.count > 0))' "$OSV_REPORT" 2>/dev/null)"; then
   printf '%s\n' "$OSV_OUT"
 else
-  echo "osv-scanner: COULD NOT CHECK (exit ${OSV_RC}; 128 means no packages found; an unknown --all-vulns means osv-scanner is older than 2.1.0)"
+  echo "osv-scanner: COULD NOT CHECK (exit ${OSV_RC}; 128 means no packages found; if the error below names --all-vulns, osv-scanner is older than 2.1.0)"
   head -n 5 "$OSV_ERR"
 fi; rm -f "$OSV_REPORT" "$OSV_ERR"
 ```
