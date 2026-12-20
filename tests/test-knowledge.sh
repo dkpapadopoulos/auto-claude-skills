@@ -217,22 +217,37 @@ test_hook_ab_fact_present_and_pinned() {
     assert_contains "#206: fact is indexed" "hook-ab-needs-real-checkout.md" \
         "$(cat "${PROJECT_ROOT}/.claude/knowledge/index.md")"
 
-    # The cited LINE must still contain the code it cites. knowledge-validate.sh
-    # checks only that the source FILE resolves, so a file:line citation rots
-    # silently as unrelated edits shift it -- this one already moved :346 -> :336.
-    local src line file
+    # The source must still hold the code it cites. knowledge-validate.sh checks
+    # only that the source FILE resolves, so a stale citation passes it. A
+    # file:line citation also broke on every unrelated edit above it (:346 ->
+    # :336 -> :417, and an added comment failed the whole suite), and the remedy
+    # is a human-gated knowledge edit. So the fact cites a code anchor, and this
+    # checks what the fact claims: the anchor is still in the file, and the line
+    # the body quotes is still there word for word. The anchor check is only a
+    # substring match; the quoted-line check is the one that pins the mechanism,
+    # so keep the backtick quote in the fact.
+    local src anchor file quoted
     src="$(sed -n 's/^source:[[:space:]]*//p' "${fact}" | head -1)"
-    file="${PROJECT_ROOT}/${src%%:*}"; line="${src##*:}"
-    if [ -f "${file}" ] && [ "${line}" != "${src}" ] && \
-       printf '%s' "${line}" | grep -qE '^[0-9]+$'; then
-        if sed -n "${line}p" "${file}" | grep -qF '_PLUGIN_ROOT='; then
-            _record_pass "#206: cited source line still holds the cited code"
+    file="${PROJECT_ROOT}/${src%%:*}"; anchor="${src#*:}"
+    if [ -f "${file}" ] && [ "${anchor}" != "${src}" ] && [ -n "${anchor}" ] && \
+       ! printf '%s' "${anchor}" | grep -qE '^[0-9,-]+$'; then
+        if grep -qF -- "${anchor}" "${file}"; then
+            _record_pass "#206: cited anchor is still in the source file"
         else
-            _record_fail "#206: cited source line still holds the cited code" \
-                "${src} no longer contains _PLUGIN_ROOT= — citation has drifted"
+            _record_fail "#206: cited anchor is still in the source file" \
+                "'${anchor}' not found in ${src%%:*} — citation has drifted"
         fi
     else
-        _record_fail "#206: source is a resolvable file:line" "got '${src}'"
+        _record_fail "#206: source is a resolvable file:anchor (not a line number)" \
+            "got '${src}'"
+    fi
+    # The body quotes the resolve line in backticks; it must still exist as-is.
+    quoted="$(grep -oE '`_PLUGIN_ROOT=[^`]+`' "${fact}" | head -1 | tr -d '`')"
+    if [ -n "${quoted}" ] && [ -f "${file}" ] && grep -qxF -- "${quoted}" "${file}"; then
+        _record_pass "#206: quoted resolve line still matches the source"
+    else
+        _record_fail "#206: quoted resolve line still matches the source" \
+            "quoted='${quoted}'"
     fi
 }
 test_hook_ab_fact_present_and_pinned

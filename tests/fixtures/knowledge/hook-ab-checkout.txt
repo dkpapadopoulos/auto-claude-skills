@@ -5,11 +5,12 @@
 #
 # --- DETERMINISTIC LEG (runs in the local suite; tests/test-knowledge.sh) ----
 # Asserted there, not here: the fact is present and indexed, carries the remedy
-# and the mechanism, and its cited source line STILL CONTAINS the code it cites.
-# The last one exists because scripts/knowledge-validate.sh checks only that the
-# source FILE resolves, never the line — and this fact's line has already moved
-# once (:346 -> :336), so an unpinned citation rots silently while validation
-# stays green.
+# and the mechanism, its cited code anchor is STILL IN the source file, and the
+# resolve line it quotes still matches the source word for word. These exist
+# because scripts/knowledge-validate.sh checks only that the source FILE
+# resolves, so an unpinned citation rots silently while validation stays green.
+# The fact once cited a line number; it moved :346 -> :336 -> :417 and broke the
+# suite on unrelated edits, so it now cites an anchor instead.
 #
 # --- BEHAVIORAL LEG (needs a live model run; NOT a merge precondition) -------
 # Same call as issue #204's behavioral leg: slow, nondeterministic, optional
