@@ -94,7 +94,7 @@ If trivy is available, scan for vulnerable dependencies and IaC misconfiguration
 
 **Dependency scan:**
 ```bash
-trivy fs --scanners vuln,misconfig --format json --severity HIGH,CRITICAL --ignore-unfixed . 2>/dev/null | jq '{targets: [.Results // [] | .[].Target], count: (.Results // [] | map(.Vulnerabilities // [] | length) | add // 0), results: [.Results // [] | .[].Vulnerabilities // [] | .[] | {pkg: .PkgName, installed: .InstalledVersion, fixed: .FixedVersion, severity: .Severity, cve: .VulnerabilityID, title: .Title}]}'
+trivy fs --scanners vuln,misconfig --format json --severity HIGH,CRITICAL --ignore-unfixed . 2>/dev/null | jq '{dep_targets: [.Results // [] | .[] | select(.Class == "lang-pkgs" or .Class == "os-pkgs") | .Target], misconfig_count: ([.Results // [] | .[].Misconfigurations // [] | .[]] | length), misconfigs: [.Results // [] | .[] | .Target as $t | .Misconfigurations // [] | .[] | {target: $t, id: .ID, severity: .Severity, title: .Title}], count: (.Results // [] | map(.Vulnerabilities // [] | length) | add // 0), results: [.Results // [] | .[].Vulnerabilities // [] | .[] | {pkg: .PkgName, installed: .InstalledVersion, fixed: .FixedVersion, severity: .Severity, cve: .VulnerabilityID, title: .Title}]}'
 ```
 
 **If Dockerfile exists, also scan the image config:**
@@ -102,7 +102,7 @@ trivy fs --scanners vuln,misconfig --format json --severity HIGH,CRITICAL --igno
 trivy config --format json --severity HIGH,CRITICAL . 2>/dev/null | jq '{targets: [.Results // [] | .[].Target], results: (.Results // [])}'
 ```
 
-`count: 0` is a pass only when `targets` is non-empty. No output at all (trivy failed; its errors are discarded) or `targets: []` (trivy found nothing it knows how to scan; measured on trivy 0.77.0, an empty directory returns no `Results` and so `count: 0`) means "could not check", never clean.
+The dependency `count: 0` is a pass only when `dep_targets` is non-empty: no output at all (trivy failed; its errors are discarded) or `dep_targets: []` means no dependencies were scanned, so "could not check", never clean (measured on trivy 0.77.0: an empty directory returns no `Results`, and a Dockerfile-only one returns only a `config` target). `misconfig_count` is reported on its own; above 0 is findings. For `trivy config`, `targets: []` likewise means could not check.
 
 ## Step 3.5: Run OSV-Scanner (Registry-Native Advisories)
 
@@ -128,10 +128,10 @@ chmod +x ~/.local/bin/osv-scanner
 **Scan (recursive directory mode):**
 
 ```bash
-osv-scanner scan -r --format=json . 2>/dev/null | jq '{packages_scanned: ([.results[]?.packages[]?] | length), count: ([.results[]?.packages[]?.vulnerabilities[]?] | length), results: [.results[]?.packages[]? | {pkg: .package.name, ecosystem: .package.ecosystem, version: .package.version, vulns: [.vulnerabilities[]? | {id: .id, aliases: .aliases, severity: (.database_specific.severity // (.severity[0].score | if . != null then "cvss_vector:\(.)" else null end) // "unknown"), summary: .summary}]}]}'
+OSV_REPORT="$(mktemp)"; osv-scanner scan -r --format=json . > "$OSV_REPORT" 2>/dev/null; OSV_RC=$?; jq --argjson rc "$OSV_RC" '{exit: $rc, count: ([.results[]?.packages[]?.vulnerabilities[]?] | length), results: [.results[]?.packages[]? | {pkg: .package.name, ecosystem: .package.ecosystem, version: .package.version, vulns: [.vulnerabilities[]? | {id: .id, aliases: .aliases, severity: (.database_specific.severity // (.severity[0].score | if . != null then "cvss_vector:\(.)" else null end) // "unknown"), summary: .summary}]}]}' "$OSV_REPORT"; rm -f "$OSV_REPORT"
 ```
 
-`count: 0` is a pass only when `packages_scanned` is above 0; no output or `packages_scanned: 0` means "could not check", never clean. (Read from the JSON shape the jq above already assumes; not measured, as no osv-scanner was installed when this was written.)
+Read the exit code, not the package list: without `--all-packages` the JSON lists only packages with findings, so a clean scan lists none. Per osv-scanner's documented return codes, `exit: 0` is a pass (packages found, none vulnerable), `exit: 1` is findings, and `exit: 128` (no packages found), any other code, or no output means "could not check", never clean.
 
 **De-duplicate against Trivy results.** Cross-check the `aliases` field: if a finding's `id` or any alias matches a CVE/GHSA already reported by Trivy in Step 3, treat as duplicate and surface only once. Label OSV-only findings (no Trivy counterpart) under the "Registry-native advisories" subsection of the report.
 

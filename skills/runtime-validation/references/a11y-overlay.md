@@ -13,7 +13,8 @@ if [ -n "$AXE_BIN" ]; then
   # error page, or an empty or malformed report is never read as clean.
   # --stdout prints the results as a JSON array, one entry per URL; errors go to stderr.
   AXE_URL="http://localhost:${PORT}/"; AXE_JSON="$(mktemp)"
-  AXE_CODE="$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 "$AXE_URL" 2>/dev/null)"
+  # -L: a root that redirects (to /login, /en) is judged by the page it lands on, as axe's browser does.
+  AXE_CODE="$(curl -sL -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 15 "$AXE_URL" 2>/dev/null)"
   case "$AXE_CODE" in 2??) "$AXE_BIN" --stdout "$AXE_URL" > "$AXE_JSON" 2>/dev/null ;; esac
   if jq -e 'type == "array" and length > 0 and (.[0].violations | type) == "array"
       and (.[0].passes | type) == "array"

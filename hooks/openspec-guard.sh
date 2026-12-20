@@ -241,7 +241,8 @@ _skill_available() {
 # the whole point of this gate) and instead APPENDS an achievable remedy to the
 # message when the demanded skill is genuinely absent on disk. Deleting the
 # superpowers plugin therefore only changes the wording, never the decision.
-_SETUP_HINT="The superpowers backbone appears not to be installed — run /setup to install it so these skills can run, or set ACSM_SKIP_PUSH_GATE=1 (human-only, at launch) to bypass."
+# /setup is user-only (disable-model-invocation), so the agent's remedy is to ask.
+_SETUP_HINT="The superpowers backbone appears not to be installed — ask the user to run /setup to install it so these skills can run, or to set ACSM_SKIP_PUSH_GATE=1 (human-only, at launch) to bypass."
 
 # _guard_load <path> — source a lib with this hook's fail-open ERR trap
 # DISARMED, then re-arm it. The ONE way this file may source anything (#192).
