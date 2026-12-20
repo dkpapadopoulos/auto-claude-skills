@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Scanners report "could not check" instead of reading as clean** (`skills/security-scanner/`, `skills/runtime-validation/`; openspec `scanner-could-not-check`). Each scan block now prints a result or `COULD NOT CHECK` with the scanner's own error lines, never both, and never a clean-looking result for a run that failed, scanned nothing, or printed a report it could not read.
+  - **trivy:** the exit status is kept (both pipes discarded it). `--exit-code 0` overrides a repo's `trivy.yaml` exit code, which otherwise hid findings. trivy fs reports `dependency_scan: clean | findings | NOT CHECKED (no dependency manifest found)`, and misconfigurations get their own count and table.
+  - **osv-scanner:** judged by its documented exit codes, not by a package list that lists only vulnerable packages. `--all-vulns` (osv-scanner 2.1.0 or later) stops uncalled or unimportant vulnerabilities exiting 0 while still listed.
+  - **axe:** runs only on an HTTP 2xx page, counts axe's exit code, and names the scanned URL.
+  - The blocks moved to `references/dependency-scans.md` and `references/a11y-overlay.md`. Reports write `<tool>: not checked (<reason>)`, never `0 findings`.
+- **`/setup`, `/investigate` and `/skill-explain` are user-only** (`disable-model-invocation: true`). The push gate's "backbone not installed" remedy now tells the agent to ask the user to run `/setup`.
 - **`deploy-gate` reads the test merge commit, and evidence there can only block** (#462, sixth slice; `skills/deploy-gate/scripts/reported-checks.sh`, `skills/deploy-gate/SKILL.md`; openspec `deploy-gate-merge-commit`). Before this, a PR whose head was green passed even when a required context failed on its test merge commit, which GitHub blocks on. Measured in a public scratch repository on github.com (ruleset, any source, loose mode): 7 of 18 cases that GitHub blocked read `passed` before this change.
   - **When:** only if a ruleset or classic protection requires a context. With none, nothing new is read.
   - **Read:** the merge commit GitHub exposes (`potentialMergeCommit`), by PR number through the resolved identity. Its second parent must be the head. Its pages are read by its SHA with the head's validator.

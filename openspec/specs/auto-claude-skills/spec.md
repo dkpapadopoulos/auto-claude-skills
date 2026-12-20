@@ -137,3 +137,10 @@ Every owned `skills/<name>/SKILL.md` MUST be at most 19,500 bytes, so the whole 
 - **WHEN** the same commit raises its recorded ceiling to 85,310 and its message states the reason
 - **THEN** the skill-size test passes, and the raise is visible in the diff and the commit message
 
+### Requirement: User-action commands are not model-invocable
+The commands `/setup`, `/investigate` and `/skill-explain` MUST carry `disable-model-invocation: true` in their frontmatter, and any push-gate remedy that names `/setup` MUST tell the agent to ask the user to run it.
+
+#### Scenario: backbone missing at push
+- **WHEN** the push gate denies because the superpowers backbone is not installed
+- **THEN** the deny text SHALL say to ask the user to run `/setup` (`/auto-claude-skills:setup`)
+
