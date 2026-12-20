@@ -223,7 +223,9 @@ test_hook_ab_fact_present_and_pinned() {
     # :336 -> :417, and an added comment failed the whole suite), and the remedy
     # is a human-gated knowledge edit. So the fact cites a code anchor, and this
     # checks what the fact claims: the anchor is still in the file, and the line
-    # the body quotes is still there word for word.
+    # the body quotes is still there word for word. The anchor check is only a
+    # substring match; the quoted-line check is the one that pins the mechanism,
+    # so keep the backtick quote in the fact.
     local src anchor file quoted
     src="$(sed -n 's/^source:[[:space:]]*//p' "${fact}" | head -1)"
     file="${PROJECT_ROOT}/${src%%:*}"; anchor="${src#*:}"
