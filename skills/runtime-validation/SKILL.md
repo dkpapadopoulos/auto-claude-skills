@@ -19,6 +19,7 @@ Situational detail lives in `references/` in this skill's base directory. Read e
 
 | File | Read it |
 |---|---|
+| `references/a11y-overlay.md` | Step 3, before running the axe a11y overlay (axe was detected) |
 | `references/perf-overlay.md` | Step 3, before running the Lighthouse perf overlay (a Lighthouse CLI was detected and a dev-server URL found) |
 | `references/visual-regression-overlay.md` | Step 3, before running the visual-regression overlay (Playwright is available) |
 | `references/report-template.md` | Step 4, before writing the `## Validation Report` (every run) |
@@ -164,26 +165,10 @@ EOTEST
 npx playwright test "${VALIDATION_TMPDIR}/smoke.spec.ts" --reporter=json
 ```
 
-**axe-core a11y overlay** (runs alongside browser path when axe is detected):
-
-```bash
-# Self-gate: a global axe or node_modules/.bin/axe, run directly, never npx,
-# which would download whatever version npm serves when it is not installed.
-# The -x check drops a shell alias, which zsh's `command -v` prints instead of a path.
-AXE_BIN="$(command -v axe 2>/dev/null)"; [ -x "$AXE_BIN" ] || AXE_BIN=""
-[ -n "$AXE_BIN" ] || { [ -x node_modules/.bin/axe ] && AXE_BIN=node_modules/.bin/axe; }
-if [ -n "$AXE_BIN" ]; then
-  # --stdout prints the results as a JSON array, one entry per URL; errors go to stderr.
-  "$AXE_BIN" --stdout "http://localhost:${PORT}/" | jq '{violations: [.[0].violations[] | {id, impact, description, nodes: [.nodes[] | .target]}]}'
-else
-  echo "axe: not installed; a11y overlay skipped"
-fi
-
-# Capture screenshots with a11y annotations
-npx playwright screenshot --full-page "http://localhost:${PORT}/" "tests/artifacts/validation/a11y-screenshot.png" 2>/dev/null
-```
+**axe-core a11y overlay** (runs alongside the browser path when axe is detected): read `references/a11y-overlay.md` and run its script. It self-gates on an installed axe (never an npx download), scans only a page that answers HTTP 2xx, and prints one of three outcomes: `findings`, `clean`, or `axe: COULD NOT CHECK`.
 
 Check for AA contrast, ARIA landmarks, keyboard navigation, form labels, and alt text.
+Report `axe: COULD NOT CHECK` as an unchecked a11y result, never as a pass; a rescan that prints it does not verify a fix.
 
 **Lighthouse perf overlay** (runs alongside the browser path when a Lighthouse-family
 tool was detected AND the port probe found a dev-server URL). **Report-only:** perf

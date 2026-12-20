@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "discovery_path": null,
+  "design_path": "",
+  "plan_path": "",
+  "spec_path": "",
+  "sp_plan_path": "",
+  "sp_spec_path": "",
+  "change_slug": "scanner-could-not-check",
+  "capability_slug": "security-scanner",
+  "source_branch": "fix/scanner-could-not-check",
+  "base_commit": "0c702bce3fcbede7b2640f32803e21dfe8665d6b",
+  "openspec_surface": "openspec-core",
+  "archived_at": "2026-12-20T15:04:43Z"
+}

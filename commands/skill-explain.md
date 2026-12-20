@@ -1,3 +1,8 @@
+---
+description: Show how the routing engine scores and selects skills for a given prompt
+disable-model-invocation: true
+---
+
 # Skill Explain
 
 Show how the routing engine scores and selects skills for a given prompt.

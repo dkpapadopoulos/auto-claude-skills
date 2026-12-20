@@ -24,6 +24,7 @@ Read at SKILL.md Step 4 before writing the `## Validation Report`, on every run.
 | process input.json | eval-pack | FAIL | exit 1, "missing field" error |
 
 ### A11y Results (axe-core) — N checks
+<!-- If the overlay printed `axe: COULD NOT CHECK`, write that line and its HTTP code here instead of the table, and list a11y under Coverage Gaps; never "0 checks". -->
 | Check | Severity | Element | Issue |
 |-------|----------|---------|-------|
 | color-contrast | serious | .btn-primary | Contrast ratio 3.2:1 < 4.5:1 (AA) |

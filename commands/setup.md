@@ -1,3 +1,8 @@
+---
+description: "Configure auto-claude-skills: install recommended companion plugins, enable agent teams, and download external skills"
+disable-model-invocation: true
+---
+
 # Setup
 
 Configure auto-claude-skills: install recommended companion plugins, enable agent teams, and download external skills.

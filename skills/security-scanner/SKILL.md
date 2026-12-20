@@ -92,15 +92,9 @@ SAST_BIN="$(command -v opengrep || command -v semgrep || true)"
 
 If trivy is available, scan for vulnerable dependencies and IaC misconfigurations.
 
-**Dependency scan:**
-```bash
-trivy fs --scanners vuln,misconfig --format json --severity HIGH,CRITICAL --ignore-unfixed . 2>/dev/null | jq '{count: (.Results // [] | map(.Vulnerabilities // [] | length) | add // 0), results: [.Results // [] | .[].Vulnerabilities // [] | .[] | {pkg: .PkgName, installed: .InstalledVersion, fixed: .FixedVersion, severity: .Severity, cve: .VulnerabilityID, title: .Title}]}'
-```
+Read `references/dependency-scans.md` and run its **trivy fs** block; when a Dockerfile exists, also its **trivy config** block.
 
-**If Dockerfile exists, also scan the image config:**
-```bash
-trivy config --format json --severity HIGH,CRITICAL . 2>/dev/null | jq '.Results // []'
-```
+Each prints a projection or `COULD NOT CHECK` (with trivy's first stderr lines), never both, and `COULD NOT CHECK` is never clean. trivy fs reports `dependency_scan`: `clean`, `findings`, or `NOT CHECKED (no dependency manifest found)` (trivy 0.77.0: a Dockerfile-only directory has only a `config` target; an empty one, no targets at all, which is COULD NOT CHECK). Report a NOT CHECKED dependency scan as not checked. `misconfig_count` above 0 is findings.
 
 ## Step 3.5: Run OSV-Scanner (Registry-Native Advisories)
 
@@ -123,15 +117,13 @@ chmod +x ~/.local/bin/osv-scanner
 
 (Linux: replace `darwin_arm64` with `linux_amd64`. macOS Intel: `darwin_amd64`.)
 
-**Scan (recursive directory mode):**
+**Scan:** read `references/dependency-scans.md` and run its **osv-scanner** block. It needs osv-scanner 2.1.0 or later (for `--all-vulns`); an older one rejects the flag, so every run reads `COULD NOT CHECK` until it is upgraded.
 
-```bash
-osv-scanner scan -r --format=json . 2>/dev/null | jq '{count: ([.results[]?.packages[]?.vulnerabilities[]?] | length), results: [.results[]?.packages[]? | {pkg: .package.name, ecosystem: .package.ecosystem, version: .package.version, vulns: [.vulnerabilities[]? | {id: .id, aliases: .aliases, severity: (.database_specific.severity // (.severity[0].score | if . != null then "cvss_vector:\(.)" else null end) // "unknown"), summary: .summary}]}]}'
-```
+Read the exit code, not the package list: without `--all-packages` the JSON lists only packages with findings, so a clean scan lists none. Per osv-scanner's documented return codes, `exit: 0` is a pass (packages found, none vulnerable) and `exit: 1` is findings; the block prints `COULD NOT CHECK`, never clean, for exit 128 (no packages found), any other code, a report it cannot read, or an exit code that disagrees with the findings. With `--all-vulns`, findings include vulnerabilities osv-scanner would otherwise hide as uncalled (Go call analysis, by default) or unimportant (some distro advisories); the projection does not mark which.
 
 **De-duplicate against Trivy results.** Cross-check the `aliases` field: if a finding's `id` or any alias matches a CVE/GHSA already reported by Trivy in Step 3, treat as duplicate and surface only once. Label OSV-only findings (no Trivy counterpart) under the "Registry-native advisories" subsection of the report.
 
-If `osv-scanner` is not available, this step is skipped silently — no impact on Steps 4-6.
+If `osv-scanner` is not available, skip this step and list OSV under what was not scanned in Step 6; Steps 4-6 are otherwise unaffected.
 
 ## Step 3.6: Dependency Provenance (Slopsquatting / Hallucinated Packages)
 
@@ -187,6 +179,10 @@ Present findings as a structured table:
 | Severity | Package | Installed | Fixed | CVE | Title |
 |----------|---------|-----------|-------|-----|-------|
 
+### Trivy (Misconfigurations) — N findings
+| Severity | Target | ID | Title |
+|----------|--------|----|-------|
+
 ### OSV-Scanner (Registry-native advisories) — N findings
 | Severity | Package | Ecosystem | Version | Advisory ID | Aliases | Summary |
 |----------|---------|-----------|---------|-------------|---------|---------|
@@ -199,6 +195,8 @@ Present findings as a structured table:
 | Package | Ecosystem | Resolved? | Red flag | Action |
 |---------|-----------|-----------|----------|--------|
 ```
+
+For a scanner that printed `COULD NOT CHECK`, or scanned no targets, write `<tool>: not checked (<reason>)` under its heading in place of the table; never `0 findings`.
 
 **Fix priority:** CRITICAL > HIGH > ERROR > WARNING
 
@@ -215,7 +213,7 @@ After fixing, present a final summary:
 - Total findings by tool and severity
 - What was fixed (with file:line references)
 - What needs human review (and why — e.g., business logic dependency, false positive candidate)
-- What was NOT scanned (tools not installed) with install recommendations
+- What was NOT scanned: tools not installed, and any scan that could not check (with its reason), with install recommendations
 
 ## Ignore Files
 

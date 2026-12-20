@@ -40,13 +40,18 @@ assert_contains "rv: a11y checks documented" "axe" "$RV_CONTENT"
 # `npx @axe-core/cli` downloads whatever npm serves when the package is not
 # installed; the overlay runs only an installed axe, as Lighthouse's does.
 assert_not_contains "rv: axe never runs through an npx download" "npx @axe-core" "$RV_ALL_CONTENT"
+# The overlay script lives in references/a11y-overlay.md; its outcomes are run
+# against stub binaries by tests/test-axe-overlay-validity.sh.
+RV_A11Y_CONTENT="$(cat "${RV_REFS_DIR}/a11y-overlay.md" 2>/dev/null)"
 assert_contains "rv: axe overlay runs a global or project-installed axe" \
-    'node_modules/.bin/axe' "$RV_CONTENT"
+    'node_modules/.bin/axe' "$RV_A11Y_CONTENT"
 # @axe-core/cli prints JSON only with --stdout, as an array of results
 # (its README: `axe --stdout URL | jq ".[0].violations"`); it documents no --reporter.
-assert_contains "rv: axe prints its JSON with --stdout" '"$AXE_BIN" --stdout' "$RV_CONTENT"
-assert_contains "rv: axe JSON is read as an array of results" '.[0].violations' "$RV_CONTENT"
-assert_not_contains "rv: axe is not given an undocumented --reporter" '--reporter json' "$RV_CONTENT"
+assert_contains "rv: axe prints its JSON with --stdout" '"$AXE_BIN" --stdout' "$RV_A11Y_CONTENT"
+assert_contains "rv: axe JSON is read as an array of results" '.[0].violations' "$RV_A11Y_CONTENT"
+assert_not_contains "rv: axe is not given an undocumented --reporter" '--reporter json' "$RV_ALL_CONTENT"
+assert_contains "rv: core states COULD NOT CHECK is never a pass" \
+    'Report `axe: COULD NOT CHECK` as an unchecked a11y result, never as a pass' "$RV_CONTENT"
 # Detection names only what the overlays run; a package listed in package.json
 # but not installed is not available to either.
 assert_not_contains "rv: detection never reports a tool as available via npx" "available via npx" "$RV_CONTENT"
@@ -79,7 +84,7 @@ for _f in "${RV_REFS_DIR}"/*.md; do
     _base="$(basename "${_f}")"
     assert_contains "rv: SKILL.md names references/${_base}" "references/${_base}" "$RV_CONTENT"
 done
-assert_equals "rv: references/ holds the three moved files" "3" "${_rv_n}"
+assert_equals "rv: references/ holds the four moved files" "4" "${_rv_n}"
 for _named in $(grep -oE 'references/[A-Za-z0-9_-]+\.md' "${RV_SKILL}" | sort -u); do
     assert_file_exists "rv: named ${_named} exists" "${PROJECT_ROOT}/skills/runtime-validation/${_named}"
 done
