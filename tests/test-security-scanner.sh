@@ -311,6 +311,48 @@ test_sast_fast_scan_survives_a_deleted_file() {
   assert_not_contains "no main branch never reads as nothing to scan" "no changed files left" "$main_out"
 }
 
+# ── Test: trivy and OSV scans say when they scanned nothing ──
+# trivy fs on a directory with nothing it recognises returns no .Results, so
+# the old projection printed count: 0, the same as a clean scan (measured on
+# trivy 0.77.0). The documented projections now list what was scanned, and the
+# pass rule requires it non-empty. Runs the documented trivy fs projection on
+# the real producer's bytes when trivy is installed.
+test_dependency_scans_report_what_they_scanned() {
+  echo "--- test_dependency_scans_report_what_they_scanned ---"
+  local skill_md cmd q tmp out
+  skill_md="$(cat skills/security-scanner/SKILL.md)"
+  assert_contains "trivy fs projection lists its targets" \
+    "jq '{targets: [.Results // [] | .[].Target], count:" "$skill_md"
+  assert_contains "trivy config projection lists its targets" \
+    "jq '{targets: [.Results // [] | .[].Target], results: (.Results // [])}'" "$skill_md"
+  assert_contains "SKILL.md gives the trivy pass rule" \
+    '`count: 0` is a pass only when `targets` is non-empty' "$skill_md"
+  assert_contains "osv projection counts packages scanned" \
+    "packages_scanned: ([.results[]?.packages[]?] | length)" "$skill_md"
+  assert_contains "SKILL.md gives the OSV pass rule" \
+    '`count: 0` is a pass only when `packages_scanned` is above 0' "$skill_md"
+
+  if ! command -v trivy >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+    echo "  SKIP: trivy or jq not installed; behavioural check not run"
+    return 0
+  fi
+  cmd="$(grep -E '^trivy fs --scanners vuln,misconfig' skills/security-scanner/SKILL.md | head -1)"
+  q="${cmd#*| jq \'}"; q="${q%\'}"
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/acs-trivy.XXXXXX")" || return 1
+  mkdir -p "${tmp}/empty" "${tmp}/cache"
+  # An empty directory needs no vulnerability DB; the cache dir keeps trivy's
+  # writes out of the user's cache.
+  out="$(trivy fs --cache-dir "${tmp}/cache" --skip-db-update --scanners misconfig --format json \
+    "${tmp}/empty" 2>/dev/null | jq -c "${q} | {targets, count}" 2>/dev/null)" || true
+  rm -rf "$tmp"
+  if [ -z "$out" ]; then
+    echo "  SKIP: trivy produced no output here; behavioural check not run"
+    return 0
+  fi
+  assert_contains "an empty directory reads as nothing scanned, not clean" \
+    '{"targets":[],"count":0}' "$out"
+}
+
 # ══════════════════════════════════════════════════════════════════
 # Run tests
 # ══════════════════════════════════════════════════════════════════
@@ -325,6 +367,7 @@ test_skill_md_documents_dependency_provenance
 test_review_security_lens_checks_provenance
 test_gitleaks_command_reports_planted_secret
 test_sast_fast_scan_survives_a_deleted_file
+test_dependency_scans_report_what_they_scanned
 
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"

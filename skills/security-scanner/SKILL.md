@@ -94,13 +94,15 @@ If trivy is available, scan for vulnerable dependencies and IaC misconfiguration
 
 **Dependency scan:**
 ```bash
-trivy fs --scanners vuln,misconfig --format json --severity HIGH,CRITICAL --ignore-unfixed . 2>/dev/null | jq '{count: (.Results // [] | map(.Vulnerabilities // [] | length) | add // 0), results: [.Results // [] | .[].Vulnerabilities // [] | .[] | {pkg: .PkgName, installed: .InstalledVersion, fixed: .FixedVersion, severity: .Severity, cve: .VulnerabilityID, title: .Title}]}'
+trivy fs --scanners vuln,misconfig --format json --severity HIGH,CRITICAL --ignore-unfixed . 2>/dev/null | jq '{targets: [.Results // [] | .[].Target], count: (.Results // [] | map(.Vulnerabilities // [] | length) | add // 0), results: [.Results // [] | .[].Vulnerabilities // [] | .[] | {pkg: .PkgName, installed: .InstalledVersion, fixed: .FixedVersion, severity: .Severity, cve: .VulnerabilityID, title: .Title}]}'
 ```
 
 **If Dockerfile exists, also scan the image config:**
 ```bash
-trivy config --format json --severity HIGH,CRITICAL . 2>/dev/null | jq '.Results // []'
+trivy config --format json --severity HIGH,CRITICAL . 2>/dev/null | jq '{targets: [.Results // [] | .[].Target], results: (.Results // [])}'
 ```
+
+`count: 0` is a pass only when `targets` is non-empty. No output at all (trivy failed; its errors are discarded) or `targets: []` (trivy found nothing it knows how to scan; measured on trivy 0.77.0, an empty directory returns no `Results` and so `count: 0`) means "could not check", never clean.
 
 ## Step 3.5: Run OSV-Scanner (Registry-Native Advisories)
 
@@ -126,8 +128,10 @@ chmod +x ~/.local/bin/osv-scanner
 **Scan (recursive directory mode):**
 
 ```bash
-osv-scanner scan -r --format=json . 2>/dev/null | jq '{count: ([.results[]?.packages[]?.vulnerabilities[]?] | length), results: [.results[]?.packages[]? | {pkg: .package.name, ecosystem: .package.ecosystem, version: .package.version, vulns: [.vulnerabilities[]? | {id: .id, aliases: .aliases, severity: (.database_specific.severity // (.severity[0].score | if . != null then "cvss_vector:\(.)" else null end) // "unknown"), summary: .summary}]}]}'
+osv-scanner scan -r --format=json . 2>/dev/null | jq '{packages_scanned: ([.results[]?.packages[]?] | length), count: ([.results[]?.packages[]?.vulnerabilities[]?] | length), results: [.results[]?.packages[]? | {pkg: .package.name, ecosystem: .package.ecosystem, version: .package.version, vulns: [.vulnerabilities[]? | {id: .id, aliases: .aliases, severity: (.database_specific.severity // (.severity[0].score | if . != null then "cvss_vector:\(.)" else null end) // "unknown"), summary: .summary}]}]}'
 ```
+
+`count: 0` is a pass only when `packages_scanned` is above 0; no output or `packages_scanned: 0` means "could not check", never clean. (Read from the JSON shape the jq above already assumes; not measured, as no osv-scanner was installed when this was written.)
 
 **De-duplicate against Trivy results.** Cross-check the `aliases` field: if a finding's `id` or any alias matches a CVE/GHSA already reported by Trivy in Step 3, treat as duplicate and surface only once. Label OSV-only findings (no Trivy counterpart) under the "Registry-native advisories" subsection of the report.
 

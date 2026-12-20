@@ -1,0 +1,34 @@
+# runtime-validation — axe-core a11y overlay script
+
+Read at SKILL.md Step 3 before running the axe a11y overlay (alongside the browser path, when axe was detected in Step 1). The overlay's rules (three outcomes; COULD NOT CHECK is never a pass) stay in SKILL.md. Moved from SKILL.md when the could-not-check outcome was added.
+
+```bash
+# Self-gate: a global axe or node_modules/.bin/axe, run directly, never npx,
+# which would download whatever version npm serves when it is not installed.
+# The -x check drops a shell alias, which zsh's `command -v` prints instead of a path.
+AXE_BIN="$(command -v axe 2>/dev/null)"; [ -x "$AXE_BIN" ] || AXE_BIN=""
+[ -n "$AXE_BIN" ] || { [ -x node_modules/.bin/axe ] && AXE_BIN=node_modules/.bin/axe; }
+if [ -n "$AXE_BIN" ]; then
+  # Three outcomes, never two: findings, clean, or COULD NOT CHECK. A failed run, an
+  # error page, or an empty or malformed report is never read as clean.
+  # --stdout prints the results as a JSON array, one entry per URL; errors go to stderr.
+  AXE_URL="http://localhost:${PORT}/"; AXE_JSON="$(mktemp)"
+  AXE_CODE="$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 "$AXE_URL" 2>/dev/null)"
+  case "$AXE_CODE" in 2??) "$AXE_BIN" --stdout "$AXE_URL" > "$AXE_JSON" 2>/dev/null ;; esac
+  if jq -e 'type == "array" and length > 0 and (.[0].violations | type) == "array"
+      and (.[0].passes | type) == "array"
+      and ((.[0].violations | length) + (.[0].passes | length)) > 0' "$AXE_JSON" >/dev/null 2>&1; then
+    jq '{axe: (if (.[0].violations | length) > 0 then "findings" else "clean" end),
+         rules_passed: (.[0].passes | length),
+         violations: [.[0].violations[] | {id, impact, description, nodes: [.nodes[] | .target]}]}' "$AXE_JSON"
+  else
+    echo "axe: COULD NOT CHECK (HTTP ${AXE_CODE:-none}, or an empty, malformed or rule-less report); not a clean result"
+  fi
+  rm -f "$AXE_JSON"
+else
+  echo "axe: not installed; a11y overlay skipped"
+fi
+
+# Capture screenshots with a11y annotations
+npx playwright screenshot --full-page "http://localhost:${PORT}/" "tests/artifacts/validation/a11y-screenshot.png" 2>/dev/null
+```
