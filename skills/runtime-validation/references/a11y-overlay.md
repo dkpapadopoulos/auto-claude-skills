@@ -15,18 +15,20 @@ if [ -n "$AXE_BIN" ]; then
   AXE_URL="http://localhost:${PORT}/"; AXE_JSON="$(mktemp)"; AXE_ERR="$(mktemp)"; AXE_RC=none
   # -L: a root that redirects (to /login, /en) is judged by the page it lands on, as axe's browser does.
   AXE_CODE="$(curl -sL -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 15 "$AXE_URL" 2>/dev/null)"
-  # axe exits 0 unless given --exit, so any other exit is a failed run (a chromedriver mismatch exits 2).
+  # axe exits 0 unless given --exit, so any other exit is a failed run (per @axe-core/cli's source; not measured here).
   case "$AXE_CODE" in 2??) "$AXE_BIN" --stdout "$AXE_URL" > "$AXE_JSON" 2>"$AXE_ERR"; AXE_RC=$? ;; esac
   if [ "$AXE_RC" = 0 ] && jq -se 'length == 1 and (.[0] | type == "array" and length > 0
       and (.[0].violations | type) == "array" and (.[0].passes | type) == "array"
-      and ((.[0].violations | length) + (.[0].passes | length)) > 0)' "$AXE_JSON" >/dev/null 2>&1; then
-    jq '{axe: (if (.[0].violations | length) > 0 then "findings" else "clean" end),
-         rules_passed: (.[0].passes | length),
-         violations: [.[0].violations[] | {id, impact, description, nodes: [.nodes[] | .target]}]}' "$AXE_JSON"
+      and ((.[0].violations | length) + (.[0].passes | length)) > 0)' "$AXE_JSON" >/dev/null 2>&1 \
+    && AXE_OUT="$(jq -e '{axe: (if (.[0].violations | length) > 0 then "findings" else "clean" end),
+         url: .[0].url, rules_passed: (.[0].passes | length),
+         violations: [.[0].violations[] | {id, impact, description, nodes: [.nodes[] | .target]}]}' "$AXE_JSON" 2>/dev/null)"; then
+    printf '%s\n' "$AXE_OUT"   # url: the page axe scanned, after any redirect
   else
     echo "axe: COULD NOT CHECK (HTTP ${AXE_CODE:-none}, axe exit ${AXE_RC}); not a clean result"
     echo "  HTTP 000 from a dev server that compiles on first load: open the page once, then rerun."
-    head -n 5 "$AXE_JSON" "$AXE_ERR" 2>/dev/null   # axe's own words, e.g. a chromedriver fix
+    echo "  axe's raw output (a diagnostic, not a result):"
+    { head -c 1000 "$AXE_JSON"; echo; head -c 1000 "$AXE_ERR"; } 2>/dev/null | head -n 10 | sed 's/^/    /'
   fi
   rm -f "$AXE_JSON" "$AXE_ERR"
 else

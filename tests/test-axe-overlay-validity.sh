@@ -59,6 +59,8 @@ printf '%s' '<html><body>Internal Server Error</body></html>' > "${T}/fx/malform
 printf '%s' '[{"url":"http://localhost:3000/","passes":[{"id":"x"}]}]' > "${T}/fx/missing-key.json"
 printf '%s' '[{"url":"http://localhost:3000/","passes":[],"violations":[],"incomplete":[],"inapplicable":[]}]' > "${T}/fx/rule-less.json"
 printf '%s' '[]' > "${T}/fx/empty-array.json"
+# A violation without nodes: the shape check passes, the projection fails.
+printf '%s' '[{"url":"u","passes":[{"id":"a"}],"violations":[{"id":"x"}]}]' > "${T}/fx/no-nodes.json"
 # Two reports in one stream: jq without -s would accept the first.
 cat "${T}/fx/clean.json" "${T}/fx/findings.json" > "${T}/fx/two-reports.json"
 # A valid report followed by garbage: jq prints the report before it errors.
@@ -111,6 +113,7 @@ for _sh in ${_shells}; do
     _case "${_sh}" "non-zero exit, valid report" clean.json     200  2  cnc      yes
     _case "${_sh}" "two reports in one stream" two-reports.json 200  0  cnc      yes
     _case "${_sh}" "report then garbage"   trailing-garbage.json 200  0  cnc      yes
+    _case "${_sh}" "violation without nodes" no-nodes.json      200  0  cnc      yes
     # A failed run shows axe's own words (a chromedriver mismatch prints its fix).
     ( cd "${T}/cwd" && PATH="${T}/bin:${PATH}" PORT=3000 AXE_FIXTURE="${T}/fx/empty.json" CURL_CODE=200 \
         STUB_AXE_RC=2 AXE_STDERR="session not created: ChromeDriver only supports Chrome version 140" \

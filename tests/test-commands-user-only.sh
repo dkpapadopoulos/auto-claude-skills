@@ -20,7 +20,8 @@ for _f in "${PROJECT_ROOT}"/commands/*.md; do
     _n=$((_n + 1))
     _name="$(basename "${_f}")"
     # The frontmatter: line 1 is `---`, up to the next `---`.
-    _fm="$(awk 'NR==1 && $0!="---"{exit} NR>1 && $0=="---"{exit} NR>1{print}' "${_f}")"
+    # An unclosed block is not frontmatter, so it yields nothing rather than the whole body.
+    _fm="$(awk 'NR==1 && $0!="---"{exit} NR>1 && $0=="---"{closed=1; exit} NR>1{b = b $0 "\n"} END{if (closed) printf "%s", b}' "${_f}")"
     # Whole-line matches: a commented `# disable-model-invocation: true` sets nothing.
     if printf '%s\n' "${_fm}" | grep -q '^description: '; then
         _record_pass "${_name}: has frontmatter with a description"
