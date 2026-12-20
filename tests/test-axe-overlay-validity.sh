@@ -84,7 +84,9 @@ _case() {
         findings) assert_contains "${sh}: ${name} reads findings" '"axe": "findings"' "${out}"
                   assert_contains "${sh}: ${name} names the violation" 'color-contrast' "${out}" ;;
         cnc)      assert_contains "${sh}: ${name} reads COULD NOT CHECK" "COULD NOT CHECK" "${out}"
-                  assert_not_contains "${sh}: ${name} never reads clean" '"clean"' "${out}" ;;
+                  assert_not_contains "${sh}: ${name} never reads clean" '"clean"' "${out}"
+                  # axe never ran, so there is no raw output to label.
+                  [ "${called}" = yes ] || assert_not_contains "${sh}: ${name} prints no empty raw-output header" "raw output" "${out}" ;;
     esac
     if [ "${called}" = yes ]; then
         assert_file_exists "${sh}: ${name} ran axe" "${T}/called"

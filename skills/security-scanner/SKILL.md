@@ -117,9 +117,9 @@ chmod +x ~/.local/bin/osv-scanner
 
 (Linux: replace `darwin_arm64` with `linux_amd64`. macOS Intel: `darwin_amd64`.)
 
-**Scan:** read `references/dependency-scans.md` and run its **osv-scanner** block.
+**Scan:** read `references/dependency-scans.md` and run its **osv-scanner** block. It needs osv-scanner 2.1.0 or later (for `--all-vulns`); an older one rejects the flag, so every run reads `COULD NOT CHECK` until it is upgraded.
 
-Read the exit code, not the package list: without `--all-packages` the JSON lists only packages with findings, so a clean scan lists none. Per osv-scanner's documented return codes, `exit: 0` is a pass (packages found, none vulnerable) and `exit: 1` is findings; the block prints `COULD NOT CHECK`, never clean, for exit 128 (no packages found), any other code, a report it cannot read, or an exit code that disagrees with the findings.
+Read the exit code, not the package list: without `--all-packages` the JSON lists only packages with findings, so a clean scan lists none. Per osv-scanner's documented return codes, `exit: 0` is a pass (packages found, none vulnerable) and `exit: 1` is findings; the block prints `COULD NOT CHECK`, never clean, for exit 128 (no packages found), any other code, a report it cannot read, or an exit code that disagrees with the findings. With `--all-vulns`, findings include vulnerabilities that call analysis (Go, by default) marks as uncalled; the projection does not mark which.
 
 **De-duplicate against Trivy results.** Cross-check the `aliases` field: if a finding's `id` or any alias matches a CVE/GHSA already reported by Trivy in Step 3, treat as duplicate and surface only once. Label OSV-only findings (no Trivy counterpart) under the "Registry-native advisories" subsection of the report.
 

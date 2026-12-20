@@ -352,6 +352,7 @@ test_dependency_scans_report_what_they_scanned() {
   # Without --all-vulns, uncalled Go vulnerabilities exit 0 while the JSON lists
   # them, so the exit/count agreement check would hide real findings.
   assert_contains "osv counts every listed vulnerability in its exit code" "osv-scanner scan -r --all-vulns " "$ref"
+  assert_contains "SKILL.md states the osv-scanner version --all-vulns needs" "osv-scanner 2.1.0 or later" "$skill_md"
 
   if ! command -v jq >/dev/null 2>&1; then
     echo "  SKIP: jq not installed; behavioural checks not run"
@@ -381,6 +382,8 @@ test_dependency_scans_report_what_they_scanned() {
   printf '%s' '{"Results":[42]}' > "$x/results-elem-42.json"
   printf '%s' '{"Results":[]}' > "$x/results-empty.json"
   printf '%s' '{"Results":[null]}' > "$x/results-elem-null.json"
+  printf '%s' '{"Results":[{"Target":"package-lock.json","Class":"lang-pkgs","Vulnerabilities":[null]}]}' > "$x/vuln-elem-null.json"
+  printf '%s' '{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":[null]}]}' > "$x/misconf-elem-null.json"
   printf '%s' '{"Results":[{"Class":"lang-pkgs"}]}' > "$x/results-no-target.json"
   printf '%s' '{"Results":[{"Target":"package-lock.json","Class":"lang-pkgs","Vulnerabilities":false}]}' > "$x/vulns-false.json"
   printf '%s' '{"Results":[{"Target":"Dockerfile","Class":"config","Misconfigurations":{"a":1}}]}' > "$x/misconf-object.json"
@@ -396,6 +399,8 @@ test_dependency_scans_report_what_they_scanned() {
   printf '%s' '{"results":[{"packages":42}]}' > "$x/osv-packages-42.json"
   printf '%s' '{"results":[{"packages":[42]}]}' > "$x/osv-package-elem-42.json"
   printf '%s' '{"results":[{"packages":false}]}' > "$x/osv-packages-false.json"
+  printf '%s' '{"results":[{"packages":[{"package":null,"vulnerabilities":[{"id":"x"}]}]}]}' > "$x/osv-package-null.json"
+  printf '%s' '{"results":[{"packages":[{"package":{"name":"a"},"vulnerabilities":[null]}]}]}' > "$x/osv-vuln-elem-null.json"
   printf '%s' '{"results":[{"packages":[{"package":{"name":"a"},"vulnerabilities":false}]}]}' > "$x/osv-vulns-false.json"
   printf 'INFO one\nINFO two\nINFO three\nINFO four\nINFO five\nINFO six\nFATAL db download failed\n' > "$x/trivy-stderr.txt"
 
@@ -423,6 +428,8 @@ results-elem-42.json 0 Results-element-not-object
 results-elem-null.json 0 Results-element-null
 results-no-target.json 0 Results-element-without-Target
 vulns-false.json 0 Vulnerabilities-false
+vuln-elem-null.json 0 Vulnerabilities-element-null
+misconf-elem-null.json 0 Misconfigurations-element-null
 misconf-object.json 0 Misconfigurations-object
 results-empty.json 0 no-targets
 no-results.json 0 no-Results-key
@@ -432,6 +439,9 @@ CASES
     out="$( cd "${_SS_TMP}/cwd" && PATH="${_SS_TMP}/bin:${PATH}" STUB_OUT="$x/lock.json" STUB_RC=1 \
       STUB_ERR="$x/trivy-stderr.txt" "$sh" "$fs" 2>&1 )"
     assert_contains "${sh}: trivy fs failure shows trivy's FATAL line" "FATAL db download failed" "$out"
+    out="$( cd "${_SS_TMP}/cwd" && PATH="${_SS_TMP}/bin:${PATH}" STUB_OUT="$x/docker.json" STUB_RC=1 \
+      STUB_ERR="$x/trivy-stderr.txt" "$sh" "$cfg" 2>&1 )"
+    assert_contains "${sh}: trivy config failure shows trivy's FATAL line" "FATAL db download failed" "$out"
     # trivy config
     out="$(_ss_run "$sh" "$cfg" "${_SS_TMP}/cwd" "$x/docker.json" 0)"
     assert_contains "${sh}: trivy config report lists its target" '"Dockerfile"' "$out"
@@ -446,6 +456,7 @@ results-42.json 0 Results-not-array
 results-elem-42.json 0 Results-element-not-object
 results-elem-null.json 0 Results-element-null
 misconf-object.json 0 Misconfigurations-object
+misconf-elem-null.json 0 Misconfigurations-element-null
 results-empty.json 0 no-targets
 no-results.json 0 no-Results-key
 empty.json 0 no-output
@@ -473,6 +484,8 @@ osv-packages-42.json 0 packages-not-array
 osv-package-elem-42.json 0 package-element-not-object
 osv-packages-false.json 0 packages-false
 osv-vulns-false.json 0 vulnerabilities-false
+osv-package-null.json 1 package-null
+osv-vuln-elem-null.json 1 vulnerability-element-null
 empty.json 0 no-output
 CASES
   done
