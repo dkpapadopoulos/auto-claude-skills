@@ -1,6 +1,7 @@
 ---
 description: Launch a systematic incident investigation
 argument-hint: "Service name and symptoms (e.g., 'user-service 500s in hb-prod')"
+disable-model-invocation: true
 ---
 
 Launch the incident-analysis skill for a systematic, evidence-based investigation of a
