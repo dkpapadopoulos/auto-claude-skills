@@ -46,3 +46,9 @@ observer and `UPTAKE_OBSERVER_LOG` to the run's log. The observer appends one li
 `{"seq","tool","tool_use_id","is_error","head","status":[porcelain v1 -uall lines],"ts"}`.
 A commit shows as a moved `head` with a clean `status`. Malformed stdin logs `is_error:null`.
 It prints nothing and always exits 0.
+
+Consumer notes. `status` lines are git porcelain v1 with `core.quotepath=false`, so non-ASCII
+names arrive raw, but a path with a space or special character still arrives quoted
+(`?? "a b.css"`) and a rename arrives as `R  old -> new`: strip the surrounding quotes and take
+the path after `->`. Concurrent PostToolUse hooks can repeat a `seq` value; order records by line
+position in the file and never rely on `seq` being unique.

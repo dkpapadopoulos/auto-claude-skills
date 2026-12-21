@@ -25,13 +25,13 @@ DIR="${CLAUDE_PROJECT_DIR:-${CWD}}"
 HEAD=""; STATUS=""
 if [ -n "${DIR}" ]; then
     HEAD="$(git -C "${DIR}" rev-parse HEAD 2>/dev/null)" || HEAD=""
-    STATUS="$(git -C "${DIR}" status --porcelain=v1 -uall 2>/dev/null)" || STATUS=""
+    STATUS="$(git -C "${DIR}" -c core.quotepath=false status --porcelain=v1 -uall 2>/dev/null)" || STATUS=""
 fi
 SEQ=1
 [ -f "${LOG}" ] && SEQ=$(( $(wc -l < "${LOG}" | tr -d ' ') + 1 ))
 TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-jq -cn --argjson seq "${SEQ}" --arg tool "${TOOL}" --arg id "${TUID}" --argjson err "${ISERR:-null}" \
+{ jq -cn --argjson seq "${SEQ}" --arg tool "${TOOL}" --arg id "${TUID}" --argjson err "${ISERR:-null}" \
     --arg head "${HEAD}" --arg st "${STATUS}" --arg ts "${TS}" \
     '{seq:$seq, tool:$tool, tool_use_id:$id, is_error:$err, head:$head, status:($st | split("\n") | map(select(length > 0))), ts:$ts}' \
-    >> "${LOG}" 2>/dev/null
+    >> "${LOG}"; } 2>/dev/null
 exit 0

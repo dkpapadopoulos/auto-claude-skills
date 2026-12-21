@@ -235,4 +235,16 @@ assert_equals "O6: dashboard files" "app.js filters.js index.html styles.css tab
 assert_equals "O6: cli has layout and components and no tests" "yes no" \
     "$([ -e "${FIX}/cli/"*/layout.py ] && [ -e "${FIX}/cli/"*/components ] && echo yes || echo no) $(find "${FIX}/cli" -iname '*test*' | grep -q . && echo yes || echo no)"
 
+echo "== O7: non-ASCII path and missing log dir =="
+mkproj "${TEST_TMPDIR}/o7"
+printf 'p{}\n' > "${TEST_TMPDIR}/o7/$(printf 'caf\303\251') a.css"
+obs "${TEST_TMPDIR}/o7" "${TEST_TMPDIR}/o7.log" Write toolu_1
+assert_equals "O7: a non-ASCII filename is logged raw, not octal-escaped" '?? "café a.css"' \
+    "$(jq -r '.status[]' "${TEST_TMPDIR}/o7.log" 2>/dev/null)"
+printf '{"tool_name":"Read","tool_use_id":"u"}' | CLAUDE_PROJECT_DIR="${TEST_TMPDIR}/o7" \
+    UPTAKE_OBSERVER_LOG="${TEST_TMPDIR}/no-such-dir/o.log" bash "${OBS}" > "${TEST_TMPDIR}/o7b.out" 2> "${TEST_TMPDIR}/o7b.err"
+assert_equals "O7: a missing log dir exits 0" "0" "$?"
+assert_equals "O7: ... with empty stdout and stderr" "0 0" \
+    "$(wc -c < "${TEST_TMPDIR}/o7b.out" | tr -d ' ') $(wc -c < "${TEST_TMPDIR}/o7b.err" | tr -d ' ')"
+
 print_summary
