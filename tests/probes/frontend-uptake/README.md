@@ -52,3 +52,14 @@ names arrive raw, but a path with a space or special character still arrives quo
 (`?? "a b.css"`) and a rename arrives as `R  old -> new`: strip the surrounding quotes and take
 the path after `->`. Concurrent PostToolUse hooks can repeat a `seq` value; order records by line
 position in the file and never rely on `seq` being unique.
+
+## Part B: the U2 nudge hook
+
+`nudge.sh` is the source of truth the runner copies into the U2 arm, registered as a `PreToolUse`
+hook, matcher `Edit|Write|MultiEdit|NotebookEdit`. It denies the first write to a UI file
+(`.html .htm .css .scss .sass .less .jsx .tsx .vue .svelte .astro`, case-insensitive) in a session,
+once: the deny writes `${UPTAKE_NUDGE_STATE_DIR:-$HOME/.claude/.uptake-nudge}/<session_id>`, so a
+retry passes. It also passes when the transcript shows a non-error `Skill` call for
+`frontend-design` (bare or `<plugin>:frontend-design`) or a non-error `Read` of
+`*/frontend-design/*/SKILL.md`; a call with no result yet does not count. A malformed payload, a
+missing transcript, no `jq`, or a `session_id` containing `/` or `..` allows (prints nothing, exit 0).

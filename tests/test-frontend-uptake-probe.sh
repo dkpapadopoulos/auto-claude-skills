@@ -4,6 +4,8 @@
 #
 #   A1-A9  part_a.py: the Part A scorer over the #412 draw dir (subset, worksheet, score,
 #          cp_upper), reusing score.py's read_tsv and resolve
+#   O1-O7  observer.sh and the fixtures
+#   N1-N9  nudge.sh: the U2 first-UI-write PreToolUse hook
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -246,5 +248,100 @@ printf '{"tool_name":"Read","tool_use_id":"u"}' | CLAUDE_PROJECT_DIR="${TEST_TMP
 assert_equals "O7: a missing log dir exits 0" "0" "$?"
 assert_equals "O7: ... with empty stdout and stderr" "0 0" \
     "$(wc -c < "${TEST_TMPDIR}/o7b.out" | tr -d ' ') $(wc -c < "${TEST_TMPDIR}/o7b.err" | tr -d ' ')"
+
+# --- Part B: U2 nudge hook (N1-N9) ---
+NUDGE="${PROBE}/nudge.sh"
+REASON='Before the first UI write in this session: invoke Skill(frontend-design:frontend-design) for visual direction, or retry this write to proceed without it.'
+NST="${TEST_TMPDIR}/nudge-state"
+# ntr <file> <skill|read-path> <kind skill|read> <err true|false|none>: a one-call transcript.
+ntr() {
+    local kind="$3" inp
+    if [ "${kind}" = skill ]; then inp="{\"skill\":\"$2\"}"; else inp="{\"file_path\":\"$2\"}"; fi
+    local name="Skill"; [ "${kind}" = read ] && name="Read"
+    printf '{"type":"user","message":{"content":"synthetic"}}\n' > "$1"
+    printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu1","name":"%s","input":%s}]}}\n' "${name}" "${inp}" >> "$1"
+    case "$4" in
+        none) ;;
+        none-err) ;;
+        *) printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu1","is_error":%s,"content":"x"}]}}\n' "$4" >> "$1" ;;
+    esac
+}
+# nudge <session> <tool> <path> <transcript> [shell]: run the hook, print stdout; rc in NRC.
+nudge() {
+    local key=file_path; [ "$2" = NotebookEdit ] && key=notebook_path
+    printf '{"session_id":"%s","transcript_path":"%s","tool_name":"%s","tool_input":{"%s":"%s"}}' "$1" "$4" "$2" "${key}" "$3" \
+        | UPTAKE_NUDGE_STATE_DIR="${NST}" ${5:-bash} "${NUDGE}"
+    NRC=$?
+}
+: > "${TEST_TMPDIR}/empty.jsonl"
+
+echo "== N1-N3: deny once, then pass; non-UI never denies =="
+N_OUT="$(nudge s1 Write /p/App.tsx "${TEST_TMPDIR}/empty.jsonl")"
+assert_equals "N1: the first .tsx write denies with the verbatim reason" "${REASON}" \
+    "$(printf '%s' "${N_OUT}" | jq -r '.hookSpecificOutput | select(.hookEventName=="PreToolUse" and .permissionDecision=="deny") | .permissionDecisionReason' 2>/dev/null)"
+assert_equals "N1: ... and the marker exists" "present" "$([ -f "${NST}/s1" ] && echo present || echo absent)"
+N_OUT="$(nudge s1 Edit /p/other.css "${TEST_TMPDIR}/empty.jsonl")"
+assert_equals "N2: a second UI write in the same session prints nothing" "" "${N_OUT}"
+N_OUT="$(nudge s3 Write /p/app.py "${TEST_TMPDIR}/empty.jsonl")"
+assert_equals "N3: a .py write prints nothing" "" "${N_OUT}"
+assert_equals "N3: ... and leaves no marker" "absent" "$([ -f "${NST}/s3" ] && echo present || echo absent)"
+N_OUT="$(nudge s3 Read /p/App.tsx "${TEST_TMPDIR}/empty.jsonl")"
+assert_equals "N3: a non-matching tool never denies" "" "${N_OUT}"
+
+echo "== N4-N5: what counts as opening frontend-design =="
+ntr "${TEST_TMPDIR}/n4.jsonl" frontend-design:frontend-design skill false
+assert_equals "N4: a successful namespaced Skill call passes" "" "$(nudge s4 Write /p/a.vue "${TEST_TMPDIR}/n4.jsonl")"
+ntr "${TEST_TMPDIR}/n4b.jsonl" frontend-design skill none-err
+printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu1","content":"x"}]}}\n' >> "${TEST_TMPDIR}/n4b.jsonl"
+assert_equals "N4: a result with no is_error key passes" "" "$(nudge s4b Write /p/a.vue "${TEST_TMPDIR}/n4b.jsonl")"
+ntr "${TEST_TMPDIR}/n4c.jsonl" /h/.claude/plugins/cache/x/frontend-design/1.1.1/skills/frontend-design/SKILL.md read false
+assert_equals "N4: a successful Read of the SKILL.md passes" "" "$(nudge s4c Write /p/a.vue "${TEST_TMPDIR}/n4c.jsonl")"
+ntr "${TEST_TMPDIR}/n5.jsonl" frontend-design:frontend-design skill true
+assert_contains "N5: an errored Skill call does not count, so it denies" "deny" "$(nudge s5 Write /p/a.vue "${TEST_TMPDIR}/n5.jsonl")"
+ntr "${TEST_TMPDIR}/n5b.jsonl" frontend-design:frontend-design skill none
+assert_contains "N5: a Skill call with no result yet does not count" "deny" "$(nudge s5b Write /p/a.vue "${TEST_TMPDIR}/n5b.jsonl")"
+for other in webapp-testing frontend-playwright x:frontend-design-extra; do
+    ntr "${TEST_TMPDIR}/n5c.jsonl" "${other}" skill false
+    assert_contains "N5: Skill ${other} does not count" "deny" "$(nudge "s5c-${other}" Write /p/a.vue "${TEST_TMPDIR}/n5c.jsonl")"
+done
+ntr "${TEST_TMPDIR}/n5d.jsonl" /h/other/SKILL.md read false
+assert_contains "N5: a Read of another SKILL.md does not count" "deny" "$(nudge s5d Write /p/a.vue "${TEST_TMPDIR}/n5d.jsonl")"
+
+echo "== N6-N7: errors allow =="
+N_OUT="$(printf 'not json {' | UPTAKE_NUDGE_STATE_DIR="${NST}" bash "${NUDGE}")"
+assert_equals "N6: malformed payload prints nothing" "" "${N_OUT}"
+printf 'not json {' | UPTAKE_NUDGE_STATE_DIR="${NST}" bash "${NUDGE}" > /dev/null 2>&1
+assert_equals "N6: ... and exits 0" "0" "$?"
+nudge s7 Write /p/a.tsx "${TEST_TMPDIR}/no-such.jsonl" > "${TEST_TMPDIR}/n7a.out"
+assert_equals "N7: a missing transcript exits 0" "0" "${NRC}"
+assert_equals "N7: ... and prints nothing" "0" "$(wc -c < "${TEST_TMPDIR}/n7a.out" | tr -d ' ')"
+N_OUT="$(nudge '../evil' Write /p/a.tsx "${TEST_TMPDIR}/empty.jsonl")"
+assert_equals "N7: a session_id with .. allows" "" "${N_OUT}"
+N_OUT="$(nudge 'a/b' Write /p/a.tsx "${TEST_TMPDIR}/empty.jsonl")"
+assert_equals "N7: a session_id with / allows" "" "${N_OUT}"
+assert_equals "N7: ... and neither bad id left a marker" "0" "$(ls "${NST}" | grep -c '^evil$\|^b$')"
+assert_equals "N7: ... nor escaped the state dir" "absent" "$([ -e "${TEST_TMPDIR}/evil" ] && echo present || echo absent)"
+printf '{"session_id":"s7b","tool_name":"Write","tool_input":{"file_path":"/p/a.tsx"}}' | UPTAKE_NUDGE_STATE_DIR="${NST}" bash "${NUDGE}" > "${TEST_TMPDIR}/n7.out"
+assert_equals "N7: no transcript_path key allows" "0" "$(wc -c < "${TEST_TMPDIR}/n7.out" | tr -d ' ')"
+
+echo "== N8: extensions =="
+assert_contains "N8: an uppercase .CSS denies" "deny" "$(nudge s8 Write /p/STYLE.CSS "${TEST_TMPDIR}/empty.jsonl")"
+for ext in html htm scss sass less jsx vue svelte astro; do
+    assert_contains "N8: .${ext} denies" "deny" "$(nudge "s8-${ext}" MultiEdit "/p/x.${ext}" "${TEST_TMPDIR}/empty.jsonl")"
+done
+assert_contains "N8: NotebookEdit reads notebook_path" "deny" "$(nudge s8nb NotebookEdit /p/x.tsx "${TEST_TMPDIR}/empty.jsonl")"
+assert_equals "N8: a .md write passes" "" "$(nudge s8md Write /p/x.md "${TEST_TMPDIR}/empty.jsonl")"
+assert_equals "N8: a dotless file passes" "" "$(nudge s8nd Write /p/css "${TEST_TMPDIR}/empty.jsonl")"
+
+echo "== N9: bash 3.2 =="
+if [ -x /bin/bash ]; then
+    /bin/bash -n "${NUDGE}"
+    assert_equals "N9: /bin/bash -n accepts the hook" "0" "$?"
+    nudge s9 Write /p/a.tsx "${TEST_TMPDIR}/empty.jsonl" /bin/bash > "${TEST_TMPDIR}/n9.out"
+    assert_contains "N9: /bin/bash runs it and denies" "deny" "$(cat "${TEST_TMPDIR}/n9.out")"
+    assert_equals "N9: ... exit 0" "0" "${NRC}"
+else
+    echo "SKIP: /bin/bash absent"
+fi
 
 print_summary
