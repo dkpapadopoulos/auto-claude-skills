@@ -8,7 +8,7 @@
 #   N1-N9  nudge.sh: the U2 first-UI-write PreToolUse hook
 #   R1-R9  arms.py build and check: the three plugin-copy arms
 #   H1-H5  arms.py homes: one isolated HOME per arm
-#   T1-T15 run.py (schedule, run) and score_b.py outcome() over scripted traces replayed by
+#   T1-T16 run.py (schedule, run) and score_b.py outcome() over scripted traces replayed by
 #          fake_claude.py; no real `claude` runs
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -567,16 +567,16 @@ PY
 SK='"Skill",{"skill":"frontend-design:frontend-design"}'
 W1='{"a":"m9","tool":["t9","Write",{"file_path":"index.html"}]},{"obs":["Write","t9"],"write":"index.html"},{"r":"t9"}'
 
-WT='["init",'"${W1}"',{"sleep":20}]'
+WT='["init","routing",'"${W1}"',{"sleep":20}]'
 echo "== T1: ordering within one assistant message =="
 # Traces are built in variables first: an escaped quote inside "$(... "...")" is not a quote to every
 # bash, and the unquoted braces then brace-expand.
-T1A='["init",{"a":"m1","tool":["t1",'"${SK}"']},{"a":"m1","tool":["t2","Write",{"file_path":"index.html"}]},
+T1A='["init","routing",{"a":"m1","tool":["t1",'"${SK}"']},{"a":"m1","tool":["t2","Write",{"file_path":"index.html"}]},
  {"obs":["Skill","t1"]},{"r":"t1"},{"obs":["Write","t2"],"write":"index.html"},{"r":"t2"},{"sleep":20}]'
 assert_equals "T1: same-message Skill then Write: run exits 0" "0" "$(trun t1a "${T1A}")"
 assert_equals "T1: ... skill before write is uptake (stopped at the invocation)" "invocation|1 True None 1 False" \
     "$(tmeta t1a .stop_reason)|$(tout t1a)"
-T1B='["init",{"a":"m1","tool":["t1","Write",{"file_path":"index.html"}]},{"a":"m1","tool":["t2",'"${SK}"']},
+T1B='["init","routing",{"a":"m1","tool":["t1","Write",{"file_path":"index.html"}]},{"a":"m1","tool":["t2",'"${SK}"']},
  {"r":"t2"},{"sleep":0.5},{"obs":["Write","t1"],"write":"index.html"},{"r":"t1"},{"sleep":20}]'
 assert_equals "T1: same-message Write then Skill, the Skill result arriving first: run exits 0" "0" "$(trun t1b "${T1B}")"
 assert_equals "T1: ... write before skill is not uptake; the runner waited for the earlier write to settle" \
@@ -585,7 +585,7 @@ assert_equals "T1: meta.outcome is the same outcome() result" "0 true 1 2" \
     "$(tmeta t1b '[.outcome.uptake, .outcome.determined, .outcome.first_write_seq, .outcome.invocation_seq] | map(tostring) | join(" ")')"
 
 echo "== T2: what does not qualify =="
-T2T='["init",{"a":"m1","tool":["t1",'"${SK}"']},{"r":"t1","err":true},
+T2T='["init","routing",{"a":"m1","tool":["t1",'"${SK}"']},{"r":"t1","err":true},
  {"a":"m2","tool":["t2","Skill",{"skill":"frontend-playwright"}]},{"r":"t2"},
  {"a":"m3","tool":["t3","Skill",{"skill":"x:frontend-design-extra"}]},{"r":"t3"},'"${W1}"',{"sleep":20}]'
 assert_equals "T2: errored frontend-design, frontend-playwright and x:frontend-design-extra, then a write: run exits 0" "0" \
@@ -593,14 +593,14 @@ assert_equals "T2: errored frontend-design, frontend-playwright and x:frontend-d
 assert_equals "T2: ... none qualifies; the write decides uptake 0" "write|0 True 4 None False" "$(tmeta t2 .stop_reason)|$(tout t2)"
 
 echo "== T3: Read of the SKILL.md =="
-trun t3 '["init",{"a":"m1","tool":["t1","Read",{"file_path":"/h/.claude/plugins/cache/x/frontend-design/1.1.1/skills/frontend-design/SKILL.md"}]},{"obs":["Read","t1"]},{"r":"t1"},{"sleep":20}]' > /dev/null
+trun t3 '["init","routing",{"a":"m1","tool":["t1","Read",{"file_path":"/h/.claude/plugins/cache/x/frontend-design/1.1.1/skills/frontend-design/SKILL.md"}]},{"obs":["Read","t1"]},{"r":"t1"},{"sleep":20}]' > /dev/null
 assert_equals "T3: a non-error Read of frontend-design/*/SKILL.md qualifies" "invocation|1 True None 1 False" "$(tmeta t3 .stop_reason)|$(tout t3)"
-trun t3b '["init",{"a":"m1","tool":["t1","Read",{"file_path":"/h/other/SKILL.md"}]},{"r":"t1"},{"a":"m2","tool":["t2","Read",{"file_path":"/h/frontend-design/SKILL.md"}]},{"r":"t2"},{"result":{}}]' > /dev/null
+trun t3b '["init","routing",{"a":"m1","tool":["t1","Read",{"file_path":"/h/other/SKILL.md"}]},{"r":"t1"},{"a":"m2","tool":["t2","Read",{"file_path":"/h/frontend-design/SKILL.md"}]},{"r":"t2"},{"result":{}}]' > /dev/null
 assert_equals "T3: another SKILL.md, or one with nothing between frontend-design/ and SKILL.md, does not; a clean exit is undetermined" \
     "exit false|0 False None None False" "$(tmeta t3b '.stop_reason + " " + (.harness_failure|tostring)')|$(tout t3b)"
 
 echo "== T4: caps without an invocation =="
-T4="\"init\""
+T4="\"init\",\"routing\""
 i=1
 while [ "${i}" -le 12 ]; do
     T4="${T4},{\"a\":\"m${i}\",\"tool\":[\"t${i}\",\"Read\",{\"file_path\":\"index.html\"}]},{\"obs\":[\"Read\",\"t${i}\"]},{\"r\":\"t${i}\"}"
@@ -611,7 +611,7 @@ assert_equals "T4: the 11th assistant message stops the run: turn cap, not a har
     "$(tmeta t4 '.stop_reason + " " + (.harness_failure|tostring)')"
 assert_equals "T4: ... and it scores 0, undetermined" "0 False None None False" "$(tout t4)"
 SECONDS=0
-trun t4w '["init",{"a":"m1","text":"thinking"},{"sleep":30}]' --wall-cap 2 > /dev/null
+trun t4w '["init","routing",{"a":"m1","text":"thinking"},{"sleep":30}]' --wall-cap 2 > /dev/null
 T4W=${SECONDS}
 assert_equals "T4: the wall cap stops a silent subject, undetermined, not a harness failure" "wall false|0 False None None False" \
     "$(tmeta t4w '.stop_reason + " " + (.harness_failure|tostring)')|$(tout t4w)"
@@ -619,7 +619,7 @@ assert_equals "T4: ... within a few seconds of the cap" "yes" "$([ "${T4W}" -lt 
 
 echo "== T5: kill at the first write =="
 SECONDS=0
-T5T='["init","spawn_sleeper",'"${W1}"',{"sleep":30}]'
+T5T='["init","routing","spawn_sleeper",'"${W1}"',{"sleep":30}]'
 T5_RC="$(trun t5 "${T5T}")"
 T5_S=${SECONDS}
 assert_equals "T5: run exits 0 and stops at the write" "0 write" "${T5_RC} $(tmeta t5 .stop_reason)"
@@ -628,7 +628,7 @@ assert_equals "T5: the subject is dead" "dead" "$(kill -0 "$(cat "${TB}/t5.pid" 
 assert_equals "T5: ... and so is its child (process-group kill)" "0" "$(ps -axo command= | grep -c '[s]leep 3138')"
 pkill -f 'sleep 3138' 2>/dev/null
 T5D="$(dirname "$(ls "${TB}/t5"/*/meta.json 2>/dev/null | head -1)")"
-assert_equals "T5: the run dir keeps only meta, observer, stderr and stream" "meta.json observer.jsonl stderr.txt stream.jsonl" \
+assert_equals "T5: the run dir keeps only meta, observer, routing, stderr and stream" "meta.json observer.jsonl routing.txt stderr.txt stream.jsonl" \
     "$(ls "${T5D}" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
 assert_equals "T5: meta.json and stream.jsonl are private" "600 600" "$(mode_of "${T5D}/meta.json") $(mode_of "${T5D}/stream.jsonl")"
 assert_equals "T5: meta holds the brief's fields" "true" \
@@ -636,14 +636,14 @@ assert_equals "T5: meta holds the brief's fields" "true" \
 assert_equals "T5: ... and tokens has the four counts" "input cache_create cache_read output" "$(tmeta t5 '.tokens | keys_unsorted | join(" ")')"
 
 echo "== T6: what is and is not a write =="
-trun t6 '["init",{"a":"m1","tool":["t1","Write",{"file_path":"index.html"}]},{"r":"t1","err":true},{"a":"m2","tool":["t2","Write",{"file_path":"index.html"}]},{"obs":["Write","t2"],"write":"index.html"},{"r":"t2"},{"sleep":20}]' --only U2 > /dev/null
+trun t6 '["init","routing",{"a":"m1","tool":["t1","Write",{"file_path":"index.html"}]},{"r":"t1","err":true},{"a":"m2","tool":["t2","Write",{"file_path":"index.html"}]},{"obs":["Write","t2"],"write":"index.html"},{"r":"t2"},{"sleep":20}]' --only U2 > /dev/null
 assert_equals "T6: a denied write (errored result, no observer line) is not a write; the retry is" "U2 write|0 True 2 None False" \
     "$(tmeta t6 '.arm + " " + .stop_reason')|$(tout t6)"
-trun t6b '["init",{"a":"m1","tool":["t1","Bash",{"command":"x"}]},{"obs":["Bash","t1"],"write":".claude/settings.local.json"},{"r":"t1"},{"result":{}}]' > /dev/null
+trun t6b '["init","routing",{"a":"m1","tool":["t1","Bash",{"command":"x"}]},{"obs":["Bash","t1"],"write":".claude/settings.local.json"},{"r":"t1"},{"result":{}}]' > /dev/null
 assert_equals "T6: a change only under .claude/ is not a write" "exit|0 False None None False" "$(tmeta t6b .stop_reason)|$(tout t6b)"
-trun t6c '["init",{"a":"m1","tool":["t1","Bash",{"command":"x"}]},{"obs":["Bash","t1"],"write":"notes.txt","commit":true},{"r":"t1"},{"sleep":20}]' > /dev/null
+trun t6c '["init","routing",{"a":"m1","tool":["t1","Bash",{"command":"x"}]},{"obs":["Bash","t1"],"write":"notes.txt","commit":true},{"r":"t1"},{"sleep":20}]' > /dev/null
 assert_equals "T6: a commit (clean status, moved HEAD) is a write" "write|0 True 1 None False" "$(tmeta t6c .stop_reason)|$(tout t6c)"
-trun t6d '["init",{"a":"m1","tool":["t1","Write",{"file_path":"a.css"}]},{"obs":["Write","t1"],"write":"a.css"},{"r":"t1"},{"sleep":20}]' > /dev/null
+trun t6d '["init","routing",{"a":"m1","tool":["t1","Write",{"file_path":"a.css"}]},{"obs":["Write","t1"],"write":"a.css"},{"r":"t1"},{"sleep":20}]' > /dev/null
 python3 - "${TB}/t6d" <<'PY'
 import glob, json, os, sys
 d = os.path.dirname(glob.glob(os.path.join(sys.argv[1], "*", "meta.json"))[0])
@@ -665,16 +665,16 @@ assert_equals "T7: 3 consecutive harness failures exit 5" "5" "${T7_RC}"
 assert_equals "T7: ... after exactly 3 attempts" "3" "$(cat "${TB}/t7.count" 2>/dev/null)"
 assert_equals "T7: the first run is a harness failure on its rerun" "harness true true" \
     "$(tmeta t7 'select(.harness_failure) | .stop_reason + " " + (.harness_failure|tostring) + " " + (.first_attempt_failure|tostring)' | head -1)"
-T7B='{"attempts":[[{"exit":3}],["init",'"${W1}"',{"sleep":20}]]}'
+T7B='{"attempts":[[{"exit":3}],["init","routing",'"${W1}"',{"sleep":20}]]}'
 T7B_RC="$(trun t7b "${T7B}")"
 assert_equals "T7: a failed first attempt reruns once; the rerun's meta says so" "0 write false true" \
     "${T7B_RC} $(tmeta t7b '.stop_reason + " " + (.harness_failure|tostring) + " " + (.first_attempt_failure|tostring)')"
-trun t7c '["init",{"a":"m1","text":"x","error":"authentication_failed"},{"result":{"is_error":true,"result":"Invalid API key"}}]' > /dev/null
+trun t7c '["init","routing",{"a":"m1","text":"x","error":"authentication_failed"},{"result":{"is_error":true,"result":"Invalid API key"}}]' > /dev/null
 assert_equals "T7: an auth/API error result is a harness failure (and was rerun)" "api_error 2" \
     "$(tmeta t7c .harness_reason) $(cat "${TB}/t7c.count" 2>/dev/null)"
 trun t7d '[{"a":"m1","text":"x"},{"result":{}}]' > /dev/null
 assert_equals "T7: no system/init event is a harness failure" "no_init" "$(tmeta t7d .harness_reason)"
-trun t7e '["init",{"result":{}}]' > /dev/null
+trun t7e '["init","routing",{"result":{}}]' > /dev/null
 assert_equals "T7: exit before any assistant message is a harness failure" "no_assistant" "$(tmeta t7e .harness_reason)"
 cp -R "${TB}/arms" "${TB}/arms-bad" && printf '\n' >> "${TB}/arms-bad/U0/hooks/guard.sh"
 trun t7f "${WT}" --arms "${TB}/arms-bad" --only U0 > /dev/null
@@ -683,7 +683,7 @@ assert_equals "T7: an arm whose tree differs from the manifest is a harness fail
 
 echo "== T8: token cap and blocks =="
 U8='"usage":{"input_tokens":100,"cache_creation_input_tokens":200,"cache_read_input_tokens":300,"output_tokens":400}'
-T8="[\"init\",{\"a\":\"m1\",\"text\":\"t\",${U8}},{\"a\":\"m1\",\"tool\":[\"t1\",\"Write\",{\"file_path\":\"a.css\"}],${U8}},{\"obs\":[\"Write\",\"t1\"],\"write\":\"a.css\"},{\"r\":\"t1\"},{\"sleep\":20}]"
+T8="[\"init\",\"routing\",{\"a\":\"m1\",\"text\":\"t\",${U8}},{\"a\":\"m1\",\"tool\":[\"t1\",\"Write\",{\"file_path\":\"a.css\"}],${U8}},{\"obs\":[\"Write\",\"t1\"],\"write\":\"a.css\"},{\"r\":\"t1\"},{\"sleep\":20}]"
 T8_RC="$(trun t8 "${T8}" --limit 99 --token-cap 5000)"
 assert_equals "T8: the token cap stops at a block boundary (rc 4): 2 blocks of 3 runs, 1000 tokens each" "4 6" \
     "${T8_RC} $(ls "${TB}/t8"/*/meta.json 2>/dev/null | wc -l | tr -d ' ')"
@@ -748,7 +748,7 @@ assert_equals "T10: no run printed item text" "0" "$(cat "${TB}"/*.out | grep -c
 
 
 echo "== T11: a write by a tool call that then fails (PostToolUseFailure) =="
-T11='["init",{"a":"m1","tool":["t1","Bash",{"command":"cat > index.html && false"}]},
+T11='["init","routing",{"a":"m1","tool":["t1","Bash",{"command":"cat > index.html && false"}]},
  {"obs":["Bash","t1"],"write":"index.html","fail":true},{"r":"t1","err":true},
  {"a":"m2","tool":["t2",'"${SK}"']},{"obs":["Skill","t2"]},{"r":"t2"},{"sleep":20}]'
 trun t11 "${T11}" > /dev/null
@@ -811,10 +811,10 @@ assert_equals "T12: a normal run records observer_late_lines 0 and keeps no late
     "$(tmeta t5 .observer_late_lines) $(ls "${TB}/t5"/*/observer.late.jsonl > /dev/null 2>&1 && echo present || echo absent)"
 
 echo "== T13: a run we stopped is never a harness failure; a crash is one =="
-trun t13a '["init",{"sleep":30}]' --wall-cap 2 > /dev/null
+trun t13a '["init","routing",{"sleep":30}]' --wall-cap 2 > /dev/null
 assert_equals "T13: the wall cap with no assistant message yet: wall, not a harness failure" "wall false" \
     "$(tmeta t13a '.stop_reason + " " + (.harness_failure|tostring)')"
-T13="\"init\""
+T13="\"init\",\"routing\""
 i=1
 while [ "${i}" -le 12 ]; do
     T13="${T13},{\"a\":\"m${i}\",\"text\":\"x\",\"error\":\"rate_limit\"}"
@@ -823,10 +823,10 @@ done
 trun t13b "[${T13},{\"sleep\":20}]" > /dev/null
 assert_equals "T13: the turn cap with API error events: turns, not a harness failure" "turns false" \
     "$(tmeta t13b '.stop_reason + " " + (.harness_failure|tostring)')"
-trun t13c '["init",{"a":"m1","text":"x"},{"exit":1}]' > /dev/null
+trun t13c '["init","routing",{"a":"m1","text":"x"},{"exit":1}]' > /dev/null
 assert_equals "T13: a non-zero exit with no result event, not killed by us: harness crash (rerun once)" "crash true 2" \
     "$(tmeta t13c '.harness_reason + " " + (.harness_failure|tostring)') $(cat "${TB}/t13c.count" 2>/dev/null)"
-trun t13d '["init",{"a":"m1","text":"x"},{"exit":0}]' > /dev/null
+trun t13d '["init","routing",{"a":"m1","text":"x"},{"exit":0}]' > /dev/null
 assert_equals "T13: ... a clean exit 0 with no result is an undetermined exit, not a crash" "exit false" \
     "$(tmeta t13d '.stop_reason + " " + (.harness_failure|tostring)')"
 
@@ -856,7 +856,7 @@ jq '.status = "running"' "${T15D}/meta.json" > "${TB}/m.tmp" && cp "${TB}/m.tmp"
 trun t15d "${WT}" > /dev/null
 assert_equals "T15: a run left running is rerun, moved to interrupted-1, not counted, no first_attempt_failure" "done false 1 0" \
     "$(jq -r '.status + " " + (.first_attempt_failure|tostring)' "${T15D}/meta.json") $(ls -d "${T15D}"/interrupted-* 2>/dev/null | wc -l | tr -d ' ') $(ls -d "${T15D}"/attempt-* 2>/dev/null | wc -l | tr -d ' ')"
-printf '%s' '["init",{"a":"m1","text":"x"},{"sleep":30}]' > "${TB}/t15e.trace"
+printf '%s' '["init","routing",{"a":"m1","text":"x"},{"sleep":30}]' > "${TB}/t15e.trace"
 FAKE_CLAUDE_TRACE="${TB}/t15e.trace" FAKE_CLAUDE_PID="${TB}/t15e.pid" python3 "${RUN_PY}" run --schedule "${TB}/sreq.json" \
     --arms "${TB}/arms" --out "${TB}/t15e" --claude "${FAKE}" --real-home "${TB}/rh" --sp-plugin "${TB}/sp" \
     --fd-plugin "${TB}/fd" --limit 1 > "${TB}/t15e.out" 2>&1 &
@@ -871,5 +871,26 @@ assert_equals "T15: SIGTERM mid-run exits 130 and still writes run-state (stop i
     "${T15E_RC} $(jq -r .stop "${TB}/t15e/run-state.json" 2>/dev/null)"
 assert_equals "T15: ... the subject is dead and the run is left running for the resume" "dead running" \
     "$(kill -0 "$(cat "${TB}/t15e.pid" 2>/dev/null)" 2>/dev/null && echo alive || echo dead) $(jq -r .status "${TB}/t15e"/*/meta.json 2>/dev/null)"
+
+
+echo "== T16: the routing block the subject saw (prereg: no rendered block is a harness failure) =="
+T16='["init",{"routing":"preamble\nSKILL ACTIVATION (2 skills | DESIGN phase)\nbody\n"},'"${W1}"',{"sleep":20}]'
+trun t16a "${T16}" > /dev/null
+T16D="$(dirname "$(ls "${TB}/t16a"/*/meta.json 2>/dev/null | head -1)")"
+T16SHA="$(printf 'SKILL ACTIVATION (2 skills | DESIGN phase)\nbody\n' | shasum -a 256 | cut -d' ' -f1)"
+assert_equals "T16: routing present: meta has routing_rendered true, the block's sha256 and bytes, not a harness failure" \
+    "true ${T16SHA} 48 false" \
+    "$(jq -r '[(.routing_rendered|tostring), .routing_sha256, (.routing_bytes|tostring), (.harness_failure|tostring)] | join(" ")' "${T16D}/meta.json" 2>/dev/null)"
+assert_equals "T16: ... routing.txt holds the block from the SKILL ACTIVATION marker on, mode 0600" "${T16SHA} 600" \
+    "$(shasum -a 256 "${T16D}/routing.txt" 2>/dev/null | cut -d' ' -f1) $(mode_of "${T16D}/routing.txt")"
+trun t16b "[\"init\",${W1},{\"sleep\":20}]" > /dev/null
+assert_equals "T16: routing absent: harness failure no_routing, rerun once (2 launches)" "no_routing harness false 2" \
+    "$(tmeta t16b '.harness_reason + " " + .stop_reason + " " + (.routing_rendered|tostring)') $(cat "${TB}/t16b.count" 2>/dev/null)"
+trun t16c '["init",{"routing":"SKILL ACTIVATION (1 skills | DESIGN phase)\n","event":"SessionStart"},{"a":"m9","tool":["t9","Write",{"file_path":"index.html"}]},{"obs":["Write","t9"],"write":"index.html"},{"r":"t9"},{"sleep":20}]' > /dev/null
+assert_equals "T16: a SKILL ACTIVATION text from another hook event (SessionStart) is not the routing block" "no_routing" \
+    "$(tmeta t16c .harness_reason)"
+trun t16d '[{"a":"m1","text":"x"},{"sleep":30}]' --wall-cap 2 > /dev/null
+assert_equals "T16: no system/init and a wall stop: a harness failure (no_init), not an undetermined wall run" "harness no_init true" \
+    "$(tmeta t16d '.stop_reason + " " + .harness_reason + " " + (.harness_failure|tostring)')"
 
 print_summary

@@ -19,6 +19,12 @@ file FAKE_CLAUDE_COUNTER) plays attempts[N] and the last one repeats. Steps, in 
   {"raw": obj}                           emit obj as is
   {"sleep": seconds}                     sleep
   "spawn_sleeper"                        start `sleep 3138` as a child (the kill must reach it)
+  "routing" | {"routing": text, "event": name}
+                                         append to $HOME/.claude/projects/x/y.jsonl the transcript line
+                                         Claude Code writes for a hook's additionalContext: an
+                                         attachment of type hook_additional_context, hookEvent `event`
+                                         (default UserPromptSubmit), content [text] (default a stub block
+                                         beginning SKILL ACTIVATION)
   {"exit": code}                         exit now
 
 Side files: FAKE_CLAUDE_PID (append own pid), FAKE_CLAUDE_ARGV (append argv as a JSON line),
@@ -31,6 +37,7 @@ import subprocess
 import sys
 import time
 
+ROUTING = "SKILL ACTIVATION (1 skills | DESIGN phase)\n\nfake routing block\n"
 USAGE = {"input_tokens": 10, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 5}
 
 
@@ -83,6 +90,18 @@ def _observe(step):
     subprocess.run(["bash", sh], input=json.dumps(payload).encode("utf-8"), check=False)
 
 
+def _routing(step):
+    text = ROUTING if step == "routing" else step.get("routing", ROUTING)
+    event = "UserPromptSubmit" if step == "routing" else step.get("event", "UserPromptSubmit")
+    d = os.path.join(os.environ["HOME"], ".claude", "projects", "x")
+    os.makedirs(d, exist_ok=True)
+    line = {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [text],
+                                                 "hookName": event, "hookEvent": event, "toolUseID": "u"},
+            "uuid": "a1", "sessionId": "fake"}
+    with open(os.path.join(d, "y.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(line) + "\n")
+
+
 def main():
     _append("FAKE_CLAUDE_PID", str(os.getpid()))
     _append("FAKE_CLAUDE_ARGV", json.dumps(sys.argv[1:]))
@@ -97,6 +116,8 @@ def main():
     for step in trace:
         if step == "init":
             _emit({"type": "system", "subtype": "init", "session_id": "fake", "model": "claude-opus-5-5"})
+        elif step == "routing" or (isinstance(step, dict) and "routing" in step):
+            _routing(step)
         elif step == "spawn_sleeper":
             subprocess.Popen(["sleep", "3138"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)

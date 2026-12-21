@@ -109,13 +109,20 @@ python3 run.py schedule --items pilot.jsonl --reps 1 --out "$P/pilot.json"
 python3 run.py run --schedule "$P/pilot.json" --arms <arms-dir> --only U0 --out "$P/runs"
 ```
 
-Each run keeps `stream.jsonl`, `observer.jsonl`, `meta.json` and the first 64 KiB of `stderr.txt` in
+Each run keeps `stream.jsonl`, `observer.jsonl`, `meta.json`, `routing.txt` and the first 64 KiB of `stderr.txt` in
 `<out>/<run_id>/`; its arm copy, HOME and fixture repo are deleted. `stop_reason` is `invocation`, `write`,
 `turns` (an 11th top-level assistant message), `wall` (480 s), `exit` (the subject ended undetermined) or
 `harness`. Observer lines that land after the runner decided to stop move to `observer.late.jsonl`, so the
-final outcome reads what the live decision read. A harness failure is a setup failure, or, only for a
-subject that ended on its own, no init event, no assistant message, an auth/API error `result`, or a
-non-zero exit with no `result` (`crash`); a run stopped at `turns` or `wall` never is. A run gets at most 2
+final outcome reads what the live decision read. A harness failure (the prereg's "Failures, stopping and budget") is a
+setup failure, no init event however the run stopped, no rendered routing block, or, only for a subject that
+ended on its own, no assistant message, an auth/API error `result`, or a non-zero exit with no `result`
+(`crash`); a `turns` or `wall` stop with init seen never is. The routing block is read from the subject's own
+transcript (`<home>/.claude/projects/*/*.jsonl`; stream-json does not carry hook output): the first line
+`{"type":"attachment","attachment":{"type":"hook_additional_context","hookEvent":"UserPromptSubmit","content":[text]}}`
+whose text holds `SKILL ACTIVATION`, from that marker on. It is kept as `routing.txt` (0600), with
+`routing_rendered`, `routing_sha256` and `routing_bytes` in `meta.json`; comparing it with the dry-run snapshots
+is the scorer's job. ACS emits no block for a prompt that selects zero skills, so every item must render one
+in the dry run, or that item's runs all fail as `no_routing`. A run gets at most 2
 attempts across resumes (a failed one moves to `attempt-<n>/`); three failures in a row exit 5, and the same
 command resumes (a run left `running` moves to `interrupted-<n>/` and is rerun, not counted). The token cap
 is checked before each block (exit 4); `<out>/run-state.json`, written on every exit including SIGTERM

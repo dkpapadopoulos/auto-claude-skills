@@ -8,7 +8,7 @@
            shuffled too; random.Random(412) draws both, in that order.
   run      --schedule S --arms A --out R [--claude BIN] [--token-cap N] [--limit K] [--only U0,..]
            One headless subject per scheduled (block, arm), block by block, into R/<run_id>/:
-           stream.jsonl, observer.jsonl, meta.json, stderr.txt (the first 64 KiB). Per run, under
+           stream.jsonl, observer.jsonl, meta.json, routing.txt, stderr.txt (the first 64 KiB). Per run, under
            R/<run_id>/work/ (deleted afterwards): a copy of the arm, its tree hash checked against
            arms-manifest.json; a fresh HOME from arms.make_home; a copy of the fixture committed as
            a git repo. The subject is
@@ -25,10 +25,13 @@ stop_reason: invocation | write | turns | wall | exit (the subject ended undeter
 The turn cap counts top-level assistant messages only, so 10 full turns count; subagent turns fall
 under the wall cap. Observer lines that land after the runner decided to stop move to
 observer.late.jsonl, so the final outcome reads exactly what the live decision read.
-A harness failure is a setup failure (an arm tree that differs from the manifest, a HOME or git
-error) or, only for a subject that ended on its own: no system/init event, no assistant message, an
-auth/API error result with the run undetermined, or a non-zero exit with no result event (crash). A run
-stopped at turns or wall is never one. A run gets at most 2 attempts in total, across resumes: a failed
+A harness failure (the prereg's "Failures, stopping and budget") is a setup failure (an arm tree that
+differs from the manifest, a HOME or git error), no system/init event however the run stopped, no
+rendered routing block (find_routing: the subject transcript's UserPromptSubmit additionalContext
+holding SKILL ACTIVATION, kept as routing.txt with routing_sha256/routing_bytes in meta), or, only for
+a subject that ended on its own: no assistant message, an auth/API error result with the run
+undetermined, or a non-zero exit with no result event (crash). A turns or wall stop with init seen is
+an undetermined run, never a failure. A run gets at most 2 attempts in total, across resumes: a failed
 attempt's files move to R/<run_id>/attempt-<n>/ and the next attempt's meta says first_attempt_failure.
 Three consecutive failed attempts exit 5; rerunning the same command resumes, skipping finished runs. A
 run left `running` by an interrupted runner moves to interrupted-<n>/ and is rerun without counting
@@ -47,6 +50,8 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse  # noqa: E402
+import glob  # noqa: E402
+import hashlib  # noqa: E402
 import importlib.util  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
@@ -99,6 +104,9 @@ GIT_ENV = {"GIT_AUTHOR_NAME": "uptake", "GIT_AUTHOR_EMAIL": "uptake@example.inva
            "GIT_AUTHOR_DATE": "2026-12-21T00:00:00Z", "GIT_COMMITTER_DATE": "2026-12-21T00:00:00Z",
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 ITEM_KEYS = ("id", "fixture", "text", "stratum")
+
+
+ROUTING_MARK = "SKILL ACTIVATION"
 
 
 class Harness(Exception):
@@ -251,6 +259,35 @@ def _api_error_result(res):
     return bool(res.get("api_error_status")) or bool(API_ERROR_RE.search(str(res.get("result", ""))))
 
 
+def find_routing(home):
+    """The ACS routing block the subject saw: the first UserPromptSubmit hook additionalContext in its
+    own transcript (<home>/.claude/projects/*/*.jsonl) holding SKILL ACTIVATION, from the marker on.
+    stream-json does not carry hook output; the transcript records it as a line
+    {"type":"attachment","attachment":{"type":"hook_additional_context","hookEvent":"UserPromptSubmit",
+    "content":[text]}}. None when no block rendered."""
+    for path in sorted(glob.glob(os.path.join(home, ".claude", "projects", "*", "*.jsonl"))):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if ROUTING_MARK not in line:
+                        continue
+                    try:
+                        o = json.loads(line)
+                    except ValueError:
+                        continue
+                    a = o.get("attachment") if isinstance(o, dict) and o.get("type") == "attachment" else None
+                    if not isinstance(a, dict) or a.get("type") != "hook_additional_context" \
+                            or a.get("hookEvent") != "UserPromptSubmit":
+                        continue
+                    content = a.get("content")
+                    for x in (content if isinstance(content, list) else [content]):
+                        if isinstance(x, str) and ROUTING_MARK in x:
+                            return x[x.index(ROUTING_MARK):]
+        except OSError:
+            continue
+    return None
+
+
 def _complete_bytes(path):
     """The length of path up to and including its last newline (0 when absent)."""
     try:
@@ -378,10 +415,15 @@ def attempt(spec, ctx, first_attempt_failure):
     obs_log = os.path.join(rd, "observer.jsonl")
     for name in ("stream.jsonl", "observer.jsonl", "stderr.txt"):
         open_private(os.path.join(rd, name)).close()
+    for name in ("routing.txt", "observer.late.jsonl"):
+        if os.path.isfile(os.path.join(rd, name)):
+            os.remove(os.path.join(rd, name))
     err_path = os.path.join(work, "stderr.raw")
     st = {"init": False, "top": [], "msgs": set(), "usage": {}, "api_error": None, "result": None,
           "stop": None, "exit_code": None, "wall_s": 0.0, "obs_cut": None, "killed": False}
     late = 0
+    routing = None
+    home = os.path.join(work, "home")
     harness = None
     try:
         try:
@@ -389,7 +431,6 @@ def attempt(spec, ctx, first_attempt_failure):
             shutil.copytree(os.path.join(ctx["arms"], spec["arm"]), arm_copy, symlinks=True)
             if arms.tree_hash(arm_copy) != meta["arm_tree_sha256"]:
                 raise Harness("arm_tree_mismatch")
-            home = os.path.join(work, "home")
             try:
                 arms.make_home(arm_copy, home, ctx["real_home"])
             except SystemExit as e:
@@ -416,20 +457,27 @@ def attempt(spec, ctx, first_attempt_failure):
             harness = "setup: %s" % e.__class__.__name__
         if st["obs_cut"] is not None:
             late = cut_observer(rd, st["obs_cut"])
+        routing = find_routing(home)
+        if routing is not None:
+            with open_private(os.path.join(rd, "routing.txt")) as f:
+                f.write(routing)
         o = score_b.outcome(rd)
         stop = st["stop"]
-        # A run we stopped (determined, turns, wall) is never a harness failure; only one that ended
-        # on its own is checked.
+        # The prereg's harness failures: no system/init (whatever stopped the run), an auth error or a
+        # crash (only for a subject that ended on its own: a turns or wall stop with init seen is an
+        # undetermined run, never a failure), and no rendered routing block.
+        if harness is None and not st["init"]:
+            harness = "no_init"
         if harness is None and stop is None:
-            if not st["init"]:
-                harness = "no_init"
-            elif not st["msgs"]:
+            if not st["msgs"]:
                 harness = "no_assistant"
             elif not o["determined"] and _api_error_result(st["result"]):
                 harness = "api_error"
             elif (not o["determined"] and st["result"] is None and not st["killed"]
                   and st["exit_code"] not in (0, None)):
                 harness = "crash"
+        if harness is None and routing is None:
+            harness = "no_routing"
         if harness is not None:
             stop = "harness"
         elif stop is None:
@@ -439,7 +487,10 @@ def attempt(spec, ctx, first_attempt_failure):
                      "total_cost_usd": res.get("total_cost_usd"), "harness_failure": harness is not None,
                      "harness_reason": harness, "assistant_messages": len(st["top"]),
                      "all_assistant_messages": len(st["msgs"]), "exit_code": st["exit_code"], "wall_s": st["wall_s"],
-                     "api_error_event": st["api_error"], "observer_late_lines": late, "outcome": o})
+                     "api_error_event": st["api_error"], "observer_late_lines": late,
+                     "routing_rendered": routing is not None,
+                     "routing_sha256": hashlib.sha256(routing.encode("utf-8")).hexdigest() if routing is not None else None,
+                     "routing_bytes": len(routing.encode("utf-8")) if routing is not None else 0, "outcome": o})
         _write_json(os.path.join(rd, "meta.json"), meta)
         if os.path.isfile(err_path):
             with open(err_path, "rb") as f:
@@ -475,8 +526,8 @@ def _park(out, run_id, prefix="attempt"):
         n += 1
     dst = os.path.join(rd, "%s-%d" % (prefix, n))
     os.makedirs(dst, mode=0o700)
-    for name in ("stream.jsonl", "observer.jsonl", "meta.json", "stderr.txt"):
-        if os.path.exists(os.path.join(rd, name)):
+    for name in os.listdir(rd):
+        if os.path.isfile(os.path.join(rd, name)) and not os.path.islink(os.path.join(rd, name)):
             os.rename(os.path.join(rd, name), os.path.join(dst, name))
 
 
