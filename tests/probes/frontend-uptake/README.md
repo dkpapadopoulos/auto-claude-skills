@@ -81,10 +81,14 @@ python3 arms.py check --arms <arms-dir> [--real-cache ~/.claude/.skill-registry-
   `arms-manifest.json` holds each tree hash (sorted relpath, content sha256 and executable bit) and each
   arm's files that differ from U0.
 - `homes`: one HOME per arm (`make_home(arm_dir, home_dir, real_home)` is importable). `Library` is a
-  symlink to the real one; `.claude.json` is a 0600 copy without `mcpServers`; `.claude/` is empty except
-  read-only symlinks to the real `plugins/`, `skills/` and `skill-config.json`, the only places
-  `session-start-hook.sh` reads to decide `available`. The arm's own session-start hook is then run once
-  (CLAUDE* env stripped, shadow logs inside the arm HOME) and any process whose command line holds the arm HOME is
-  stopped.
+  symlink to the real one; `.claude.json` is a 0600 copy without `mcpServers`; `.claude/` holds only what
+  `session-start-hook.sh` reads to decide `available`, none of it a symlink the hook could write
+  through: `plugins/` is a real dir (top-level files copied, `cache/` a real dir of per-marketplace symlinks,
+  because the hook's manifest fixer rewrites files under `cache/`), `skills/` a real dir of symlinks,
+  `skill-config.json` a copy. `child_env(home)` is the env for the hook and for subjects: no `CLAUDE*`, `HOME`,
+  capture off, shadow logs in the home, and PATH without any dir holding `cozempic` (the hook would background
+  `cozempic init`; `make_home` refuses if one is still reachable). The hook runs in its own process group,
+  killed afterwards; its exit status is printed and its stderr kept in `<home>/.session-start.stderr`. The arm's own session-start hook is then run once
+  once.
 - `check`: exit 1 on a tree hash that differs from the manifest, a diff from U0 outside the declared files, a
   registry skill set that differs from the real cache or between arms, or an `available` that differs.

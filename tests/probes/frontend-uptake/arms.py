@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -86,6 +87,26 @@ def diff_from(base, other):
     return sorted(r for r in set(a) | set(b) if a.get(r) != b.get(r))
 
 
+def validate_source(cfg):
+    """Both entries, each with a list-typed triggers; else exit 2."""
+    for sect, name in (("skills", "frontend-design"), ("methodology_hints", "design-seed")):
+        found = [e for e in (cfg.get(sect) or []) if isinstance(e, dict) and e.get("name") == name]
+        if not found or not isinstance(found[0].get("triggers"), list):
+            sys.stderr.write("arms.py: --triggers-from needs %s[] entry %s with a list-typed triggers\n" % (sect, name))
+            raise SystemExit(2)
+
+
+def plugin_version(root):
+    for rel in (".claude-plugin/plugin.json", "package.json"):
+        try:
+            v = _load(os.path.join(root, rel)).get("version")
+        except (OSError, ValueError):
+            continue
+        if v:
+            return str(v)
+    return None
+
+
 def set_triggers(arm, src_cfg):
     path = os.path.join(arm, TRIG_REL)
     cfg = _load(path)
@@ -133,8 +154,10 @@ def patch_u2(arm):
 
 def cmd_build(a):
     src_cfg = _load(a.triggers_from)
+    validate_source(src_cfg)
     os.makedirs(a.out, exist_ok=True)
-    man = {"arms": {}, "declared": DECLARED, "differs_from_U0": {}}
+    man = {"arms": {}, "declared": DECLARED, "differs_from_U0": {}, "differs_from_source": {},
+           "source": {"path": os.path.abspath(a.acs), "version": plugin_version(a.acs), "tree_sha256": tree_hash(a.acs)}}
     for arm in ARMS:
         d = os.path.join(a.out, arm)
         if os.path.exists(d):
@@ -149,6 +172,7 @@ def cmd_build(a):
         d = os.path.join(a.out, arm)
         man["arms"][arm] = tree_hash(d)
         man["differs_from_U0"][arm] = diff_from(os.path.join(a.out, "U0"), d)
+        man["differs_from_source"][arm] = diff_from(a.acs, d)
     _dump(os.path.join(a.out, "arms-manifest.json"), man)
     for arm in ARMS:
         print("%s tree=%s differs=%d" % (arm, man["arms"][arm][:16], len(man["differs_from_U0"][arm])))
@@ -171,6 +195,9 @@ def compare_registries(label, got, real):
 
 
 def cmd_check(a):
+    if a.homes and not a.real_cache:
+        sys.stderr.write("arms.py: check --homes needs --real-cache\n")
+        return 2
     ok = True
     man = _load(os.path.join(a.arms, "arms-manifest.json"))
     base = os.path.join(a.arms, "U0")
@@ -186,6 +213,12 @@ def cmd_check(a):
             ok = False
         if diff != man["differs_from_U0"].get(arm):
             print("check: %s diff list differs from the manifest" % arm)
+            ok = False
+    src = man.get("source", {}).get("path")
+    if src and os.path.isdir(src):
+        extra = sorted(set(diff_from(src, base)) - {TRIG_REL})
+        if extra:
+            print("check: U0 differs from the source plugin outside %s: %s" % (TRIG_REL, " ".join(extra)))
             ok = False
     if a.homes:
         real = registry_avail(a.real_cache) if a.real_cache else None
@@ -217,18 +250,47 @@ def strip_mcp(cfg):
     return cfg
 
 
-def _kill_home_procs(home):
-    try:
-        ps = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
-    except OSError:
+def child_env(home, base_env=None):
+    """The env for the session-start hook here and for Task 8's subjects: no CLAUDE* var,
+    HOME=home, push-gate capture off, shadow logs inside the home, and PATH without any directory
+    holding a `cozempic` (the hook would background `cozempic init`, which writes settings later)."""
+    base = dict(os.environ if base_env is None else base_env)
+    env = {k: v for k, v in base.items() if not k.startswith("CLAUDE")}
+    env["HOME"] = home
+    env["PUSH_GATE_CAPTURE_DISABLE"] = "1"
+    for var, name in (("IMPLEMENT_SHADOW_LOG", ".implement-shadow.jsonl"), ("REVIEW_SHADOW_LOG", ".review-shadow.jsonl"),
+                      ("VERIFY_SHADOW_LOG", ".verify-shadow.jsonl")):
+        env[var] = os.path.join(home, ".claude", name)
+    keep = [d for d in env.get("PATH", "").split(os.pathsep) if d and not os.access(os.path.join(d, "cozempic"), os.X_OK)]
+    env["PATH"] = os.pathsep.join(keep)
+    return env
+
+
+def cozempic_visible(env, home):
+    """The hook's own search (PATH, $HOME/.local/bin, $HOME/Library/Python/*/bin) under env."""
+    import glob
+    dirs = [d for d in env.get("PATH", "").split(os.pathsep) if d]
+    dirs += [os.path.join(home, ".local", "bin")] + sorted(glob.glob(os.path.join(home, "Library", "Python", "*", "bin")))
+    return [d for d in dirs if os.access(os.path.join(d, "cozempic"), os.X_OK)]
+
+
+def _expose_plugins(real_claude, home_claude):
+    """plugins/ is a REAL dir (the hook's manifest fixer rewrites files under cache/): top-level files
+    are copied, cache/ is a real dir of per-marketplace symlinks. Nothing the hook reads is a symlink
+    to a directory it could write into through its own path."""
+    rp = os.path.join(real_claude, "plugins")
+    if not os.path.isdir(rp):
         return
-    for line in ps.splitlines():
-        pid, _, cmd = line.strip().partition(" ")
-        if home in cmd and pid.isdigit() and int(pid) != os.getpid():
-            try:
-                os.kill(int(pid), 15)
-            except OSError:
-                pass
+    hp = os.path.join(home_claude, "plugins")
+    os.makedirs(os.path.join(hp, "cache"))
+    for n in os.listdir(rp):
+        f = os.path.join(rp, n)
+        if os.path.isfile(f):
+            shutil.copyfile(f, os.path.join(hp, n))
+    rc = os.path.join(rp, "cache")
+    if os.path.isdir(rc):
+        for n in sorted(os.listdir(rc)):
+            os.symlink(os.path.join(rc, n), os.path.join(hp, "cache", n))
 
 
 def make_home(arm_dir, home_dir, real_home=None):
@@ -246,30 +308,50 @@ def make_home(arm_dir, home_dir, real_home=None):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(strip_mcp(_load(cj)), f)
         os.chmod(out, 0o600)
-    # What session-start-hook.sh reads to decide availability: plugins/ (installed_plugins.json and
-    # the cache dirs), skills/ (user skills), skill-config.json (overrides). Read-only symlinks.
-    for name in ("plugins", "skills", "skill-config.json"):
-        t = os.path.join(real_home, ".claude", name)
-        if os.path.exists(t):
-            os.symlink(t, os.path.join(home_dir, ".claude", name))
-    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
-    env.update({
-        "HOME": home_dir, "CLAUDE_PLUGIN_ROOT": arm_dir, "PUSH_GATE_CAPTURE_DISABLE": "1",
-        "IMPLEMENT_SHADOW_LOG": os.path.join(home_dir, ".claude", ".implement-shadow.jsonl"),
-        "REVIEW_SHADOW_LOG": os.path.join(home_dir, ".claude", ".review-shadow.jsonl"),
-        "VERIFY_SHADOW_LOG": os.path.join(home_dir, ".claude", ".verify-shadow.jsonl"),
-    })
+    # What session-start-hook.sh reads to decide availability: plugins/ (installed_plugins.json and the
+    # cache dirs), skills/ (user skills), skill-config.json (overrides).
+    rc = os.path.join(real_home, ".claude")
+    hc = os.path.join(home_dir, ".claude")
+    _expose_plugins(rc, hc)
+    if os.path.isdir(os.path.join(rc, "skills")):
+        os.makedirs(os.path.join(hc, "skills"))
+        for n in sorted(os.listdir(os.path.join(rc, "skills"))):
+            os.symlink(os.path.join(rc, "skills", n), os.path.join(hc, "skills", n))
+    if os.path.isfile(os.path.join(rc, "skill-config.json")):
+        shutil.copyfile(os.path.join(rc, "skill-config.json"), os.path.join(hc, "skill-config.json"))
+    env = child_env(home_dir)
+    env["CLAUDE_PLUGIN_ROOT"] = arm_dir
+    seen = cozempic_visible(env, home_dir)
+    if seen:
+        raise SystemExit("arms.py: cozempic is reachable from the arm HOME via %s; the hook would start a "
+                         "detached `cozempic init`. Remove it from those directories." % " ".join(seen))
     # The hook regenerates config/fallback-registry.json inside the plugin root; put it back so the
     # arm stays the tree the manifest describes.
     fb = os.path.join(arm_dir, "config", "fallback-registry.json")
     fb_before = open(fb, "rb").read() if os.path.isfile(fb) else None
     before = tree_hash(arm_dir)
+    errp = os.path.join(home_dir, ".session-start.stderr")
+    rc_hook = None
+    proc = None
     try:
-        with open(os.devnull, "rb") as nul:
-            subprocess.run(["bash", os.path.join(arm_dir, "hooks", "session-start-hook.sh")], stdin=nul,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, cwd=home_dir, timeout=120)
+        with open(os.devnull, "rb") as nul, open(errp, "wb") as err:
+            proc = subprocess.Popen(["bash", os.path.join(arm_dir, "hooks", "session-start-hook.sh")], stdin=nul,
+                                    stdout=subprocess.DEVNULL, stderr=err, env=env, cwd=home_dir,
+                                    start_new_session=True)
+            try:
+                rc_hook = proc.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                rc_hook = "timeout"
     finally:
-        _kill_home_procs(home_dir)
+        if proc is not None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
         if fb_before is not None:
             with open(fb, "wb") as f:
                 f.write(fb_before)
@@ -277,6 +359,7 @@ def make_home(arm_dir, home_dir, real_home=None):
             os.remove(fb)
     if tree_hash(arm_dir) != before:
         raise SystemExit("arms.py: the session-start hook changed the arm tree: " + arm_dir)
+    make_home.last_status = rc_hook
     return os.path.join(home_dir, ".claude", ".skill-registry-cache.json")
 
 
@@ -287,7 +370,7 @@ def cmd_homes(a):
         reg = make_home(os.path.join(a.arms, arm), os.path.join(a.out, arm), a.real_home)
         if os.path.isfile(reg):
             av = registry_avail(reg)
-            print("%s skills=%d available=%d" % (arm, len(av), sum(av.values())))
+            print("%s hook_exit=%s skills=%d available=%d" % (arm, getattr(make_home, "last_status", None), len(av), sum(av.values())))
         else:
             print("%s no registry built" % arm)
             rc = 1

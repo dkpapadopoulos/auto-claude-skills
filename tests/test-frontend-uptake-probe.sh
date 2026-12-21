@@ -348,7 +348,7 @@ fi
 
 # --- Part B: arm builder, equivalence check and isolated HOMEs (R1-R9, H1-H5) ---
 ARMS_PY="${PROBE}/arms.py"
-FP="${TEST_TMPDIR}/plugin"
+FP="$(printf '%s' "${TEST_TMPDIR}" | sed 's|//*|/|g')/plugin"
 mkdir -p "${FP}/config" "${FP}/hooks"
 cat > "${FP}/config/default-triggers.json" <<'JSON'
 {"version":"1","skills":[{"name":"frontend-design","role":"domain","triggers":["old-fd"],"invoke":"Skill(frontend-design:frontend-design)"},{"name":"other","role":"domain","triggers":["keep"]}],
@@ -424,7 +424,7 @@ chmod +x "${AR}/U2/hooks/uptake-nudge.sh"
 
 echo "== H1-H5: homes =="
 RH="$(printf '%s' "${TEST_TMPDIR}" | sed 's|//*|/|g')/real-home"
-mkdir -p "${RH}/Library/Keychains" "${RH}/.claude/plugins" "${RH}/.claude/skills"
+mkdir -p "${RH}/Library/Keychains" "${RH}/.claude/plugins/cache/mkt/p/1/.claude-plugin" "${RH}/.claude/skills/us"
 printf 'k\n' > "${RH}/Library/Keychains/k"
 printf '{"oauthAccount":{"a":1},"mcpServers":{"s":{}},"projects":{"/p":{"mcpServers":{"t":{}},"keep":1}}}' > "${RH}/.claude.json"
 printf '{"plugins":{}}' > "${RH}/.claude/plugins/installed_plugins.json"
@@ -440,7 +440,13 @@ assert_equals "H3: .claude.json has no mcpServers, top level or per project, and
 assert_equals "H3: ... mode 0600" "600" "$(mode_of "${HM}/.claude.json")"
 assert_equals "H4: the stub hook ran with the arm root, capture disabled and only CLAUDE_PLUGIN_ROOT as CLAUDE* (the leaked CLAUDE_CODE_X is stripped)" "${AR}/U1 1 1" \
     "$(cat "${HM}/.claude/stub-root") $(cat "${HM}/.claude/stub-capture") $(cat "${HM}/.claude/stub-claude-env-count")"
-assert_equals "H4: plugins/ is exposed by symlink to the real one" "${RH}/.claude/plugins" "$(readlink "${HM}/.claude/plugins")"
+assert_equals "H4: plugins/ is a real dir holding a copy of installed_plugins.json, cache/ real with a symlink per marketplace" \
+    "real real-file ${RH}/.claude/plugins/cache/mkt" \
+    "$([ -d "${HM}/.claude/plugins" ] && [ ! -L "${HM}/.claude/plugins" ] && echo real || echo no) $([ -f "${HM}/.claude/plugins/installed_plugins.json" ] && [ ! -L "${HM}/.claude/plugins/installed_plugins.json" ] && echo real-file || echo no) $(readlink "${HM}/.claude/plugins/cache/mkt")"
+assert_equals "H4: skills/ is a real dir of symlinks" "real ${RH}/.claude/skills/us" \
+    "$([ -d "${HM}/.claude/skills" ] && [ ! -L "${HM}/.claude/skills" ] && echo real || echo no) $(readlink "${HM}/.claude/skills/us")"
+assert_contains "H4: the hook's exit status is printed (count only)" "U1 hook_exit=0 skills=2 available=2" "$(cat "${TEST_TMPDIR}/h.out")"
+assert_equals "H4: the hook's stderr is kept in the home" "present" "$([ -f "${HM}/.session-start.stderr" ] && echo present || echo absent)"
 snap "${RH}" > "${TEST_TMPDIR}/rh.after"
 assert_equals "H5: the hook's rewrite of config/fallback-registry.json is undone, so the arms still check clean" "0" \
     "$(python3 "${ARMS_PY}" check --arms "${AR}" > /dev/null 2>&1; echo $?)"
@@ -452,6 +458,60 @@ jq '.skills[1].available = false' "${TEST_TMPDIR}/homes/U2/.claude/.skill-regist
 python3 "${ARMS_PY}" check --arms "${AR}" --real-cache "${RH}/.claude/.skill-registry-cache.json" --homes "${TEST_TMPDIR}/homes" > "${TEST_TMPDIR}/h-ck2.out" 2>&1
 assert_equals "H6: an available mismatch exits 1" "1" "$?"
 assert_contains "H6: ... naming the skill" "other" "$(cat "${TEST_TMPDIR}/h-ck2.out")"
+
+
+echo "== W1-W4: the hook cannot write the real home, and leaves no process =="
+FP2="${TEST_TMPDIR}/plugin2"
+cp -R "${FP}" "${FP2}"
+cp "${PROJECT_ROOT}/hooks/fix-plugin-manifests.sh" "${FP2}/hooks/fix-plugin-manifests.sh"
+cat > "${FP2}/hooks/session-start-hook.sh" <<'SH'
+#!/bin/bash
+mkdir -p "${HOME}/.claude"
+bash "${CLAUDE_PLUGIN_ROOT}/hooks/fix-plugin-manifests.sh" 2>/dev/null || true
+sleep 3137 </dev/null >/dev/null 2>&1 &
+printf '{"skills":[]}' > "${HOME}/.claude/.skill-registry-cache.json"
+SH
+RH2="$(printf '%s' "${TEST_TMPDIR}" | sed 's|//*|/|g')/real-home2"
+mkdir -p "${RH2}/Library" "${RH2}/.claude/plugins/cache/mkt/p/1/.claude-plugin"
+printf '{"name":"p","category":"x","source":"y"}' > "${RH2}/.claude/plugins/cache/mkt/p/1/.claude-plugin/plugin.json"
+W_BEFORE="$(shasum "${RH2}/.claude/plugins/cache/mkt/p/1/.claude-plugin/plugin.json")"
+python3 -c "
+import importlib.util as u
+s=u.spec_from_file_location('arms','${ARMS_PY}'); m=u.module_from_spec(s); s.loader.exec_module(m)
+m.make_home('${FP2}','${TEST_TMPDIR}/w-home','${RH2}')" > "${TEST_TMPDIR}/w.out" 2>&1
+assert_equals "W1: make_home with a stub that runs the real manifest fixer exits 0" "0" "$?"
+assert_equals "W1: ... the fixer ran (the home's copy path is real) but the real manifest is byte-unchanged" "${W_BEFORE}" \
+    "$(shasum "${RH2}/.claude/plugins/cache/mkt/p/1/.claude-plugin/plugin.json")"
+assert_equals "W2: a backgrounded sleep from the stub hook is dead after make_home returns" "0" \
+    "$(ps -axo command= | grep -c '[s]leep 3137')"
+pkill -f 'sleep 3137' 2>/dev/null
+mkdir -p "${TEST_TMPDIR}/fakebin" && printf '#!/bin/sh\n' > "${TEST_TMPDIR}/fakebin/cozempic" && chmod +x "${TEST_TMPDIR}/fakebin/cozempic"
+cat > "${TEST_TMPDIR}/w3.py" <<'PY'
+import importlib.util as u, sys
+s = u.spec_from_file_location('arms', sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+e = m.child_env('/h', {'PATH': 'x/keep:' + sys.argv[2], 'CLAUDE_CODE_Y': '1', 'HOME': '/real'})
+print('|'.join([e['PATH'], e['HOME'], e['PUSH_GATE_CAPTURE_DISABLE'], str(len([k for k in e if k.startswith('CLAUDE')])), str(int(e['IMPLEMENT_SHADOW_LOG'].startswith('/h/')))]))
+PY
+assert_equals "W3: child_env strips CLAUDE*, sets HOME and capture off, drops a cozempic dir from PATH" "x/keep|/h|1|0|1" \
+    "$(python3 "${TEST_TMPDIR}/w3.py" "${ARMS_PY}" "${TEST_TMPDIR}/fakebin")"
+mkdir -p "${RH2}/Library/Python/3.9/bin" && printf '#!/bin/sh\n' > "${RH2}/Library/Python/3.9/bin/cozempic" && chmod +x "${RH2}/Library/Python/3.9/bin/cozempic"
+python3 "${ARMS_PY}" homes --arms "${AR}" --out "${TEST_TMPDIR}/w-homes" --real-home "${RH2}" > "${TEST_TMPDIR}/w4.out" 2>&1
+assert_equals "W4: a cozempic under the real Library/Python/*/bin fails loudly" "1" "$([ $? -ne 0 ] && echo 1 || echo 0)"
+assert_contains "W4: ... with a message" "cozempic is reachable" "$(cat "${TEST_TMPDIR}/w4.out")"
+
+echo "== M4-M6: source validation, provenance, usage =="
+printf '{"skills":[{"name":"frontend-design","triggers":"notalist"}],"methodology_hints":[]}' > "${TEST_TMPDIR}/bad-src.json"
+python3 "${ARMS_PY}" build --acs "${FP}" --out "${TEST_TMPDIR}/bad-arms" --triggers-from "${TEST_TMPDIR}/bad-src.json" > "${TEST_TMPDIR}/m4.out" 2>&1
+assert_equals "M4: a --triggers-from without a list-typed entry for both exits 2" "2" "$?"
+assert_equals "M4: ... and builds nothing" "absent" "$([ -e "${TEST_TMPDIR}/bad-arms/U0" ] && echo present || echo absent)"
+assert_equals "M5: the manifest records source path, version and tree hash" "${FP} 64 yes" \
+    "$(jq -r '[.source.path, (.source.tree_sha256|length|tostring), (if .differs_from_source.U1 == ["config/default-triggers.json"] then "yes" else "no" end)] | join(" ")' "${MAN}")"
+printf 'drift\n' > "${FP}/hooks/new-file.sh"
+python3 "${ARMS_PY}" check --arms "${AR}" > "${TEST_TMPDIR}/m5.out" 2>&1
+assert_equals "M5: U0 differing from the source outside default-triggers.json exits 1" "1" "$?"
+rm -f "${FP}/hooks/new-file.sh"
+python3 "${ARMS_PY}" check --arms "${AR}" --homes "${TEST_TMPDIR}/homes" > "${TEST_TMPDIR}/m6.out" 2>&1
+assert_equals "M6: check --homes without --real-cache is a usage error, rc 2" "2" "$?"
 
 
 print_summary
