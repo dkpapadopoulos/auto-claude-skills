@@ -365,8 +365,10 @@ mkdir -p "${HOME}/.claude"
 env | grep -c '^CLAUDE' > "${HOME}/.claude/stub-claude-env-count"
 printf '%s' "${PUSH_GATE_CAPTURE_DISABLE:-}" > "${HOME}/.claude/stub-capture"
 printf '%s' "${CLAUDE_PLUGIN_ROOT:-}" > "${HOME}/.claude/stub-root"
+printf '{"regenerated":1}\n' > "${CLAUDE_PLUGIN_ROOT}/config/fallback-registry.json"
 jq '{skills: [.skills[] | {name, available: true}]}' "${CLAUDE_PLUGIN_ROOT}/config/default-triggers.json" > "${HOME}/.claude/.skill-registry-cache.json"
 SH
+printf '{"old":1}\n' > "${FP}/config/fallback-registry.json"
 printf '#!/bin/sh\nexit 0\n' > "${FP}/hooks/guard.sh"
 chmod +x "${FP}/hooks/session-start-hook.sh" "${FP}/hooks/guard.sh"
 cat > "${TEST_TMPDIR}/src-cfg.json" <<'JSON'
@@ -440,6 +442,8 @@ assert_equals "H4: the stub hook ran with the arm root, capture disabled and onl
     "$(cat "${HM}/.claude/stub-root") $(cat "${HM}/.claude/stub-capture") $(cat "${HM}/.claude/stub-claude-env-count")"
 assert_equals "H4: plugins/ is exposed by symlink to the real one" "${RH}/.claude/plugins" "$(readlink "${HM}/.claude/plugins")"
 snap "${RH}" > "${TEST_TMPDIR}/rh.after"
+assert_equals "H5: the hook's rewrite of config/fallback-registry.json is undone, so the arms still check clean" "0" \
+    "$(python3 "${ARMS_PY}" check --arms "${AR}" > /dev/null 2>&1; echo $?)"
 assert_equals "H5: nothing was written into the real home" "" "$(diff "${TEST_TMPDIR}/rh.before" "${TEST_TMPDIR}/rh.after")"
 python3 "${ARMS_PY}" check --arms "${AR}" --real-cache "${RH}/.claude/.skill-registry-cache.json" --homes "${TEST_TMPDIR}/homes" > "${TEST_TMPDIR}/h-ck.out" 2>&1
 assert_equals "H6: check --homes passes when the registries match the real cache" "0" "$?"

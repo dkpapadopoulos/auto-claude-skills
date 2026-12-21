@@ -259,12 +259,24 @@ def make_home(arm_dir, home_dir, real_home=None):
         "REVIEW_SHADOW_LOG": os.path.join(home_dir, ".claude", ".review-shadow.jsonl"),
         "VERIFY_SHADOW_LOG": os.path.join(home_dir, ".claude", ".verify-shadow.jsonl"),
     })
+    # The hook regenerates config/fallback-registry.json inside the plugin root; put it back so the
+    # arm stays the tree the manifest describes.
+    fb = os.path.join(arm_dir, "config", "fallback-registry.json")
+    fb_before = open(fb, "rb").read() if os.path.isfile(fb) else None
+    before = tree_hash(arm_dir)
     try:
         with open(os.devnull, "rb") as nul:
             subprocess.run(["bash", os.path.join(arm_dir, "hooks", "session-start-hook.sh")], stdin=nul,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, cwd=home_dir, timeout=120)
     finally:
         _kill_home_procs(home_dir)
+        if fb_before is not None:
+            with open(fb, "wb") as f:
+                f.write(fb_before)
+        elif os.path.isfile(fb):
+            os.remove(fb)
+    if tree_hash(arm_dir) != before:
+        raise SystemExit("arms.py: the session-start hook changed the arm tree: " + arm_dir)
     return os.path.join(home_dir, ".claude", ".skill-registry-cache.json")
 
 
