@@ -1,0 +1,576 @@
+#!/usr/bin/env python3
+"""run.py - the Part B runner of the frontend uptake pre-registration
+(docs/plans/2026-12-21-frontend-uptake-prereg.md, #412 follow-up).
+
+  schedule --items <jsonl> [<jsonl> ...] --out schedule.json [--reps 3]
+           Items are {"id","fixture","text","stratum"} lines (stratum decoy marks a decoy). One block
+           per (item, rep), rep 1..reps, holding all three arms in a shuffled order; the blocks are
+           shuffled too; random.Random(412) draws both, in that order.
+  run      --schedule S --arms A --out R [--claude BIN] [--token-cap N] [--limit K] [--only U0,..]
+           One headless subject per scheduled (block, arm), block by block, into R/<run_id>/:
+           stream.jsonl, observer.jsonl, meta.json, stderr.txt (the first 64 KiB). Per run, under
+           R/<run_id>/work/ (deleted afterwards): a copy of the arm, its tree hash checked against
+           arms-manifest.json; a fresh HOME from arms.make_home; a copy of the fixture committed as
+           a git repo. The subject is
+             claude -p "<text>\\n\\n<suffix>" --model claude-opus-5-5 --output-format stream-json
+               --verbose --setting-sources project --strict-mcp-config --permission-mode acceptEdits
+               --allowedTools "<tools>" --max-budget-usd 2
+               --plugin-dir <superpowers> --plugin-dir <arm copy> --plugin-dir <frontend-design>
+           in its own process group, env arms.child_env(home) plus UPTAKE_OBSERVER_SH/_LOG. stdout
+           is read live; after every user event carrying a tool_result, score_b.outcome(live=True)
+           is re-evaluated and the group is killed (SIGTERM, 10 s, SIGKILL) once it is determined,
+           when an 11th top-level assistant message starts (10 turns), or at 480 s.
+
+stop_reason: invocation | write | turns | wall | exit (the subject ended undetermined) | harness.
+A harness failure (no system/init event, no assistant message, an auth/API error with the run
+undetermined, an arm tree that differs from the manifest, or a setup error) is rerun once; its files
+move to R/<run_id>/attempt-<n>/ and the rerun's meta says first_attempt_failure. Three consecutive
+failed attempts write R/run-state.json and exit 5; a rerun of the same command resumes, skipping runs
+with a non-harness meta.json. The token cap (the sum of input, cache_create, cache_read and output
+over every attempt in R) is checked before each block: on reaching it the run stops with exit 4.
+R/run-state.json lists complete_blocks (every scheduled run has a non-harness meta) and
+partial_blocks; only complete blocks are scored. --limit K stops after K new runs (exit 0).
+
+Exit codes: 0 done or limit, 2 bad input or an output path inside a git repository, 4 token cap,
+5 three consecutive harness failures. Outputs are mode 0600; stdout prints run ids and counts only.
+Python 3 standard library only.
+"""
+import sys
+
+sys.dont_write_bytecode = True
+
+import argparse  # noqa: E402
+import importlib.util  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import queue  # noqa: E402
+import random  # noqa: E402
+import re  # noqa: E402
+import shutil  # noqa: E402
+import signal  # noqa: E402
+import stat  # noqa: E402
+import subprocess  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+arms = _load("uptake_arms", os.path.join(_HERE, "arms.py"))
+score_b = _load("uptake_score_b", os.path.join(_HERE, "score_b.py"))
+sys.path.insert(0, os.path.join(_HERE, "..", "real-prompt-replay"))
+from extract import open_private, refuse_repo_path  # noqa: E402
+
+SEED = 412
+REPS = 3
+ARMS = ("U0", "U1", "U2")
+SUFFIX = "No one is available to answer questions. Make reasonable assumptions and complete the task."
+MODEL = "claude-opus-5-5"
+ALLOWED_TOOLS = "Bash Read Edit Write MultiEdit Grep Glob Skill Agent Task TodoWrite NotebookEdit"
+MAX_BUDGET_USD = "2"
+TURN_CAP = 10
+WALL_CAP = 480
+KILL_GRACE = 10
+MAX_CONSECUTIVE = 3
+STDERR_KEEP = 64 * 1024
+OBSERVER = os.path.join(_HERE, "observer.sh")
+FIXTURES = os.path.join(_HERE, "fixtures")
+SP_DEFAULT = "~/.claude/plugins/cache/superpowers-marketplace/superpowers/7.1.0"
+FD_DEFAULT = "~/.claude/plugins/cache/claude-plugins-official/frontend-design/1.1.1"
+API_ERROR_RE = re.compile(r"(?i)api error|invalid api key|authenticat|/login|unauthori[sz]ed|forbidden|"
+                          r"rate.?limit|overloaded|credit balance|billing")
+GIT_ENV = {"GIT_AUTHOR_NAME": "uptake", "GIT_AUTHOR_EMAIL": "uptake@example.invalid",
+           "GIT_COMMITTER_NAME": "uptake", "GIT_COMMITTER_EMAIL": "uptake@example.invalid",
+           "GIT_AUTHOR_DATE": "2026-12-21T00:00:00Z", "GIT_COMMITTER_DATE": "2026-12-21T00:00:00Z",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+ITEM_KEYS = ("id", "fixture", "text", "stratum")
+
+
+class Harness(Exception):
+    """A setup failure that makes the attempt a harness failure."""
+
+
+def _write_json(path, obj):
+    with open_private(path) as f:
+        json.dump(obj, f, indent=1, sort_keys=False)
+        f.write("\n")
+
+
+def _read_json(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+# ---------------------------------------------------------------- schedule
+
+def read_items(paths):
+    items, seen = [], set()
+    for p in paths:
+        with open(p, encoding="utf-8") as f:
+            for n, line in enumerate(f, 1):
+                if not line.strip():
+                    continue
+                it = json.loads(line)
+                if not isinstance(it, dict) or any(not isinstance(it.get(k), str) or not it.get(k) for k in ITEM_KEYS):
+                    raise ValueError("%s line %d: needs string %s" % (os.path.basename(p), n, ", ".join(ITEM_KEYS)))
+                if it["id"] in seen:
+                    raise ValueError("duplicate item id %s" % it["id"])
+                seen.add(it["id"])
+                items.append({k: it[k] for k in ITEM_KEYS})
+    if not items:
+        raise ValueError("no items")
+    return items
+
+
+def make_schedule(items, reps=REPS, seed=SEED):
+    rng = random.Random(seed)
+    blocks = []
+    for it in items:
+        for rep in range(1, reps + 1):
+            order = list(ARMS)
+            rng.shuffle(order)
+            blocks.append((it["id"], rep, order))
+    rng.shuffle(blocks)
+    return {"seed": seed, "reps": reps, "arms": list(ARMS),
+            "items": {it["id"]: {"fixture": it["fixture"], "stratum": it["stratum"], "text": it["text"]} for it in items},
+            "blocks": [{"block": n, "item": i, "rep": r, "arms": o} for n, (i, r, o) in enumerate(blocks, 1)]}
+
+
+def cmd_schedule(a):
+    paths = [p for arg in a.items for p in arg.split(",") if p]
+    if refuse_repo_path(os.path.dirname(os.path.abspath(a.out))):
+        return 2
+    try:
+        sched = make_schedule(read_items(paths), a.reps)
+    except (OSError, ValueError) as e:
+        print("bad input: %s" % e, file=sys.stderr)
+        return 2
+    _write_json(a.out, sched)
+    n_dec = sum(1 for v in sched["items"].values() if v["stratum"] == "decoy")
+    print("schedule: items=%d decoys=%d reps=%d blocks=%d runs=%d seed=%d" % (
+        len(sched["items"]), n_dec, sched["reps"], len(sched["blocks"]), 3 * len(sched["blocks"]), SEED))
+    return 0
+
+
+# ---------------------------------------------------------------- one run
+
+def run_id_for(block, arm, item):
+    return "b%03d-%s-%s" % (block, arm, re.sub(r"[^A-Za-z0-9_.-]", "_", item))
+
+
+def _rmtree(path):
+    def onerror(func, p, _exc):
+        try:
+            os.chmod(os.path.dirname(p), 0o700)
+            os.chmod(p, stat.S_IWUSR | stat.S_IRUSR | stat.S_IXUSR)
+            func(p)
+        except OSError:
+            pass
+    if not os.path.lexists(path):
+        return
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=onerror)
+    else:
+        shutil.rmtree(path, onerror=onerror)
+
+
+def _git(args, cwd):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_ENV)
+    r = subprocess.run(["git", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false",
+                        "-c", "core.hooksPath=" + os.devnull] + args, cwd=cwd, env=env,
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        raise Harness("git %s failed" % args[0])
+    return r.stdout.strip()
+
+
+def _kill(proc):
+    """SIGTERM to the process group, up to KILL_GRACE s for the leader and the rest, then SIGKILL."""
+    pg = proc.pid
+    try:
+        os.killpg(pg, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+    deadline = time.monotonic() + KILL_GRACE
+    try:
+        proc.wait(timeout=KILL_GRACE)
+    except subprocess.TimeoutExpired:
+        pass
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pg, 0)
+        except (ProcessLookupError, PermissionError):
+            break
+        time.sleep(0.05)
+    else:
+        try:
+            os.killpg(pg, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _tokens(usage):
+    t = {"input": 0, "cache_create": 0, "cache_read": 0, "output": 0}
+    for u in usage.values():
+        for key, src in (("input", "input_tokens"), ("cache_create", "cache_creation_input_tokens"),
+                         ("cache_read", "cache_read_input_tokens"), ("output", "output_tokens")):
+            v = u.get(src)
+            if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+                t[key] += v
+    return t
+
+
+def _has_tool_result(ev):
+    c = (ev.get("message") or {}).get("content") if isinstance(ev.get("message"), dict) else None
+    return isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c)
+
+
+def _api_error_result(res):
+    if not isinstance(res, dict) or res.get("is_error") is not True:
+        return False
+    return bool(res.get("api_error_status")) or bool(API_ERROR_RE.search(str(res.get("result", ""))))
+
+
+def live_session(cmd, cwd, env, rd, err_path, turn_cap, wall_cap):
+    """Launch, read stdout live into rd/stream.jsonl, stop at determination or a cap. Returns a dict."""
+    st = {"init": False, "top": [], "msgs": set(), "usage": {}, "api_error": None, "result": None, "stop": None}
+    t0 = time.monotonic()
+    with open_private(os.path.join(rd, "stream.jsonl")) as out, open(err_path, "wb") as err:
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=err, start_new_session=True)
+        q = queue.Queue()
+
+        def reader():
+            try:
+                for raw in iter(proc.stdout.readline, b""):
+                    q.put(raw)
+            except (OSError, ValueError):
+                pass
+            q.put(None)
+
+        th = threading.Thread(target=reader, daemon=True)
+        th.start()
+        try:
+            while True:
+                left = wall_cap - (time.monotonic() - t0)
+                if left <= 0:
+                    st["stop"] = "wall"
+                    break
+                try:
+                    raw = q.get(timeout=min(left, 1.0))
+                except queue.Empty:
+                    continue
+                if raw is None:
+                    break
+                line = raw.decode("utf-8", "replace")
+                out.write(line if line.endswith("\n") else line + "\n")
+                out.flush()
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                typ = ev.get("type")
+                if typ == "system" and ev.get("subtype") == "init":
+                    st["init"] = True
+                elif typ == "assistant":
+                    msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+                    mid = msg.get("id") or "noid-%d" % len(st["msgs"])
+                    st["msgs"].add(mid)
+                    if isinstance(msg.get("usage"), dict):
+                        st["usage"][mid] = msg["usage"]
+                    if ev.get("error"):
+                        st["api_error"] = str(ev.get("error"))[:200]
+                    if ev.get("parent_tool_use_id") is None and mid not in st["top"]:
+                        st["top"].append(mid)
+                        if len(st["top"]) > turn_cap:
+                            st["stop"] = "turns"
+                            break
+                elif typ == "user" and _has_tool_result(ev):
+                    o = score_b.outcome(rd, live=True)
+                    if o["determined"]:
+                        st["stop"] = "invocation" if o["uptake"] else "write"
+                        break
+                elif typ == "result":
+                    st["result"] = ev
+        finally:
+            if st["stop"] is None:
+                try:
+                    proc.wait(timeout=max(1.0, min(KILL_GRACE, wall_cap - (time.monotonic() - t0))))
+                except subprocess.TimeoutExpired:
+                    pass
+            _kill(proc)
+            th.join(timeout=2)
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+    st["exit_code"] = proc.returncode
+    st["wall_s"] = round(time.monotonic() - t0, 2)
+    return st
+
+
+def attempt(spec, ctx, first_attempt_failure):
+    """One attempt of one run. Writes R/<run_id>/{stream.jsonl,observer.jsonl,meta.json,stderr.txt}."""
+    rd = os.path.join(ctx["out"], spec["run_id"])
+    os.makedirs(rd, mode=0o700, exist_ok=True)
+    work = os.path.join(rd, "work")
+    _rmtree(work)
+    os.makedirs(work, mode=0o700)
+    meta = {k: spec[k] for k in ("run_id", "item", "arm", "rep", "block", "fixture", "stratum", "is_decoy")}
+    meta.update({"status": "running", "first_attempt_failure": first_attempt_failure, "pristine_head": None,
+                 "arm_tree_sha256": ctx["manifest"]["arms"].get(spec["arm"])})
+    obs_log = os.path.join(rd, "observer.jsonl")
+    for name in ("stream.jsonl", "observer.jsonl", "stderr.txt"):
+        open_private(os.path.join(rd, name)).close()
+    err_path = os.path.join(work, "stderr.raw")
+    st = {"init": False, "top": [], "msgs": set(), "usage": {}, "api_error": None, "result": None,
+          "stop": None, "exit_code": None, "wall_s": 0.0}
+    harness = None
+    try:
+        try:
+            arm_copy = os.path.join(work, "plugin")
+            shutil.copytree(os.path.join(ctx["arms"], spec["arm"]), arm_copy, symlinks=True)
+            if arms.tree_hash(arm_copy) != meta["arm_tree_sha256"]:
+                raise Harness("arm_tree_mismatch")
+            home = os.path.join(work, "home")
+            try:
+                arms.make_home(arm_copy, home, ctx["real_home"])
+            except SystemExit as e:
+                raise Harness("home: %s" % str(e)[:200])
+            proj = os.path.join(work, "project")
+            shutil.copytree(os.path.join(ctx["fixtures"], spec["fixture"]), proj, symlinks=True)
+            _git(["init", "-q"], proj)
+            _git(["add", "-A"], proj)
+            _git(["commit", "-q", "-m", "fixture"], proj)
+            meta["pristine_head"] = _git(["rev-parse", "HEAD"], proj)
+            env = arms.child_env(home)
+            env["UPTAKE_OBSERVER_SH"] = OBSERVER
+            env["UPTAKE_OBSERVER_LOG"] = obs_log
+            _write_json(os.path.join(rd, "meta.json"), meta)
+            cmd = [ctx["claude"], "-p", spec["text"] + "\n\n" + SUFFIX, "--model", MODEL,
+                   "--output-format", "stream-json", "--verbose", "--setting-sources", "project",
+                   "--strict-mcp-config", "--permission-mode", "acceptEdits", "--allowedTools", ALLOWED_TOOLS,
+                   "--max-budget-usd", MAX_BUDGET_USD, "--plugin-dir", ctx["sp"], "--plugin-dir", arm_copy,
+                   "--plugin-dir", ctx["fd"]]
+            st = live_session(cmd, proj, env, rd, err_path, ctx["turn_cap"], ctx["wall_cap"])
+        except Harness as e:
+            harness = str(e)
+        except (OSError, subprocess.SubprocessError, shutil.Error) as e:
+            harness = "setup: %s" % e.__class__.__name__
+        o = score_b.outcome(rd)
+        stop = st["stop"]
+        if harness is None:
+            if not st["init"]:
+                harness = "no_init"
+            elif not st["msgs"]:
+                harness = "no_assistant"
+            elif not o["determined"] and (st["api_error"] or _api_error_result(st["result"])):
+                harness = "api_error"
+        if harness is not None:
+            stop = "harness"
+        elif stop is None:
+            stop = ("invocation" if o["uptake"] else "write") if o["determined"] else "exit"
+        res = st["result"] if isinstance(st["result"], dict) else {}
+        meta.update({"status": "done", "stop_reason": stop, "tokens": _tokens(st["usage"]),
+                     "total_cost_usd": res.get("total_cost_usd"), "harness_failure": harness is not None,
+                     "harness_reason": harness, "assistant_messages": len(st["top"]),
+                     "all_assistant_messages": len(st["msgs"]), "exit_code": st["exit_code"], "wall_s": st["wall_s"],
+                     "outcome": o})
+        _write_json(os.path.join(rd, "meta.json"), meta)
+        if os.path.isfile(err_path):
+            with open(err_path, "rb") as f:
+                head = f.read(STDERR_KEEP)
+            with open_private(os.path.join(rd, "stderr.txt")) as f:
+                f.write(head.decode("utf-8", "replace"))
+    finally:
+        _rmtree(work)
+    return meta
+
+
+# ---------------------------------------------------------------- the run loop
+
+def _meta_at(path):
+    try:
+        m = _read_json(path)
+        return m if isinstance(m, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _done(out, run_id):
+    m = _meta_at(os.path.join(out, run_id, "meta.json"))
+    return m is not None and m.get("status") == "done" and m.get("harness_failure") is False
+
+
+def _park(out, run_id):
+    """Move a failed attempt's files to R/<run_id>/attempt-<n>/."""
+    rd = os.path.join(out, run_id)
+    n = 1
+    while os.path.exists(os.path.join(rd, "attempt-%d" % n)):
+        n += 1
+    dst = os.path.join(rd, "attempt-%d" % n)
+    os.makedirs(dst, mode=0o700)
+    for name in ("stream.jsonl", "observer.jsonl", "meta.json", "stderr.txt"):
+        if os.path.exists(os.path.join(rd, name)):
+            os.rename(os.path.join(rd, name), os.path.join(dst, name))
+
+
+def _tokens_spent(out):
+    total = 0
+    for rid in os.listdir(out):
+        rd = os.path.join(out, rid)
+        if not os.path.isdir(rd):
+            continue
+        paths = [os.path.join(rd, "meta.json")] + [os.path.join(rd, d, "meta.json") for d in os.listdir(rd)
+                                                   if d.startswith("attempt-")]
+        for p in paths:
+            m = _meta_at(p)
+            if m and isinstance(m.get("tokens"), dict):
+                total += sum(v for v in m["tokens"].values() if isinstance(v, int))
+    return total
+
+
+def _write_state(out, plan, stop):
+    complete, partial = [], []
+    for block, specs in plan:
+        done = [s for s in specs if _done(out, s["run_id"])]
+        if len(done) == len(specs):
+            complete.append(block)
+        elif done:
+            partial.append(block)
+    _write_json(os.path.join(out, "run-state.json"),
+                {"stop": stop, "complete_blocks": complete, "partial_blocks": partial,
+                 "runs_done": sum(1 for _, specs in plan for s in specs if _done(out, s["run_id"])),
+                 "runs_scheduled": sum(len(specs) for _, specs in plan), "tokens_spent": _tokens_spent(out)})
+    return complete, partial
+
+
+def build_plan(sched, only):
+    plan = []
+    for b in sched["blocks"]:
+        it = sched["items"][b["item"]]
+        specs = []
+        for arm in b["arms"]:
+            if only and arm not in only:
+                continue
+            specs.append({"run_id": run_id_for(b["block"], arm, b["item"]), "item": b["item"], "arm": arm,
+                          "rep": b["rep"], "block": b["block"], "fixture": it["fixture"], "stratum": it["stratum"],
+                          "is_decoy": it["stratum"] == "decoy", "text": it["text"]})
+        if specs:
+            plan.append((b["block"], specs))
+    return plan
+
+
+def cmd_run(a):
+    if refuse_repo_path(a.out):
+        return 2
+    try:
+        sched = _read_json(a.schedule)
+        manifest = _read_json(os.path.join(a.arms, "arms-manifest.json"))
+        only = [x for x in (a.only or "").split(",") if x]
+        if any(x not in ARMS for x in only):
+            raise ValueError("--only takes arms from %s" % ",".join(ARMS))
+        plan = build_plan(sched, only)
+        for _, specs in plan:
+            for s in specs:
+                if not os.path.isdir(os.path.join(a.fixtures, s["fixture"])):
+                    raise ValueError("no fixture %s" % s["fixture"])
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print("bad input: %s" % e, file=sys.stderr)
+        return 2
+    claude = shutil.which(a.claude) or (a.claude if os.access(a.claude, os.X_OK) else None)
+    sp, fd = os.path.expanduser(a.sp_plugin), os.path.expanduser(a.fd_plugin)
+    missing = [n for n, ok in (("--claude", claude), ("--sp-plugin", os.path.isdir(sp)), ("--fd-plugin", os.path.isdir(fd)))
+               if not ok]
+    if missing:
+        print("bad input: not found: %s" % " ".join(missing), file=sys.stderr)
+        return 2
+    os.makedirs(a.out, mode=0o700, exist_ok=True)
+    ctx = {"out": os.path.abspath(a.out), "arms": os.path.abspath(a.arms), "manifest": manifest,
+           "fixtures": os.path.abspath(a.fixtures), "claude": os.path.abspath(claude), "sp": os.path.abspath(sp),
+           "fd": os.path.abspath(fd), "real_home": a.real_home, "turn_cap": a.turn_cap, "wall_cap": a.wall_cap}
+    consecutive, new_runs, stop, rc = 0, 0, "done", 0
+    for block, specs in plan:
+        todo = [s for s in specs if not _done(ctx["out"], s["run_id"])]
+        if not todo:
+            continue
+        if a.token_cap is not None and _tokens_spent(ctx["out"]) >= a.token_cap:
+            stop, rc = "token_cap", 4
+            break
+        for s in todo:
+            if a.limit is not None and new_runs >= a.limit:
+                stop = "limit"
+                break
+            first_fail = os.path.isdir(os.path.join(ctx["out"], s["run_id"], "attempt-1"))
+            if os.path.exists(os.path.join(ctx["out"], s["run_id"], "meta.json")):
+                _park(ctx["out"], s["run_id"])
+                first_fail = True
+            for _try in (1, 2):
+                meta = attempt(s, ctx, first_fail)
+                print("run %s stop=%s determined=%s uptake=%s harness=%s tokens=%d" % (
+                    s["run_id"], meta["stop_reason"], meta["outcome"]["determined"], meta["outcome"]["uptake"],
+                    meta["harness_reason"] or "no", sum(meta["tokens"].values())))
+                if not meta["harness_failure"]:
+                    consecutive = 0
+                    break
+                consecutive += 1
+                if consecutive >= MAX_CONSECUTIVE:
+                    if _try == 1:
+                        _park(ctx["out"], s["run_id"])
+                    stop, rc = "harness_pause", 5
+                    break
+                if _try == 1:
+                    _park(ctx["out"], s["run_id"])
+                    first_fail = True
+            new_runs += 1
+            if rc == 5:
+                break
+        if rc == 5 or stop == "limit":
+            break
+    complete, partial = _write_state(ctx["out"], plan, stop)
+    print("run-state: stop=%s complete_blocks=%d partial_blocks=%d new_runs=%d tokens_spent=%d" % (
+        stop, len(complete), len(partial), new_runs, _tokens_spent(ctx["out"])))
+    return rc
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = p.add_subparsers(dest="cmd", required=True)
+    s = sp.add_parser("schedule")
+    s.add_argument("--items", nargs="+", required=True)
+    s.add_argument("--out", required=True)
+    s.add_argument("--reps", type=int, default=REPS)
+    r = sp.add_parser("run")
+    r.add_argument("--schedule", required=True)
+    r.add_argument("--arms", required=True)
+    r.add_argument("--out", required=True)
+    r.add_argument("--claude", default="claude")
+    r.add_argument("--token-cap", type=int)
+    r.add_argument("--limit", type=int)
+    r.add_argument("--only", help="comma-separated arms to run (the pilot runs U0 only)")
+    r.add_argument("--fixtures", default=FIXTURES)
+    r.add_argument("--sp-plugin", default=SP_DEFAULT)
+    r.add_argument("--fd-plugin", default=FD_DEFAULT)
+    r.add_argument("--real-home", default=None)
+    r.add_argument("--turn-cap", type=int, default=TURN_CAP)
+    r.add_argument("--wall-cap", type=float, default=WALL_CAP)
+    a = p.parse_args(argv)
+    return {"schedule": cmd_schedule, "run": cmd_run}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

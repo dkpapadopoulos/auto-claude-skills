@@ -92,3 +92,25 @@ python3 arms.py check --arms <arms-dir> [--real-cache ~/.claude/.skill-registry-
   once.
 - `check`: exit 1 on a tree hash that differs from the manifest, a diff from U0 outside the declared files, a
   registry skill set that differs from the real cache or between arms, or an `available` that differs.
+
+## Part B: runner and outcome
+
+`score_b.py` holds `outcome(run_dir)`, the single definition of a run's result (its docstring has the
+rules); `run.py` calls it with `live=True` after every `tool_result` to stop the subject, and scoring
+calls it on the finished run. Task 9 extends `score_b.py` with the decision rule.
+
+```bash
+python3 run.py schedule --items requests.jsonl decoys.jsonl --out "$R/schedule.json"   # seed 412, 3 reps
+python3 run.py run --schedule "$R/schedule.json" --arms <arms-dir> --out "$R/runs" [--token-cap N] [--limit K]
+# cost pilot (U0 only, one rep per pilot item):
+python3 run.py schedule --items pilot.jsonl --reps 1 --out "$P/pilot.json"
+python3 run.py run --schedule "$P/pilot.json" --arms <arms-dir> --only U0 --out "$P/runs"
+```
+
+Each run keeps `stream.jsonl`, `observer.jsonl`, `meta.json` and the first 64 KiB of `stderr.txt` in
+`<out>/<run_id>/`; its arm copy, HOME and fixture repo are deleted. `stop_reason` is `invocation`, `write`,
+`turns` (an 11th top-level assistant message), `wall` (480 s), `exit` (the subject ended undetermined) or
+`harness`. A harness failure is rerun once (the failed attempt moves to `attempt-<n>/`); three in a row
+exit 5, and the same command resumes. The token cap is checked before each block (exit 4);
+`<out>/run-state.json` lists `complete_blocks`, the only blocks to score. `fake_claude.py` is the
+scripted stand-in the T cells use; no cell runs a real `claude`.

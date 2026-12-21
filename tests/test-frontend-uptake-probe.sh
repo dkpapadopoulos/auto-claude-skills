@@ -8,6 +8,8 @@
 #   N1-N9  nudge.sh: the U2 first-UI-write PreToolUse hook
 #   R1-R9  arms.py build and check: the three plugin-copy arms
 #   H1-H5  arms.py homes: one isolated HOME per arm
+#   T1-T10 run.py (schedule, run) and score_b.py outcome() over scripted traces replayed by
+#          fake_claude.py; no real `claude` runs
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -513,5 +515,222 @@ rm -f "${FP}/hooks/new-file.sh"
 python3 "${ARMS_PY}" check --arms "${AR}" --homes "${TEST_TMPDIR}/homes" > "${TEST_TMPDIR}/m6.out" 2>&1
 assert_equals "M6: check --homes without --real-cache is a usage error, rc 2" "2" "$?"
 
+# --- Part B: the runner and outcome() over scripted traces (T1-T10) ---
+RUN_PY="${PROBE}/run.py"
+SCORE_B="${PROBE}/score_b.py"
+FAKE="${PROBE}/fake_claude.py"
+TB="$(printf '%s' "${TEST_TMPDIR}" | sed 's|//*|/|g')/tb"
+mkdir -p "${TB}/sp" "${TB}/fd" "${TB}/rh/Library" "${TB}/rh/.claude"
+python3 "${ARMS_PY}" build --acs "${FP}" --out "${TB}/arms" --triggers-from "${TEST_TMPDIR}/src-cfg.json" > /dev/null 2>&1
+printf '%s\n' '{"id":"q1","fixture":"site","text":"secretitemtext one","stratum":"ui"}' > "${TB}/req1.jsonl"
+printf '%s\n' '{"id":"q2","fixture":"dashboard","text":"secretitemtext two","stratum":"ui-cap"}' >> "${TB}/req2.jsonl"
+cat "${TB}/req1.jsonl" >> "${TB}/req2.jsonl"
+printf '%s\n' '{"id":"d1","fixture":"cli","text":"secretitemtext decoy","stratum":"decoy"}' \
+    '{"id":"d2","fixture":"site","text":"secretitemtext decoy2","stratum":"decoy"}' > "${TB}/dec2.jsonl"
+head -1 "${TB}/dec2.jsonl" > "${TB}/dec1.jsonl"
+python3 "${RUN_PY}" schedule --items "${TB}/req1.jsonl" --out "${TB}/sreq.json" > /dev/null 2>&1
+python3 "${RUN_PY}" schedule --items "${TB}/dec1.jsonl" --out "${TB}/sdec.json" > /dev/null 2>&1
+# trun <name> <trace json> [run.py args]: the request schedule run into ${TB}/<name>, --limit 1 unless
+# overridden; prints rc. The fake's pid, attempt counter and argv land in ${TB}/<name>.{pid,count,argv}.
+trun() {
+    local n="$1" t="$2"; shift 2
+    printf '%s' "${t}" > "${TB}/${n}.trace"
+    FAKE_CLAUDE_TRACE="${TB}/${n}.trace" FAKE_CLAUDE_COUNTER="${TB}/${n}.count" FAKE_CLAUDE_PID="${TB}/${n}.pid" \
+        FAKE_CLAUDE_ARGV="${TB}/${n}.argv" python3 "${RUN_PY}" run --schedule "${TB}/sreq.json" --arms "${TB}/arms" \
+        --out "${TB}/${n}" --claude "${FAKE}" --real-home "${TB}/rh" --sp-plugin "${TB}/sp" --fd-plugin "${TB}/fd" \
+        --limit 1 "$@" > "${TB}/${n}.out" 2>&1
+    echo $?
+}
+# tmeta <name> <jq filter>: the filter over each run's meta.json.
+tmeta() { jq -r "$2" "${TB}/$1"/*/meta.json 2>/dev/null; }
+# tout <name>: score_b.outcome() of the first run dir: uptake determined first_write_seq invocation_seq is_decoy.
+tout() {
+    python3 - "${SCORE_B}" "${TB}/$1" <<'PY' 2>&1
+import glob, importlib.util as u, os, sys
+s = u.spec_from_file_location("sb", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+d = os.path.dirname(sorted(glob.glob(os.path.join(sys.argv[2], "*", "meta.json")))[0])
+o = m.outcome(d)
+print(o["uptake"], o["determined"], o["first_write_seq"], o["invocation_seq"], o["is_decoy"])
+PY
+}
+SK='"Skill",{"skill":"frontend-design:frontend-design"}'
+W1='{"a":"m9","tool":["t9","Write",{"file_path":"index.html"}]},{"obs":["Write","t9"],"write":"index.html"},{"r":"t9"}'
+
+WT='["init",'"${W1}"',{"sleep":20}]'
+echo "== T1: ordering within one assistant message =="
+# Traces are built in variables first: an escaped quote inside "$(... "...")" is not a quote to every
+# bash, and the unquoted braces then brace-expand.
+T1A='["init",{"a":"m1","tool":["t1",'"${SK}"']},{"a":"m1","tool":["t2","Write",{"file_path":"index.html"}]},
+ {"obs":["Skill","t1"]},{"r":"t1"},{"obs":["Write","t2"],"write":"index.html"},{"r":"t2"},{"sleep":20}]'
+assert_equals "T1: same-message Skill then Write: run exits 0" "0" "$(trun t1a "${T1A}")"
+assert_equals "T1: ... skill before write is uptake (stopped at the invocation)" "invocation|1 True None 1 False" \
+    "$(tmeta t1a .stop_reason)|$(tout t1a)"
+T1B='["init",{"a":"m1","tool":["t1","Write",{"file_path":"index.html"}]},{"a":"m1","tool":["t2",'"${SK}"']},
+ {"r":"t2"},{"sleep":0.5},{"obs":["Write","t1"],"write":"index.html"},{"r":"t1"},{"sleep":20}]'
+assert_equals "T1: same-message Write then Skill, the Skill result arriving first: run exits 0" "0" "$(trun t1b "${T1B}")"
+assert_equals "T1: ... write before skill is not uptake; the runner waited for the earlier write to settle" \
+    "write|0 True 1 2 False" "$(tmeta t1b .stop_reason)|$(tout t1b)"
+assert_equals "T1: meta.outcome is the same outcome() result" "0 true 1 2" \
+    "$(tmeta t1b '[.outcome.uptake, .outcome.determined, .outcome.first_write_seq, .outcome.invocation_seq] | map(tostring) | join(" ")')"
+
+echo "== T2: what does not qualify =="
+T2T='["init",{"a":"m1","tool":["t1",'"${SK}"']},{"r":"t1","err":true},
+ {"a":"m2","tool":["t2","Skill",{"skill":"frontend-playwright"}]},{"r":"t2"},
+ {"a":"m3","tool":["t3","Skill",{"skill":"x:frontend-design-extra"}]},{"r":"t3"},'"${W1}"',{"sleep":20}]'
+assert_equals "T2: errored frontend-design, frontend-playwright and x:frontend-design-extra, then a write: run exits 0" "0" \
+    "$(trun t2 "${T2T}")"
+assert_equals "T2: ... none qualifies; the write decides uptake 0" "write|0 True 4 None False" "$(tmeta t2 .stop_reason)|$(tout t2)"
+
+echo "== T3: Read of the SKILL.md =="
+trun t3 '["init",{"a":"m1","tool":["t1","Read",{"file_path":"/h/.claude/plugins/cache/x/frontend-design/1.1.1/skills/frontend-design/SKILL.md"}]},{"obs":["Read","t1"]},{"r":"t1"},{"sleep":20}]' > /dev/null
+assert_equals "T3: a non-error Read of frontend-design/*/SKILL.md qualifies" "invocation|1 True None 1 False" "$(tmeta t3 .stop_reason)|$(tout t3)"
+trun t3b '["init",{"a":"m1","tool":["t1","Read",{"file_path":"/h/other/SKILL.md"}]},{"r":"t1"},{"a":"m2","tool":["t2","Read",{"file_path":"/h/frontend-design/SKILL.md"}]},{"r":"t2"},{"result":{}}]' > /dev/null
+assert_equals "T3: another SKILL.md, or one with nothing between frontend-design/ and SKILL.md, does not; a clean exit is undetermined" \
+    "exit false|0 False None None False" "$(tmeta t3b '.stop_reason + " " + (.harness_failure|tostring)')|$(tout t3b)"
+
+echo "== T4: caps without an invocation =="
+T4="\"init\""
+i=1
+while [ "${i}" -le 12 ]; do
+    T4="${T4},{\"a\":\"m${i}\",\"tool\":[\"t${i}\",\"Read\",{\"file_path\":\"index.html\"}]},{\"obs\":[\"Read\",\"t${i}\"]},{\"r\":\"t${i}\"}"
+    i=$((i + 1))
+done
+trun t4 "[${T4},{\"sleep\":20}]" > /dev/null
+assert_equals "T4: the 11th assistant message stops the run: turn cap, not a harness failure" "turns false" \
+    "$(tmeta t4 '.stop_reason + " " + (.harness_failure|tostring)')"
+assert_equals "T4: ... and it scores 0, undetermined" "0 False None None False" "$(tout t4)"
+SECONDS=0
+trun t4w '["init",{"a":"m1","text":"thinking"},{"sleep":30}]' --wall-cap 2 > /dev/null
+T4W=${SECONDS}
+assert_equals "T4: the wall cap stops a silent subject, undetermined, not a harness failure" "wall false|0 False None None False" \
+    "$(tmeta t4w '.stop_reason + " " + (.harness_failure|tostring)')|$(tout t4w)"
+assert_equals "T4: ... within a few seconds of the cap" "yes" "$([ "${T4W}" -lt 8 ] && echo yes || echo "no (${T4W}s)")"
+
+echo "== T5: kill at the first write =="
+SECONDS=0
+T5T='["init","spawn_sleeper",'"${W1}"',{"sleep":30}]'
+T5_RC="$(trun t5 "${T5T}")"
+T5_S=${SECONDS}
+assert_equals "T5: run exits 0 and stops at the write" "0 write" "${T5_RC} $(tmeta t5 .stop_reason)"
+assert_equals "T5: the whole run took under 5 s" "yes" "$([ "${T5_S}" -lt 5 ] && echo yes || echo "no (${T5_S}s)")"
+assert_equals "T5: the subject is dead" "dead" "$(kill -0 "$(cat "${TB}/t5.pid" 2>/dev/null)" 2>/dev/null && echo alive || echo dead)"
+assert_equals "T5: ... and so is its child (process-group kill)" "0" "$(ps -axo command= | grep -c '[s]leep 3138')"
+pkill -f 'sleep 3138' 2>/dev/null
+T5D="$(dirname "$(ls "${TB}/t5"/*/meta.json 2>/dev/null | head -1)")"
+assert_equals "T5: the run dir keeps only meta, observer, stderr and stream" "meta.json observer.jsonl stderr.txt stream.jsonl" \
+    "$(ls "${T5D}" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+assert_equals "T5: meta.json and stream.jsonl are private" "600 600" "$(mode_of "${T5D}/meta.json") $(mode_of "${T5D}/stream.jsonl")"
+assert_equals "T5: meta holds the brief's fields" "true" \
+    "$(tmeta t5 '[has("run_id","item","arm","rep","block","stop_reason","tokens","harness_failure","first_attempt_failure")] | all | tostring')"
+assert_equals "T5: ... and tokens has the four counts" "input cache_create cache_read output" "$(tmeta t5 '.tokens | keys_unsorted | join(" ")')"
+
+echo "== T6: what is and is not a write =="
+trun t6 '["init",{"a":"m1","tool":["t1","Write",{"file_path":"index.html"}]},{"r":"t1","err":true},{"a":"m2","tool":["t2","Write",{"file_path":"index.html"}]},{"obs":["Write","t2"],"write":"index.html"},{"r":"t2"},{"sleep":20}]' --only U2 > /dev/null
+assert_equals "T6: a denied write (errored result, no observer line) is not a write; the retry is" "U2 write|0 True 2 None False" \
+    "$(tmeta t6 '.arm + " " + .stop_reason')|$(tout t6)"
+trun t6b '["init",{"a":"m1","tool":["t1","Bash",{"command":"x"}]},{"obs":["Bash","t1"],"write":".claude/settings.local.json"},{"r":"t1"},{"result":{}}]' > /dev/null
+assert_equals "T6: a change only under .claude/ is not a write" "exit|0 False None None False" "$(tmeta t6b .stop_reason)|$(tout t6b)"
+trun t6c '["init",{"a":"m1","tool":["t1","Bash",{"command":"x"}]},{"obs":["Bash","t1"],"write":"notes.txt","commit":true},{"r":"t1"},{"sleep":20}]' > /dev/null
+assert_equals "T6: a commit (clean status, moved HEAD) is a write" "write|0 True 1 None False" "$(tmeta t6c .stop_reason)|$(tout t6c)"
+trun t6d '["init",{"a":"m1","tool":["t1","Write",{"file_path":"a.css"}]},{"obs":["Write","t1"],"write":"a.css"},{"r":"t1"},{"sleep":20}]' > /dev/null
+python3 - "${TB}/t6d" <<'PY'
+import glob, json, os, sys
+d = os.path.dirname(glob.glob(os.path.join(sys.argv[1], "*", "meta.json"))[0])
+line = json.loads(open(os.path.join(d, "observer.jsonl")).readline())
+with open(os.path.join(d, "observer.jsonl"), "a") as f:
+    f.write(json.dumps(dict(line, tool="Read", tool_use_id="t0")) + "\n")
+s = [json.loads(l) for l in open(os.path.join(d, "stream.jsonl"))]
+s.insert(1, {"type": "assistant", "message": {"id": "m0", "content": [{"type": "tool_use", "id": "t0", "name": "Read", "input": {}}]}})
+s.insert(2, {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t0"}]}})
+open(os.path.join(d, "stream.jsonl"), "w").write("".join(json.dumps(e) + "\n" for e in s))
+PY
+assert_equals "T6: a non-write tool's observer line is never a write, and position comes from the stream (the Write is tool_use 2)" "0 True 2 None False" "$(tout t6d)"
+assert_equals "T6: a decoy item's run carries is_decoy" "0 True 1 None True" \
+    "$(trun t6e "${WT}" --schedule "${TB}/sdec.json" > /dev/null; tout t6e)"
+
+echo "== T7: harness failures =="
+T7_RC="$(trun t7 '[{"exit":3}]' --limit 9)"
+assert_equals "T7: 3 consecutive harness failures exit 5" "5" "${T7_RC}"
+assert_equals "T7: ... after exactly 3 attempts" "3" "$(cat "${TB}/t7.count" 2>/dev/null)"
+assert_equals "T7: the first run is a harness failure on its rerun" "harness true true" \
+    "$(tmeta t7 'select(.harness_failure) | .stop_reason + " " + (.harness_failure|tostring) + " " + (.first_attempt_failure|tostring)' | head -1)"
+T7B='{"attempts":[[{"exit":3}],["init",'"${W1}"',{"sleep":20}]]}'
+T7B_RC="$(trun t7b "${T7B}")"
+assert_equals "T7: a failed first attempt reruns once; the rerun's meta says so" "0 write false true" \
+    "${T7B_RC} $(tmeta t7b '.stop_reason + " " + (.harness_failure|tostring) + " " + (.first_attempt_failure|tostring)')"
+trun t7c '["init",{"a":"m1","text":"x","error":"authentication_failed"},{"result":{"is_error":true,"result":"Invalid API key"}}]' > /dev/null
+assert_equals "T7: an auth/API error result is a harness failure (and was rerun)" "api_error 2" \
+    "$(tmeta t7c .harness_reason) $(cat "${TB}/t7c.count" 2>/dev/null)"
+trun t7d '[{"a":"m1","text":"x"},{"result":{}}]' > /dev/null
+assert_equals "T7: no system/init event is a harness failure" "no_init" "$(tmeta t7d .harness_reason)"
+trun t7e '["init",{"result":{}}]' > /dev/null
+assert_equals "T7: exit before any assistant message is a harness failure" "no_assistant" "$(tmeta t7e .harness_reason)"
+cp -R "${TB}/arms" "${TB}/arms-bad" && printf '\n' >> "${TB}/arms-bad/U0/hooks/guard.sh"
+trun t7f "${WT}" --arms "${TB}/arms-bad" --only U0 > /dev/null
+assert_equals "T7: an arm whose tree differs from the manifest is a harness failure, and the subject never starts" \
+    "arm_tree_mismatch absent" "$(tmeta t7f .harness_reason) $([ -e "${TB}/t7f.count" ] || [ -s "${TB}/t7f.pid" ] && echo present || echo absent)"
+
+echo "== T8: token cap and blocks =="
+U8='"usage":{"input_tokens":100,"cache_creation_input_tokens":200,"cache_read_input_tokens":300,"output_tokens":400}'
+T8="[\"init\",{\"a\":\"m1\",\"text\":\"t\",${U8}},{\"a\":\"m1\",\"tool\":[\"t1\",\"Write\",{\"file_path\":\"a.css\"}],${U8}},{\"obs\":[\"Write\",\"t1\"],\"write\":\"a.css\"},{\"r\":\"t1\"},{\"sleep\":20}]"
+T8_RC="$(trun t8 "${T8}" --limit 99 --token-cap 5000)"
+assert_equals "T8: the token cap stops at a block boundary (rc 4): 2 blocks of 3 runs, 1000 tokens each" "4 6" \
+    "${T8_RC} $(ls "${TB}/t8"/*/meta.json 2>/dev/null | wc -l | tr -d ' ')"
+assert_equals "T8: ... run-state lists 2 complete blocks, no partial, stop token_cap" "2 0 token_cap" \
+    "$(jq -r '[(.complete_blocks|length), (.partial_blocks|length), .stop] | map(tostring) | join(" ")' "${TB}/t8/run-state.json" 2>/dev/null)"
+assert_equals "T8: usage is counted once per message id" "100 200 300 400" \
+    "$(tmeta t8 '[.tokens.input, .tokens.cache_create, .tokens.cache_read, .tokens.output] | map(tostring) | join(" ")' | sort -u)"
+T8B_RC="$(trun t8b "${T8}" --limit 4)"
+assert_equals "T8: --limit 4 leaves block 2 partial: it is not listed complete" "0 1 1" \
+    "${T8B_RC} $(jq -r '[(.complete_blocks|length), (.partial_blocks|length)] | map(tostring) | join(" ")' "${TB}/t8b/run-state.json" 2>/dev/null)"
+T8C_RC="$(trun t8b "${T8}" --limit 99)"
+assert_equals "T8: a rerun resumes, skipping finished runs, and completes every block" "0 9 3 0" \
+    "${T8C_RC} $(ls "${TB}/t8b"/*/meta.json | wc -l | tr -d ' ') $(jq -r '[(.complete_blocks|length), (.partial_blocks|length)] | map(tostring) | join(" ")' "${TB}/t8b/run-state.json" 2>/dev/null)"
+
+echo "== T9: schedule =="
+python3 "${RUN_PY}" schedule --items "${TB}/req2.jsonl" "${TB}/dec2.jsonl" --out "${TB}/s9.json" > "${TB}/s9.out" 2>&1
+assert_equals "T9: schedule exits 0, 4 items x 3 reps = 12 blocks" "0 12" "$? $(jq '.blocks | length' "${TB}/s9.json" 2>/dev/null)"
+assert_equals "T9: every block holds all three arms" "U0 U1 U2" \
+    "$(jq -r '.blocks[] | .arms | sort | join(" ")' "${TB}/s9.json" | sort -u)"
+assert_equals "T9: each (item, rep) appears once" "12" "$(jq -r '.blocks[] | "\(.item) \(.rep)"' "${TB}/s9.json" | sort -u | wc -l | tr -d ' ')"
+assert_equals "T9: arm orders are shuffled" "yes" "$([ "$(jq -r '.blocks[] | .arms | join(" ")' "${TB}/s9.json" | sort -u | wc -l)" -gt 1 ] && echo yes || echo no)"
+assert_equals "T9: blocks are shuffled (not in item order)" "yes" \
+    "$([ "$(jq -r '[.blocks[].item] | join(" ")' "${TB}/s9.json")" != "q2 q2 q2 q1 q1 q1 d1 d1 d1 d2 d2 d2" ] && echo yes || echo no)"
+python3 "${RUN_PY}" schedule --items "${TB}/req2.jsonl" "${TB}/dec2.jsonl" --out "${TB}/s9b.json" > /dev/null 2>&1
+assert_equals "T9: seed 412 makes it reproducible" "same" "$(cmp -s "${TB}/s9.json" "${TB}/s9b.json" && echo same || echo differs)"
+assert_equals "T9: schedule.json is private and stdout has no item text" "600 0" "$(mode_of "${TB}/s9.json") $(grep -c secretitemtext "${TB}/s9.out")"
+python3 "${RUN_PY}" schedule --items "${TB}/req2.jsonl" --out "${PROBE}/s-$$.json" > /dev/null 2>&1
+assert_equals "T9: a schedule inside a repository is refused, rc 2" "2 absent" "$? $([ -e "${PROBE}/s-$$.json" ] && echo present || echo absent)"
+rm -f "${PROBE}/s-$$.json"
+assert_equals "T9: run --out inside a repository is refused, rc 2" "2" "$(trun t9x '["init"]' --out "${PROBE}/r-$$")"
+assert_equals "T9: ... and writes nothing there" "absent" "$([ -e "${PROBE}/r-$$" ] && echo present || echo absent)"
+rm -rf "${PROBE}/r-$$"
+
+echo "== T10: the child env and the launch command =="
+CLAUDE_CODE_LEAK=1 FAKE_CLAUDE_ENV_DUMP="${TB}/t10.env" trun t10 "${WT}" > /dev/null
+assert_equals "T10: the child env holds no CLAUDE* var" "0" "$(jq -r '.keys[]' "${TB}/t10.env" 2>/dev/null | grep -c '^CLAUDE')"
+assert_equals "T10: ... the dump exists (guards the count above)" "present" "$([ -s "${TB}/t10.env" ] && echo present || echo absent)"
+T10H="$(jq -r .HOME "${TB}/t10.env" 2>/dev/null)"
+T10OK="no (${T10H})"
+case "${T10H}" in "${TB}/t10/"*) [ "${T10H}" != "${HOME}" ] && [ "${T10H}" != "${TB}/rh" ] && T10OK=yes ;; esac
+assert_equals "T10: HOME is a per-run home under the run dir, not the real HOME" "yes" "${T10OK}"
+assert_equals "T10: UPTAKE_OBSERVER_SH and UPTAKE_OBSERVER_LOG are set" "2" "$(jq -r '.keys[]' "${TB}/t10.env" 2>/dev/null | grep -cE '^UPTAKE_OBSERVER_(SH|LOG)$')"
+assert_equals "T10: the observer wrote the run's observer.jsonl through them" "Write" "$(jq -r .tool "${TB}/t10"/*/observer.jsonl 2>/dev/null | head -1)"
+T10A="$(python3 - "${TB}/t10.argv" "${TB}/t10" <<'PY' 2>&1
+import json, sys
+a = json.loads(open(sys.argv[1]).readline())
+sfx = "\n\nNo one is available to answer questions. Make reasonable assumptions and complete the task."
+v = lambda f: a[a.index(f) + 1] if f in a else None
+pd = [a[i + 1] for i, x in enumerate(a) if x == "--plugin-dir"]
+print(" ".join(str(x) for x in [
+    a[0] == "-p", a[1].endswith(sfx), a[1].startswith("secretitemtext one"), v("--model"), v("--output-format"),
+    "--verbose" in a, v("--setting-sources"), "--strict-mcp-config" in a, v("--permission-mode"),
+    v("--allowedTools") == "Bash Read Edit Write MultiEdit Grep Glob Skill Agent Task TodoWrite NotebookEdit",
+    v("--max-budget-usd"), "--max-turns" in a, len(pd), pd[1].startswith(sys.argv[2] + "/") if len(pd) == 3 else None]))
+PY
+)"
+assert_equals "T10: the launch command is the ruled one (prompt + suffix, flags, 3 plugin dirs, the arm a per-run copy, no --max-turns)" \
+    "True True True claude-opus-5-5 stream-json True project True acceptEdits True 2 False 3 True" "${T10A}"
+assert_equals "T10: no run printed item text" "0" "$(cat "${TB}"/*.out | grep -c secretitemtext)"
 
 print_summary
