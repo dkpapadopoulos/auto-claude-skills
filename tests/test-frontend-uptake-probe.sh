@@ -6,6 +6,8 @@
 #          cp_upper), reusing score.py's read_tsv and resolve
 #   O1-O7  observer.sh and the fixtures
 #   N1-N9  nudge.sh: the U2 first-UI-write PreToolUse hook
+#   R1-R9  arms.py build and check: the three plugin-copy arms
+#   H1-H5  arms.py homes: one isolated HOME per arm
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -343,5 +345,109 @@ if [ -x /bin/bash ]; then
 else
     echo "SKIP: /bin/bash absent"
 fi
+
+# --- Part B: arm builder, equivalence check and isolated HOMEs (R1-R9, H1-H5) ---
+ARMS_PY="${PROBE}/arms.py"
+FP="${TEST_TMPDIR}/plugin"
+mkdir -p "${FP}/config" "${FP}/hooks"
+cat > "${FP}/config/default-triggers.json" <<'JSON'
+{"version":"1","skills":[{"name":"frontend-design","role":"domain","triggers":["old-fd"],"invoke":"Skill(frontend-design:frontend-design)"},{"name":"other","role":"domain","triggers":["keep"]}],
+ "methodology_hints":[{"name":"design-seed","triggers":["old-ds"],"hint":"h"}],"plugins":[]}
+JSON
+cat > "${FP}/hooks/hooks.json" <<'JSON'
+{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/hooks/session-start-hook.sh\""}]}],
+ "PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh\""}]}]}}
+JSON
+# the stub session-start hook: writes a registry from the plugin's own skills, and records its env.
+cat > "${FP}/hooks/session-start-hook.sh" <<'SH'
+#!/bin/bash
+mkdir -p "${HOME}/.claude"
+env | grep -c '^CLAUDE' > "${HOME}/.claude/stub-claude-env-count"
+printf '%s' "${PUSH_GATE_CAPTURE_DISABLE:-}" > "${HOME}/.claude/stub-capture"
+printf '%s' "${CLAUDE_PLUGIN_ROOT:-}" > "${HOME}/.claude/stub-root"
+jq '{skills: [.skills[] | {name, available: true}]}' "${CLAUDE_PLUGIN_ROOT}/config/default-triggers.json" > "${HOME}/.claude/.skill-registry-cache.json"
+SH
+printf '#!/bin/sh\nexit 0\n' > "${FP}/hooks/guard.sh"
+chmod +x "${FP}/hooks/session-start-hook.sh" "${FP}/hooks/guard.sh"
+cat > "${TEST_TMPDIR}/src-cfg.json" <<'JSON'
+{"skills":[{"name":"frontend-design","triggers":["new-fd"]}],"methodology_hints":[{"name":"design-seed","triggers":["new-ds-1","new-ds-2"]}]}
+JSON
+AR="$(printf '%s' "${TEST_TMPDIR}" | sed 's|//*|/|g')/arms"
+python3 "${ARMS_PY}" build --acs "${FP}" --out "${AR}" --triggers-from "${TEST_TMPDIR}/src-cfg.json" > "${TEST_TMPDIR}/r-build.out" 2>&1
+assert_equals "R0: build exits 0 and writes the manifest" "0 present" "$? $([ -f "${AR}/arms-manifest.json" ] && echo present || echo absent)"
+MAN="${AR}/arms-manifest.json"
+assert_equals "R1: U1 differs from U0 only in config/default-triggers.json" "config/default-triggers.json" \
+    "$(jq -r '.differs_from_U0.U1 | join(" ")' "${MAN}")"
+assert_equals "R1: ... and U0 differs from itself in nothing" "0" "$(jq '.differs_from_U0.U0 | length' "${MAN}")"
+assert_equals "R2: U2 differs only in hooks/hooks.json and hooks/uptake-nudge.sh" "hooks/hooks.json hooks/uptake-nudge.sh" \
+    "$(jq -r '.differs_from_U0.U2 | join(" ")' "${MAN}")"
+assert_equals "R5: the U1 patch sets role and required_when verbatim" "required|the turn creates or changes what a person sees on a screen" \
+    "$(jq -r '.skills[] | select(.name=="frontend-design") | [.role,.required_when] | join("|")' "${AR}/U1/config/default-triggers.json")"
+assert_equals "R5: ... and U0 and U2 keep role domain and no required_when" "domain,null domain,null" \
+    "$(jq -r '.skills[] | select(.name=="frontend-design") | [.role,(.required_when|tostring)] | join(",")' "${AR}/U0/config/default-triggers.json" "${AR}/U2/config/default-triggers.json" | tr '\n' ' ' | sed 's/ $//')"
+assert_equals "R6: every arm takes both triggers from --triggers-from" "new-fd new-ds-1,new-ds-2" \
+    "$(for a in U0 U1 U2; do jq -r '[(.skills[]|select(.name=="frontend-design")|.triggers|join(",")), (.methodology_hints[]|select(.name=="design-seed")|.triggers|join(","))] | join(" ")' "${AR}/${a}/config/default-triggers.json"; done | sort -u)"
+assert_equals "R6: other entries and fields are untouched" "keep h" \
+    "$(jq -r '[(.skills[]|select(.name=="other")|.triggers[0]), (.methodology_hints[0].hint)] | join(" ")' "${AR}/U1/config/default-triggers.json")"
+assert_equals "R7: U2 appends the nudge entry after the existing PreToolUse one" "Bash Edit|Write|MultiEdit|NotebookEdit \"\${CLAUDE_PLUGIN_ROOT}/hooks/uptake-nudge.sh\"" \
+    "$(jq -r '.hooks.PreToolUse | [.[0].matcher, .[1].matcher, .[1].hooks[0].command] | join(" ")' "${AR}/U2/hooks/hooks.json")"
+assert_equals "R7: ... the copy is nudge.sh, executable" "same yes" \
+    "$(cmp -s "${PROBE}/nudge.sh" "${AR}/U2/hooks/uptake-nudge.sh" && echo same || echo differs) $([ -x "${AR}/U2/hooks/uptake-nudge.sh" ] && echo yes || echo no)"
+python3 "${ARMS_PY}" check --arms "${AR}" > "${TEST_TMPDIR}/r9.out" 2>&1
+assert_equals "R9: check on a clean build exits 0" "0" "$?"
+
+printf 'x\n' > "${AR}/U1/hooks/extra.sh"
+python3 "${ARMS_PY}" check --arms "${AR}" > "${TEST_TMPDIR}/r3.out" 2>&1
+assert_equals "R3: an extra file in U1 exits 1" "1" "$?"
+assert_contains "R3: ... and names it" "hooks/extra.sh" "$(cat "${TEST_TMPDIR}/r3.out")"
+rm -f "${AR}/U1/hooks/extra.sh"
+printf '\n' >> "${AR}/U0/hooks/guard.sh"
+python3 "${ARMS_PY}" check --arms "${AR}" > "${TEST_TMPDIR}/r3b.out" 2>&1
+assert_equals "R3: a modified shared file (U0 drifts from the manifest) exits 1" "1" "$?"
+printf '#!/bin/sh\nexit 0\n' > "${AR}/U0/hooks/guard.sh"
+chmod +x "${AR}/U0/hooks/guard.sh"
+python3 "${ARMS_PY}" check --arms "${AR}" > /dev/null 2>&1
+assert_equals "R3: ... restored, it passes again" "0" "$?"
+
+cp "${MAN}" "${TEST_TMPDIR}/man.bak"
+jq '.arms.U2 = "0000"' "${TEST_TMPDIR}/man.bak" > "${MAN}"
+python3 "${ARMS_PY}" check --arms "${AR}" > "${TEST_TMPDIR}/r4.out" 2>&1
+assert_equals "R4: a tree hash mismatch exits 1" "1" "$?"
+assert_contains "R4: ... and names the arm" "U2" "$(cat "${TEST_TMPDIR}/r4.out")"
+cp "${TEST_TMPDIR}/man.bak" "${MAN}"
+chmod -x "${AR}/U2/hooks/uptake-nudge.sh"
+python3 "${ARMS_PY}" check --arms "${AR}" > /dev/null 2>&1
+assert_equals "R8: a lost executable bit exits 1" "1" "$?"
+chmod +x "${AR}/U2/hooks/uptake-nudge.sh"
+
+echo "== H1-H5: homes =="
+RH="$(printf '%s' "${TEST_TMPDIR}" | sed 's|//*|/|g')/real-home"
+mkdir -p "${RH}/Library/Keychains" "${RH}/.claude/plugins" "${RH}/.claude/skills"
+printf 'k\n' > "${RH}/Library/Keychains/k"
+printf '{"oauthAccount":{"a":1},"mcpServers":{"s":{}},"projects":{"/p":{"mcpServers":{"t":{}},"keep":1}}}' > "${RH}/.claude.json"
+printf '{"plugins":{}}' > "${RH}/.claude/plugins/installed_plugins.json"
+printf '{"skills":[{"name":"frontend-design","available":true},{"name":"other","available":true}]}' > "${RH}/.claude/.skill-registry-cache.json"
+snap() { (cd "$1" && find . -type f | sort | while IFS= read -r f; do printf '%s %s\n' "${f}" "$(shasum "${f}" | cut -d' ' -f1)"; done; find . | sort); }
+snap "${RH}" > "${TEST_TMPDIR}/rh.before"
+CLAUDE_CODE_X=leak python3 "${ARMS_PY}" homes --arms "${AR}" --out "${TEST_TMPDIR}/homes" --real-home "${RH}" > "${TEST_TMPDIR}/h.out" 2>&1
+assert_equals "H1: homes exits 0" "0" "$?"
+HM="${TEST_TMPDIR}/homes/U1"
+assert_equals "H2: HOME/Library is a symlink to the real Library" "${RH}/Library" "$(readlink "${HM}/Library")"
+assert_equals "H3: .claude.json has no mcpServers, top level or per project, and keeps the rest" "null null 1 1" \
+    "$(jq -r '[(.mcpServers|tostring), (.projects["/p"].mcpServers|tostring), .projects["/p"].keep, .oauthAccount.a] | join(" ")' "${HM}/.claude.json")"
+assert_equals "H3: ... mode 0600" "600" "$(mode_of "${HM}/.claude.json")"
+assert_equals "H4: the stub hook ran with the arm root, capture disabled and only CLAUDE_PLUGIN_ROOT as CLAUDE* (the leaked CLAUDE_CODE_X is stripped)" "${AR}/U1 1 1" \
+    "$(cat "${HM}/.claude/stub-root") $(cat "${HM}/.claude/stub-capture") $(cat "${HM}/.claude/stub-claude-env-count")"
+assert_equals "H4: plugins/ is exposed by symlink to the real one" "${RH}/.claude/plugins" "$(readlink "${HM}/.claude/plugins")"
+snap "${RH}" > "${TEST_TMPDIR}/rh.after"
+assert_equals "H5: nothing was written into the real home" "" "$(diff "${TEST_TMPDIR}/rh.before" "${TEST_TMPDIR}/rh.after")"
+python3 "${ARMS_PY}" check --arms "${AR}" --real-cache "${RH}/.claude/.skill-registry-cache.json" --homes "${TEST_TMPDIR}/homes" > "${TEST_TMPDIR}/h-ck.out" 2>&1
+assert_equals "H6: check --homes passes when the registries match the real cache" "0" "$?"
+jq '.skills[1].available = false' "${TEST_TMPDIR}/homes/U2/.claude/.skill-registry-cache.json" > "${TEST_TMPDIR}/reg.tmp" \
+    && cp "${TEST_TMPDIR}/reg.tmp" "${TEST_TMPDIR}/homes/U2/.claude/.skill-registry-cache.json"
+python3 "${ARMS_PY}" check --arms "${AR}" --real-cache "${RH}/.claude/.skill-registry-cache.json" --homes "${TEST_TMPDIR}/homes" > "${TEST_TMPDIR}/h-ck2.out" 2>&1
+assert_equals "H6: an available mismatch exits 1" "1" "$?"
+assert_contains "H6: ... naming the skill" "other" "$(cat "${TEST_TMPDIR}/h-ck2.out")"
+
 
 print_summary

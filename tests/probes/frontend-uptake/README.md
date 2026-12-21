@@ -63,3 +63,28 @@ retry passes. It also passes when the transcript shows a non-error `Skill` call 
 `frontend-design` (bare or `<plugin>:frontend-design`) or a non-error `Read` of
 `*/frontend-design/*/SKILL.md`; a call with no result yet does not count. A malformed payload, a
 missing transcript, no `jq`, or a `session_id` containing `/` or `..` allows (prints nothing, exit 0).
+
+## Part B: arms
+
+`arms.py` builds the three plugin copies and the isolated HOMEs the runner uses.
+
+```bash
+python3 arms.py build --acs <plugin-dir> --out <arms-dir> --triggers-from <default-triggers.json>
+python3 arms.py homes --arms <arms-dir> --out <homes-dir> [--real-home <dir>]
+python3 arms.py check --arms <arms-dir> [--real-cache ~/.claude/.skill-registry-cache.json --homes <homes-dir>]
+```
+
+- `build`: `U0` is a full copy; in every arm the `triggers` of `frontend-design` (`skills[]`) and
+  `design-seed` (`methodology_hints[]`) are set from `--triggers-from`. `U1` adds `role: required` and
+  `required_when` to the `frontend-design` skill entry. `U2` adds `hooks/uptake-nudge.sh` (a copy of
+  `nudge.sh`, executable) and appends a `PreToolUse` entry to `hooks/hooks.json`. The manifest
+  `arms-manifest.json` holds each tree hash (sorted relpath, content sha256 and executable bit) and each
+  arm's files that differ from U0.
+- `homes`: one HOME per arm (`make_home(arm_dir, home_dir, real_home)` is importable). `Library` is a
+  symlink to the real one; `.claude.json` is a 0600 copy without `mcpServers`; `.claude/` is empty except
+  read-only symlinks to the real `plugins/`, `skills/` and `skill-config.json`, the only places
+  `session-start-hook.sh` reads to decide `available`. The arm's own session-start hook is then run once
+  (CLAUDE* env stripped, shadow logs inside the arm HOME) and any process whose command line holds the arm HOME is
+  stopped.
+- `check`: exit 1 on a tree hash that differs from the manifest, a diff from U0 outside the declared files, a
+  registry skill set that differs from the real cache or between arms, or an `available` that differs.
