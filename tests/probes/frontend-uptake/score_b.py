@@ -27,10 +27,12 @@ call from observer.sh) and meta.json (`pristine_head`, `is_decoy`).
               arrives out of order cannot decide the run early.
 """
 import argparse
+import fnmatch
 import json
 import os
 import random
 import re
+import statistics
 import sys
 from fractions import Fraction
 from math import gcd
@@ -127,16 +129,35 @@ def _meta(run_dir):
         return {}
 
 
+def _positions(uses):
+    """({tool_use_id: position}, the position given to a line whose id is in no tool_use)."""
+    pos = {}
+    for i, (tid, _, _) in enumerate(uses, 1):
+        pos.setdefault(tid, i)
+    return pos, len(uses) + 1
+
+
+def _write_events(run_dir, pristine, pos, unplaced, observer_bytes=None):
+    """[(position, changed status lines)] for every observer line that is a write (see the module
+    docstring), in file order. The changed lines are those in this line's filtered status or the
+    previous line's but not both; a commit alone leaves none."""
+    out, prev = [], []
+    for ln in _read_jsonl(os.path.join(run_dir, "observer.jsonl"), observer_bytes):
+        st = filtered_status(ln.get("status"))
+        head = ln.get("head") if isinstance(ln.get("head"), str) else ""
+        if ln.get("tool") in WRITE_TOOLS and (st != prev or (pristine and head != pristine)):
+            out.append((pos.get(ln.get("tool_use_id"), unplaced), sorted(set(st) ^ set(prev))))
+        prev = st
+    return out
+
+
 def outcome(run_dir, live=False, observer_bytes=None):
     """observer_bytes reads only that prefix of observer.jsonl: run.py passes the size it saw when
     it decided, so the decision and the final outcome read the same lines."""
     meta = _meta(run_dir)
     pristine = meta.get("pristine_head") or ""
     uses, results = parse_stream(_read_jsonl(os.path.join(run_dir, "stream.jsonl")))
-    pos = {}
-    for i, (tid, _, _) in enumerate(uses, 1):
-        pos.setdefault(tid, i)
-    unplaced = len(uses) + 1
+    pos, unplaced = _positions(uses)
 
     inv = None
     for i, (tid, name, inp) in enumerate(uses, 1):
@@ -144,16 +165,8 @@ def outcome(run_dir, live=False, observer_bytes=None):
             inv = i
             break
 
-    first_write = None
-    prev = []
-    for ln in _read_jsonl(os.path.join(run_dir, "observer.jsonl"), observer_bytes):
-        st = filtered_status(ln.get("status"))
-        head = ln.get("head") if isinstance(ln.get("head"), str) else ""
-        if ln.get("tool") in WRITE_TOOLS and (st != prev or (pristine and head != pristine)):
-            p = pos.get(ln.get("tool_use_id"), unplaced)
-            if first_write is None or p < first_write:
-                first_write = p
-        prev = st
+    writes = _write_events(run_dir, pristine, pos, unplaced, observer_bytes)
+    first_write = min(p for p, _ in writes) if writes else None
 
     first = min(x for x in (inv, first_write) if x is not None) if (inv or first_write) else None
     determined = first is not None
@@ -173,12 +186,15 @@ def outcome(run_dir, live=False, observer_bytes=None):
 # point estimate and threshold comparison is exact (fractions.Fraction or integer sums), so a Δ of
 # exactly 1/5 built from thirds meets +0.20 and no float rounding can flip a verdict.
 #
-#   run dict    analyse() takes one dict per finished run (meta status "done"): item, arm, block,
-#               uptake 0/1 (outcome()), determined, harness (its final attempt is a harness failure:
-#               cannot-check), complete (its block is in run-state.json complete_blocks), and for the
-#               report only first_attempt_failure, stop_reason. A never-run or still-running run has
-#               no dict.
-#   scorable    complete and not harness. Undetermined runs are scorable and score 0.
+#   run dict    analyse() takes one dict per executed run (its final meta, status "done"): item, arm,
+#               block, uptake 0/1 (outcome()), determined, harness (its last attempt is a harness
+#               failure: cannot-check), complete (its block is in run-state.json complete_blocks), and
+#               for the report only first_attempt_failure, stop_reason. A never-run or still-running
+#               run, or a failed attempt whose rerun is still owed, has no dict.
+#   complete    a block is complete when all three arms have their final meta, cannot-check or not
+#               (run.py's run-state). A cannot-check run is excluded at run level; it does not void
+#               its block (fix round 1, replacing "complete blocks are blocks with no failure").
+#   scorable    in a complete block and not harness. Undetermined runs are scorable and score 0.
 #   items       strata {item: ui|ui-cap|decoy}; UI = ui + ui-cap. scheduled per arm = items x reps.
 #   UI uptake   per (UI item, arm): mean uptake over scorable runs. An item with no scorable run in
 #               any one arm is dropped from every arm. uptake(arm) = mean over kept items;
@@ -202,10 +218,14 @@ def outcome(run_dir, live=False, observer_bytes=None):
 #   qualifies   Δ >= 1/5 and Holm rejects and listed criterion and decoy rule.
 #   nominated   one qualifies: it. Both: U2 iff the U1-U2 interval's upper end < 0 (and U2's point
 #               is higher), else U1. Neither: none. cannot-check: none.
-#   cannot-check  an arm with > 10% cannot-check runs (of its scheduled runs, UI + decoy), or fewer
-#               than 90% of items (UI + decoy) with >= 2 complete blocks, or no UI item kept.
-#   sensitivity worst case, report only: runs in blocks where every arm finished (done or
-#               cannot-check); a treatment cannot-check scores 0, a U0 one scores 1; Δ recomputed.
+#   cannot-check  an arm with > 10% cannot-check runs of its EXECUTED runs (UI + decoy: every run dict
+#               of the arm), or fewer than 90% of items (UI + decoy) with >= 2 complete blocks, or no
+#               UI item kept.
+#   sensitivity worst case, report only: runs in complete blocks; a treatment cannot-check scores 0,
+#               a U0 one scores 1; Δ recomputed.
+#   secondary   report only, never decided on (score CLI): turns, tokens and cost, whether the first
+#               write touched a UI path (the fixture's UI_GLOBS), U2 nudge denies and what followed,
+#               routing-block sha and co-suggestion changes against the dry run.
 
 ARMS = ("U0", "U1", "U2")
 TREATMENTS = ("U1", "U2")
@@ -359,7 +379,8 @@ def analyse(runs, listed, fixtures, strata, reps=REPS, n_flip=N_FLIP, n_boot=N_B
     """The decision rule over run dicts (see DECISION RULE above).
     listed {(item, arm): 0/1} from the dry run (only (item, "U0") is read; absent counts as 0);
     fixtures {item: fixture} and strata {item: ui|ui-cap|decoy} from the items files, which also fix
-    the item set and the scheduled runs (items x reps per arm). exact=True uses the exact sign-flip
+    the item set and the scheduled runs (items x reps per arm; reported only, the 10% cannot-check
+    share is over each arm's executed runs, i.e. its run dicts). exact=True uses the exact sign-flip
     p instead of n_flip Monte Carlo draws; lazy_boot=True bootstraps only when both arms qualify."""
     ui = frozenset(i for i, s in strata.items() if s in UI_STRATA)
     dec = frozenset(i for i, s in strata.items() if s == "decoy")
@@ -382,9 +403,9 @@ def analyse(runs, listed, fixtures, strata, reps=REPS, n_flip=N_FLIP, n_boot=N_B
 
     reasons = []
     for a in ARMS:
-        cc, sch = arms[a]["cannot_check"], arms[a]["scheduled"]
-        if sch and Fraction(cc, sch) > CC_MAX:
-            reasons.append("%s cannot-check runs %d/%d > 10%%" % (a, cc, sch))
+        cc, ex = arms[a]["cannot_check"], arms[a]["done"]
+        if ex and Fraction(cc, ex) > CC_MAX:
+            reasons.append("%s cannot-check runs %d/%d executed > 10%%" % (a, cc, ex))
     blocks = {}
     for r in runs:
         if r.get("complete") is True:
@@ -448,13 +469,8 @@ def analyse(runs, listed, fixtures, strata, reps=REPS, n_flip=N_FLIP, n_boot=N_B
     else:
         verdict, nominated = "decided", qual[0] if qual else "none"
 
-    present = {}
-    for r in runs:
-        present.setdefault((r.get("item"), r.get("block")), set()).add(r.get("arm"))
-    settled = frozenset(k for k, v in present.items() if v >= set(ARMS))
-
     def worst(r):
-        if (r.get("item"), r.get("block")) not in settled:
+        if r.get("complete") is not True:
             return None
         if r.get("harness") is True:
             return 1 if r.get("arm") == "U0" else 0
@@ -520,15 +536,80 @@ def read_dryrun(dr):
     return listed, shas
 
 
-def load_runs(rdir, strata):
-    """(runs, meta_outcome_mismatches): one dict per R/<run_id>/meta.json with status done. The
-    outcome is recomputed with outcome(); meta's own copy is only compared."""
+MAX_ATTEMPTS = 2  # run.py takes its MAX_ATTEMPTS from here
+NUDGE_REASON = ("Before the first UI write in this session: invoke Skill(frontend-design:frontend-design) for "
+                "visual direction, or retry this write to proceed without it.")
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+
+
+def _result_text(blk):
+    c = blk.get("content")
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return "".join(x["text"] for x in c if isinstance(x, dict) and isinstance(x.get("text"), str))
+    return ""
+
+
+def run_secondary(run_dir):
+    """Report-only facts of one run: first_write_paths (None: no write; []: a write whose paths the
+    observer cannot show, a commit alone; else the paths of the status lines it changed, unquoted, both
+    sides of a rename) and nudge (None: no tool_result carries NUDGE_REASON; else what came first after
+    the first such deny: "invocation", "write" (a retry or any other write) or "neither")."""
+    meta = _meta(run_dir)
+    events = _read_jsonl(os.path.join(run_dir, "stream.jsonl"))
+    uses, results = parse_stream(events)
+    pos, unplaced = _positions(uses)
+    denied = []
+    for ev in events:
+        if ev.get("type") != "user":
+            continue
+        for blk in _content(ev):
+            if isinstance(blk, dict) and blk.get("type") == "tool_result" and NUDGE_REASON in _result_text(blk):
+                if blk.get("tool_use_id") in pos:
+                    denied.append(pos[blk.get("tool_use_id")])
+    invs = [i for i, (tid, name, inp) in enumerate(uses, 1)
+            if qualifies(name, inp) and tid in results and not results[tid]]
+    writes = _write_events(run_dir, meta.get("pristine_head") or "", pos, unplaced)
+    paths = None
+    if writes:
+        paths = [x for ln in min(writes, key=lambda w: w[0])[1] for x in _paths(ln)]
+    nudge = None
+    if denied:
+        d = min(denied)
+        ni = min((i for i in invs if i > d), default=None)
+        nw = min((w for w, _ in writes if w > d), default=None)
+        nudge = "invocation" if ni is not None and (nw is None or ni < nw) else ("write" if nw is not None else "neither")
+    return {"first_write_paths": paths, "nudge": nudge}
+
+
+def read_ui_globs(fixtures_dir, fixture):
+    try:
+        with open(os.path.join(fixtures_dir, fixture, "UI_GLOBS"), encoding="utf-8") as f:
+            return [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
+    except OSError:
+        return []
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def load_runs(rdir, strata, fixtures=None, fixtures_dir=FIXTURES):
+    """(runs, meta_outcome_mismatches): one dict per executed run, i.e. R/<run_id>/meta.json with
+    status done that is final (not a harness failure, or a harness failure after MAX_ATTEMPTS
+    attempts: cannot-check). The outcome is recomputed with outcome(); meta's own copy is only
+    compared. Every block in run-state.json complete_blocks must hold exactly one executed run per
+    arm, all of one item, or the input is refused. Each dict also carries report-only fields: turns,
+    tokens and cost (summed over every attempt), first_write (ui|non_ui|unknown|none, by the
+    fixture's UI_GLOBS) and nudge (see run_secondary)."""
     with open(os.path.join(rdir, "run-state.json"), encoding="utf-8") as f:
         state = json.load(f)
     cb = state.get("complete_blocks") if isinstance(state, dict) else None
     if not isinstance(cb, list):
         raise ValueError("run-state.json has no complete_blocks list")
     complete = frozenset(b for b in cb if isinstance(b, int) and not isinstance(b, bool))
+    globs = {}
     runs, seen, mismatch = [], set(), 0
     for name in sorted(os.listdir(rdir)):
         rd = os.path.join(rdir, name)
@@ -547,21 +628,104 @@ def load_runs(rdir, strata):
             raise ValueError("%s: item not in the items files" % name)
         if arm not in ARMS or not isinstance(block, int) or isinstance(block, bool) or not isinstance(hf, bool):
             raise ValueError("%s: meta.json needs arm U0|U1|U2, an int block and a bool harness_failure" % name)
+        parked = sorted(d for d in os.listdir(rd) if d.startswith("attempt-") and os.path.isdir(os.path.join(rd, d)))
+        if hf and len(parked) + 1 < MAX_ATTEMPTS:
+            continue
         if (item, arm, block) in seen:
             raise ValueError("%s: a second run of item, arm and block" % name)
         seen.add((item, arm, block))
+        tokens, cost, n_cost = {}, 0.0, 0
+        for mm in [m] + [_meta(os.path.join(rd, d)) for d in parked]:
+            t = mm.get("tokens")
+            for k, v in (t.items() if isinstance(t, dict) else ()):
+                if _num(v):
+                    tokens[k] = tokens.get(k, 0) + v
+            if _num(mm.get("total_cost_usd")):
+                cost, n_cost = cost + mm["total_cost_usd"], n_cost + 1
+        r = {"item": item, "arm": arm, "block": block, "harness": hf, "complete": block in complete,
+             "first_attempt_failure": m.get("first_attempt_failure") is True, "stop_reason": m.get("stop_reason"),
+             "routing_sha256": m.get("routing_sha256"), "tokens": tokens, "cost": cost if n_cost else None,
+             "turns": m.get("assistant_messages") if _num(m.get("assistant_messages")) else None,
+             "first_write": None, "nudge": None}
         if hf:
-            o = {"uptake": 0, "determined": False}
+            r.update(uptake=0, determined=False)
         else:
             o = outcome(rd)
             mo = m.get("outcome")
             if isinstance(mo, dict) and (mo.get("uptake"), bool(mo.get("determined"))) != (o["uptake"], o["determined"]):
                 mismatch += 1
-        runs.append({"item": item, "arm": arm, "block": block, "uptake": o["uptake"], "determined": o["determined"],
-                     "harness": hf, "complete": block in complete and not hf,
-                     "first_attempt_failure": m.get("first_attempt_failure") is True,
-                     "stop_reason": m.get("stop_reason"), "routing_sha256": m.get("routing_sha256")})
+            r.update(uptake=o["uptake"], determined=o["determined"])
+            sec = run_secondary(rd)
+            fx = (fixtures or {}).get(item, "")
+            if fx not in globs:
+                globs[fx] = read_ui_globs(fixtures_dir, fx) if fx else []
+            paths = sec["first_write_paths"]
+            if paths is None:
+                r["first_write"] = "none"
+            elif not paths:
+                r["first_write"] = "unknown"
+            else:
+                r["first_write"] = "ui" if any(fnmatch.fnmatchcase(x, g) for x in paths for g in globs[fx]) else "non_ui"
+            r["nudge"] = sec["nudge"]
+        runs.append(r)
+    by_block = {}
+    for r in runs:
+        by_block.setdefault(r["block"], []).append(r)
+    for b in sorted(complete):
+        rs = by_block.get(b, [])
+        if len(rs) != len(ARMS) or set(r["arm"] for r in rs) != set(ARMS) or len(set(r["item"] for r in rs)) != 1:
+            raise ValueError("run-state.json lists block %d complete, but it does not hold one executed run per arm "
+                             "of one item (%d found)" % (b, len(rs)))
     return runs, mismatch
+
+
+def secondary_lines(runs, shas, strata):
+    """Report-only lines per arm: turns, tokens and cost, the first write's UI class, U2 nudge denies
+    and what followed, routing sha against the dry run, co-suggestion changes against U0."""
+    out = []
+    for a in ARMS:
+        rs = [r for r in runs if r["arm"] == a]
+        turns = sorted(r["turns"] for r in rs if not r["harness"] and r.get("turns") is not None)
+        out.append("turns %s: median=%s max=%s (n=%d)" % (
+            a, "%g" % statistics.median(turns) if turns else "n/a", "%g" % turns[-1] if turns else "n/a", len(turns)))
+        tok = {}
+        for r in rs:
+            for k, v in r.get("tokens", {}).items():
+                tok[k] = tok.get(k, 0) + v
+        costs = [r["cost"] for r in rs if r.get("cost") is not None]
+        out.append("tokens %s: %s cost_usd=%s (%d runs with a cost)" % (
+            a, " ".join("%s=%s" % (k, "%g" % tok[k]) for k in sorted(tok)) or "-",
+            "%.4f" % sum(costs) if costs else "n/a", len(costs)))
+        fw = {}
+        for r in rs:
+            if not r["harness"]:
+                fw[r["first_write"]] = fw.get(r["first_write"], 0) + 1
+        out.append("first_write_ui %s: ui=%d non_ui=%d unknown=%d no_write=%d" % (
+            a, fw.get("ui", 0), fw.get("non_ui", 0), fw.get("unknown", 0), fw.get("none", 0)))
+        nd = [r["nudge"] for r in rs if r.get("nudge")]
+        out.append("nudge %s: denied_runs=%d then_invocation=%d then_write=%d then_neither=%d" % (
+            a, len(nd), nd.count("invocation"), nd.count("write"), nd.count("neither")))
+        m = mm = na = 0
+        for r in rs:
+            if r["harness"]:
+                continue
+            want, got = shas.get((r["item"], a)), r.get("routing_sha256")
+            if want is None or not isinstance(got, str):
+                na += 1
+            elif got == want:
+                m += 1
+            else:
+                mm += 1
+        out.append("routing_sha %s: match=%d mismatch=%d n/a=%d" % (a, m, mm, na))
+        ch = cna = 0
+        for it in sorted(strata):
+            x, y = shas.get((it, a)), shas.get((it, "U0"))
+            if x is None or y is None:
+                cna += 1
+            elif x != y:
+                ch += 1
+        out.append("cosuggest_changed %s: items=%d of %d n/a=%d" % (a, ch, len(strata), cna))
+    return out
 
 
 def _f4(x):
@@ -575,7 +739,7 @@ def _ci(ci):
     return "[%s,%s]" % (_f4(ci[0]), _f4(ci[1])) if ci else "n/a"
 
 
-def report(res, routing=None, mismatch=None):
+def report(res, secondary=None, mismatch=None):
     """The analyse() dict as aligned text: counts, ids and statistics only, never item text."""
     s, ui, dc = res["settings"], res["ui"], res["decoy"]
     yn = lambda b: "yes" if b else "no"
@@ -586,10 +750,10 @@ def report(res, routing=None, mismatch=None):
            "dropped_decoy: %s" % (" ".join(dc["dropped"]) or "-")]
     for a in ARMS:
         r = res["arms"][a]
-        out.append("runs %s: scheduled=%d done=%d cannot_check=%d (%.1f%%) scorable=%d undetermined=%d "
-                   "first_attempt_failures=%d stops=%s"
+        out.append("runs %s: scheduled=%d executed=%d cannot_check=%d (%.1f%% of executed) scorable=%d "
+                   "undetermined=%d first_attempt_failures=%d stops=%s"
                    % (a, r["scheduled"], r["done"], r["cannot_check"],
-                      100.0 * r["cannot_check"] / r["scheduled"] if r["scheduled"] else 0.0, r["scorable"],
+                      100.0 * r["cannot_check"] / r["done"] if r["done"] else 0.0, r["scorable"],
                       r["undetermined"], r["first_attempt_failures"],
                       ",".join("%s:%d" % kv for kv in sorted(r["stops"].items())) or "-"))
     u0 = res["arms"]["U0"]["uptake"]
@@ -606,9 +770,7 @@ def report(res, routing=None, mismatch=None):
         out.append("decoy_flagged %s: %s" % (a, " ".join(dc["flagged"][a]) or "-"))
     out.append("diff U1-U2: %s ci95=%s" % (_f4(res["diff_U1_U2"]["point"]), _ci(res["diff_U1_U2"]["ci95"])))
     out.append("sensitivity_worst_case: U1=%s U2=%s" % (_f4(res["sensitivity"]["U1"]), _f4(res["sensitivity"]["U2"])))
-    for a in ARMS:
-        if routing is not None:
-            out.append("routing_sha %s: match=%d mismatch=%d n/a=%d" % ((a,) + routing[a]))
+    out.extend(secondary or [])
     if mismatch is not None:
         out.append("meta_outcome_mismatch: %d" % mismatch)
     out.append("coverage: items_with_2_complete_blocks=%d/%d" % (res["coverage"]["with_2_complete"], res["coverage"]["items"]))
@@ -625,26 +787,12 @@ def cmd_score(a):
         missing = sorted(it for it, s in strata.items() if s in UI_STRATA and (it, "U0") not in listed)
         if missing:
             raise ValueError("dry run has no U0 row for %d UI item(s): %s" % (len(missing), " ".join(missing)))
-        runs, mismatch = load_runs(a.runs, strata)
+        runs, mismatch = load_runs(a.runs, strata, fixtures, a.fixtures)
     except (OSError, ValueError) as e:
         print("bad input: %s" % e, file=sys.stderr)
         return 2
     res = analyse(runs, listed, fixtures, strata)
-    routing = {}
-    for arm in ARMS:
-        m = mm = na = 0
-        for r in runs:
-            if r["arm"] != arm or r["harness"]:
-                continue
-            want, got = shas.get((r["item"], arm)), r.get("routing_sha256")
-            if want is None or not isinstance(got, str):
-                na += 1
-            elif got == want:
-                m += 1
-            else:
-                mm += 1
-        routing[arm] = (m, mm, na)
-    print(report(res, routing, mismatch))
+    print(report(res, secondary_lines(runs, shas, strata), mismatch))
     return 3 if res["verdict"] == "cannot-check" else 0
 
 
@@ -668,10 +816,7 @@ def _sim_once(rng, cfg, base, eff, spread, boots):
                 miss = rng.random() < cfg["missing"]
                 up = 1 if rng.random() < pa else 0
                 rs.append({"item": iid, "arm": a, "block": block, "uptake": 0 if miss else up, "harness": miss,
-                           "determined": True})
-            ok = not any(r["harness"] for r in rs)
-            for r in rs:
-                r["complete"] = ok
+                           "determined": True, "complete": True})
             runs.extend(rs)
     return analyse(runs, cfg["listed"], cfg["fixtures"], cfg["strata"], cfg["reps"], n_boot=boots,
                    seed=SEED, exact=True, lazy_boot=True)
@@ -681,7 +826,8 @@ def simulate(n_ui, n_decoy, reps, sims, boots, seed, missing, decoy_rate, listed
     """Operating characteristics of analyse() (exact sign-flip p). UI item i: fixture f(i%2), listed iff
     i < round(n_ui*listed_share) (half of each fixture at 0.5). Per scenario a fresh random.Random(seed):
     per sim, the boosted third (rng.sample, `third` only), then per item, rep, arm (U0,U1,U2): a
-    missing draw (cannot-check, which leaves the block incomplete) and an uptake draw."""
+    missing draw and an uptake draw. A missing run is a cannot-check run, excluded at run level; every
+    block is executed in full, so every block is complete."""
     ui_ids = ["u%02d" % i for i in range(n_ui)]
     dec_ids = ["d%02d" % i for i in range(n_decoy)]
     n_listed = int(round(n_ui * listed_share))
@@ -694,12 +840,13 @@ def simulate(n_ui, n_decoy, reps, sims, boots, seed, missing, decoy_rate, listed
         "p=exact-sign-flip" % (n_ui, n_decoy, reps, sims, boots, seed, missing, decoy_rate, listed_share))
     scen = [("null", b, 0.0, "even") for b in (0.05, 0.10)] + \
            [("power", b, e, s) for b in (0.05, 0.10) for e in (0.20, 0.30) for s in ("even", "third")]
-    null_rates, power30 = [], []
+    null_rates, power30, holm_null = [], [], []
     for kind, base, eff, spread in scen:
         rng = random.Random(seed)
-        n = {"any": 0, "U1": 0, "U2": 0, "nomU1": 0, "cc": 0}
+        n = {"any": 0, "U1": 0, "U2": 0, "nomU1": 0, "cc": 0, "holm": 0}
         for _ in range(sims):
             res = _sim_once(rng, cfg, base, eff, spread, boots)
+            n["holm"] += 1 if any(res["arms"][a]["holm"] for a in TREATMENTS) else 0
             if res["verdict"] == "cannot-check":
                 n["cc"] += 1
                 continue
@@ -713,8 +860,12 @@ def simulate(n_ui, n_decoy, reps, sims, boots, seed, missing, decoy_rate, listed
             "cannot_check=%.4f" % (kind, base, eff, spread, sims, r["any"], r["U1"], r["U2"], r["nomU1"], r["cc"]))
         if kind == "null":
             null_rates.append(r["any"])
+            holm_null.append((base, r["holm"]))
         elif eff == 0.30 and spread == "even":
             power30.append(r["U1"])
+    for base, rate in holm_null:
+        out("null_holm_any_reject baseline=%.2f rate=%.4f (report only: P(Holm rejects >= 1 arm), both null, any "
+            "verdict)" % (base, rate))
     out("headline null_false_qualification=%.4f (worst of baselines 0.05 0.10: P(any arm qualifies), both null; "
         "gate <= 0.05)" % max(null_rates))
     out("headline power_+0.30_even=%.4f (worst of baselines 0.05 0.10: P(U1 qualifies), U2 null; gate >= 0.70)"
@@ -723,8 +874,10 @@ def simulate(n_ui, n_decoy, reps, sims, boots, seed, missing, decoy_rate, listed
 
 
 def cmd_simulate(a):
-    if a.sims < 1 or a.n_ui < 3 or a.n_decoy < 0 or a.reps < 1 or a.boots < 0:
-        print("bad input: --sims >= 1, --n-ui >= 3, --reps >= 1", file=sys.stderr)
+    if a.sims < 1 or a.n_ui < 3 or a.n_decoy < 0 or a.reps < 1 or a.boots < 0 \
+            or not all(0.0 <= x <= 1.0 for x in (a.missing, a.decoy_rate, a.listed_share)):
+        print("bad input: needs --sims >= 1, --n-ui >= 3, --n-decoy >= 0, --reps >= 1, --boots >= 0, and "
+              "--missing, --decoy-rate, --listed-share in [0, 1]", file=sys.stderr)
         return 2
     simulate(a.n_ui, a.n_decoy, a.reps, a.sims, a.boots, a.seed, a.missing, a.decoy_rate, a.listed_share)
     return 0
@@ -737,6 +890,7 @@ def main(argv=None):
     s.add_argument("--runs", required=True, help="run.py's --out dir (R/<run_id>/, R/run-state.json)")
     s.add_argument("--dryrun", required=True, help="the dry-run dir holding summary.tsv")
     s.add_argument("--items", nargs="+", required=True, help="the requests and decoys jsonl files")
+    s.add_argument("--fixtures", default=FIXTURES, help="fixture dirs holding UI_GLOBS (report only)")
     m = sp.add_parser("simulate")
     m.add_argument("--n-ui", type=int, default=24)
     m.add_argument("--n-decoy", type=int, default=24)

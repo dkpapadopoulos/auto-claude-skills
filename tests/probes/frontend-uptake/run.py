@@ -38,7 +38,8 @@ run left `running` by an interrupted runner moves to interrupted-<n>/ and is rer
 as an attempt. The token cap (the sum of input, cache_create, cache_read and output over every attempt
 in R) is checked before each block: on reaching it the run stops with exit 4. R/run-state.json, written
 on every exit (including an exception, Ctrl-C and SIGTERM), lists complete_blocks (every scheduled run
-has a non-harness meta) and partial_blocks; only complete blocks are scored. --limit K stops after K
+has its final meta: done, or cannot-check after its last attempt) and partial_blocks; only complete
+blocks are scored, and a cannot-check run is excluded at run level, never voiding its block. --limit K stops after K
 new runs (exit 0). Every GIT_* variable is dropped from the subject's env.
 
 Exit codes: 0 done or limit, 2 bad input or an output path inside a git repository, 4 token cap,
@@ -91,7 +92,7 @@ TURN_CAP = 10
 WALL_CAP = 480
 KILL_GRACE = 10
 MAX_CONSECUTIVE = 3
-MAX_ATTEMPTS = 2
+MAX_ATTEMPTS = score_b.MAX_ATTEMPTS  # one constant: the scorer's finality test reads the same one
 STDERR_KEEP = 64 * 1024
 OBSERVER = os.path.join(_HERE, "observer.sh")
 FIXTURES = os.path.join(_HERE, "fixtures")
@@ -570,17 +571,31 @@ def _tokens_spent(out):
     return total
 
 
+def _final(out, run_id):
+    """The run has its final meta: done and not a harness failure, or a harness failure with every
+    attempt used (cannot-check). A failed attempt whose rerun is still owed is not final."""
+    if _done(out, run_id):
+        return True
+    m = _meta_at(os.path.join(out, run_id, "meta.json"))
+    return (m is not None and m.get("status") == "done" and m.get("harness_failure") is True
+            and _attempts_used(out, run_id) >= MAX_ATTEMPTS)
+
+
 def _write_state(out, plan, stop):
+    """complete_blocks: every run of the block is final (a cannot-check run does not void its block;
+    the scorer excludes it at run level). partial_blocks: some but not all final."""
     complete, partial = [], []
     for block, specs in plan:
-        done = [s for s in specs if _done(out, s["run_id"])]
-        if len(done) == len(specs):
+        final = [s for s in specs if _final(out, s["run_id"])]
+        if len(final) == len(specs):
             complete.append(block)
-        elif done:
+        elif final:
             partial.append(block)
     _write_json(os.path.join(out, "run-state.json"),
                 {"stop": stop, "complete_blocks": complete, "partial_blocks": partial,
                  "runs_done": sum(1 for _, specs in plan for s in specs if _done(out, s["run_id"])),
+                 "runs_cannot_check": sum(1 for _, specs in plan for s in specs
+                                          if _final(out, s["run_id"]) and not _done(out, s["run_id"])),
                  "runs_scheduled": sum(len(specs) for _, specs in plan), "tokens_spent": _tokens_spent(out)})
     return complete, partial
 

@@ -126,7 +126,8 @@ in the dry run, or that item's runs all fail as `no_routing`. A run gets at most
 attempts across resumes (a failed one moves to `attempt-<n>/`); three failures in a row exit 5, and the same
 command resumes (a run left `running` moves to `interrupted-<n>/` and is rerun, not counted). The token cap
 is checked before each block (exit 4); `<out>/run-state.json`, written on every exit including SIGTERM
-(exit 130), lists `complete_blocks`, the only blocks to score. The subject's env carries no `CLAUDE*` and no
+(exit 130), lists `complete_blocks` (every run of the block has its final meta: done, or cannot-check after its
+last attempt), the only blocks to score; a cannot-check run is excluded at run level and does not void its block. The subject's env carries no `CLAUDE*` and no
 `GIT_*` variable.
 
 Controller rulings (Task 8 review): the turn cap stops when an 11th top-level assistant message appears, so
@@ -142,15 +143,31 @@ python3 score_b.py score --runs "$R/runs" --dryrun "$DR" --items requests.jsonl 
 python3 score_b.py simulate [--n-ui 24 --n-decoy 24 --reps 3 --sims 2000 --boots 1000 --seed 412]
 ```
 
-`score` reads every `R/<run_id>/meta.json` with status `done`, recomputes each run's outcome with
-`outcome()` (meta's copy is only compared: `meta_outcome_mismatch`), takes `complete_blocks` from
-`R/run-state.json`, `listed_fd` (column 3) and the sha (column 6) from `<dryrun>/summary.tsv`, and
-fixture and stratum from the items files (never the text). It prints counts, ids and statistics only.
-Exit 0 decided, 3 cannot-check, 2 bad input (including a UI item with no U0 dry-run row).
+`score` reads every executed run: an `R/<run_id>/meta.json` with status `done` that is final (not a harness
+failure, or one after both attempts: cannot-check; a failed first attempt whose rerun is still owed is not
+executed). It recomputes each run's outcome with `outcome()` (meta's copy is only compared:
+`meta_outcome_mismatch`), takes `complete_blocks` from `R/run-state.json` (every block listed there must
+hold one executed run per arm, all of one item, or the input is refused), `listed_fd` (column 3) and the sha
+(column 6) from `<dryrun>/summary.tsv`, and fixture and stratum from the items files (never the text). A
+cannot-check run is excluded at run level and does not void its block; the 10% cannot-check share is over
+each arm's executed runs. It prints counts, ids and statistics only. Exit 0 decided, 3 cannot-check, 2 bad
+input (a UI item with no U0 dry-run row, an unknown item, a duplicate (item, arm, block), a block listed
+complete without one run per arm). Report-only lines, never decided on: turns (median, max), tokens by
+kind and cost over every attempt, whether the first write touched the fixture's `UI_GLOBS` (`--fixtures`,
+default `fixtures/`), U2 nudge denies (a `tool_result` holding the verbatim reason) and whether an
+invocation, a write or neither came next, the run's routing sha against the dry run's, and per arm the
+items whose dry-run sha differs from U0's (`cosuggest_changed`).
 `analyse(runs, listed, fixtures, strata, ...)` is the rule itself; the comment block "DECISION RULE" in
 `score_b.py` states every step as coded (scorable runs, item dropping, the 100,000-draw sign-flip test
 with U1's draws before U2's from one `random.Random(412)`, Holm, the fixture-stratified bootstrap from
 its own `random.Random(412)`, the listed stratum, the decoy rule, nomination, cannot-check and the
 worst-case sensitivity Δ). `simulate` runs the same `analyse()` with the exact sign-flip p (dynamic
 programming over integer sums) and bootstraps only when both arms qualify; a missing run is a
-cannot-check run, so its block is incomplete, as in `run.py`.
+cannot-check run, excluded at run level, and its block stays complete. It also prints, report only,
+P(Holm rejects at least one arm) with both arms null, per baseline.
+
+**Contract for the dry run (Task 7).** `summary.tsv` column 6, `cosuggest_sha`, must be the sha256 of the
+same routing-block text `run.py` saves as `routing.txt`: the `UserPromptSubmit` additionalContext from the
+`SKILL ACTIVATION` marker on, UTF-8, no trailing newline added. Then `routing_sha` compares like with like
+(a run's `routing_sha256` against its item and arm's snapshot), and `cosuggest_changed` counts the items
+whose block differs from U0's. A value that is not 64 lowercase hex digits counts as n/a.

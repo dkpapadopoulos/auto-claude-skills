@@ -10,7 +10,7 @@
 #   H1-H5  arms.py homes: one isolated HOME per arm
 #   T1-T16 run.py (schedule, run) and score_b.py outcome() over scripted traces replayed by
 #          fake_claude.py; no real `claude` runs
-#   S1-S17 score_b.py analyse(), the `score` CLI over built run dirs, and `simulate`
+#   S1-S20 score_b.py analyse(), the `score` CLI over built run dirs, and `simulate`
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -899,14 +899,23 @@ SBD="$(printf '%s' "${TEST_TMPDIR}" | sed 's|//*|/|g')/sb"
 mkdir -p "${SBD}"
 # mkb.py <dir> < spec: builds <dir>/{requests.jsonl,decoys.jsonl,R/,DR/summary.tsv} the way run.py and the
 # Task 7 dry run lay them out. Spec lines: <id> <fixture> <stratum> <listed_fd for U0> <U0> <U1> <U2>, one
-# code per rep: 1 uptake, 0 write, u undetermined (turn cap), f write after a failed first attempt,
-# x uptake with a routing sha differing from the dry run's, h cannot-check (final attempt a harness
-# failure), - never run. A block is complete when every arm's code is one of 10fux.
+# code per rep: 1 uptake, 0 write (a.css), u undetermined (turn cap), f write after a failed first attempt,
+# x uptake with a routing sha differing from the dry run's, h cannot-check (2nd attempt a harness failure,
+# the 1st parked in attempt-1/), p a 1st-attempt harness failure whose rerun is still owed (not executed),
+# n U2 nudge deny then Skill, w nudge deny then a retry write of index.html, q a write renaming old.txt to
+# "new page.html", k a commit alone (head moved, status clean), - never run. A block is complete (run.py)
+# when every arm has a final meta: every code but p and -. Every meta carries tokens 10/20/30/40, cost
+# 0.01 and assistant_messages 2 (3 for n and w). The dry-run sha is a*64 (c*64 for U1), as is the run's.
 cat > "${SBD}/mkb.py" <<'PY'
 import json, os, sys
 d = sys.argv[1]
-SHA = "a" * 64
 ARMS = ("U0", "U1", "U2")
+SHAS = {"U0": "a" * 64, "U1": "c" * 64, "U2": "a" * 64}
+TOK = {"input": 10, "cache_create": 20, "cache_read": 30, "output": 40}
+DENY = ("Before the first UI write in this session: invoke Skill(frontend-design:frontend-design) for "
+        "visual direction, or retry this write to proceed without it.")
+def use(i, name, inp): return {"type": "assistant", "message": {"id": "m%d" % i, "content": [{"type": "tool_use", "id": "t%d" % i, "name": name, "input": inp}]}}
+def res(i, err=None): return {"type": "user", "message": {"content": [dict({"type": "tool_result", "tool_use_id": "t%d" % i}, **({"is_error": True, "content": err} if err else {}))]}}
 os.makedirs(os.path.join(d, "R"))
 os.makedirs(os.path.join(d, "DR"))
 items = [l.split() for l in sys.stdin if l.strip()]
@@ -919,11 +928,11 @@ for f in items:
     codes = dict(zip(ARMS, f[4:7]))
     (dec if st == "decoy" else req).write(json.dumps({"id": iid, "fixture": fx, "text": "secretitemtext " + iid, "stratum": st}) + "\n")
     for a in ARMS:
-        summ.write("%s\t%s\t%s\t1\t0\t%s\n" % (iid, a, listed if a != "U1" else "1", SHA))
+        summ.write("%s\t%s\t%s\t1\t0\t%s\n" % (iid, a, listed if a != "U1" else "1", SHAS[a]))
     for rep in range(len(codes["U0"])):
         block += 1
         cs = [codes[a][rep] for a in ARMS]
-        if all(c in "10fux" for c in cs):
+        if all(c not in "p-" for c in cs):
             complete.append(block)
         for a, c in zip(ARMS, cs):
             sched += 1
@@ -933,19 +942,35 @@ for f in items:
             rd = os.path.join(d, "R", rid)
             os.makedirs(rd)
             ev, obs = [{"type": "system", "subtype": "init"}], []
-            tool = {"1": ("Skill", {"skill": "frontend-design:frontend-design"}), "x": ("Skill", {"skill": "frontend-design"}),
-                    "0": ("Write", {"file_path": "a.css"}), "f": ("Write", {"file_path": "a.css"})}.get(c)
-            if tool:
-                ev += [{"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1", "name": tool[0], "input": tool[1]}]}},
-                       {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1"}]}}]
-            if c in "0f":
+            sk, wr = ("Skill", {"skill": "frontend-design:frontend-design"}), ("Write", {"file_path": "index.html"})
+            if c in "1x":
+                ev += [use(1, "Skill", {"skill": "frontend-design" if c == "x" else "frontend-design:frontend-design"}), res(1)]
+            elif c in "0f":
+                ev += [use(1, "Write", {"file_path": "a.css"}), res(1)]
                 obs = [{"tool": "Write", "tool_use_id": "t1", "head": "h0", "status": ["?? a.css"]}]
+            elif c == "n":
+                ev += [use(1, *wr), res(1, DENY), use(2, *sk), res(2)]
+            elif c == "w":
+                ev += [use(1, *wr), res(1, [{"type": "text", "text": DENY}]), use(2, *wr), res(2)]
+                obs = [{"tool": "Write", "tool_use_id": "t2", "head": "h0", "status": ["?? index.html"]}]
+            elif c == "q":
+                ev += [use(1, "Bash", {"command": "mv"}), res(1)]
+                obs = [{"tool": "Bash", "tool_use_id": "t1", "head": "h0", "status": ['R  old.txt -> "new page.html"']}]
+            elif c == "k":
+                ev += [use(1, "Bash", {"command": "commit"}), res(1)]
+                obs = [{"tool": "Bash", "tool_use_id": "t1", "head": "h1", "status": []}]
             meta = {"run_id": rid, "item": iid, "arm": a, "rep": rep + 1, "block": block, "fixture": fx, "stratum": st,
                     "is_decoy": st == "decoy", "status": "done", "pristine_head": "h0",
-                    "stop_reason": {"1": "invocation", "x": "invocation", "0": "write", "f": "write", "u": "turns", "h": "harness"}[c],
-                    "harness_failure": c == "h", "first_attempt_failure": c in "hf",
-                    "routing_sha256": None if c == "h" else ("b" * 64 if c == "x" else SHA),
-                    "outcome": {"uptake": 1 if c in "1x" else 0, "determined": c in "1x0f"}}
+                    "stop_reason": {"1": "invocation", "x": "invocation", "n": "invocation", "0": "write", "f": "write",
+                                    "w": "write", "q": "write", "k": "write", "u": "turns", "h": "harness", "p": "harness"}[c],
+                    "harness_failure": c in "hp", "first_attempt_failure": c in "hf",
+                    "routing_sha256": None if c in "hp" else ("b" * 64 if c == "x" else SHAS[a]),
+                    "tokens": TOK, "total_cost_usd": 0.01, "assistant_messages": 3 if c in "nw" else 2,
+                    "outcome": {"uptake": 1 if c in "1xn" else 0, "determined": c in "1x0fnwqk"}}
+            if c == "h":
+                os.makedirs(os.path.join(rd, "attempt-1"))
+                with open(os.path.join(rd, "attempt-1", "meta.json"), "w") as g:
+                    json.dump(dict(meta, first_attempt_failure=False), g)
             with open(os.path.join(rd, "meta.json"), "w") as g:
                 json.dump(meta, g)
             with open(os.path.join(rd, "stream.jsonl"), "w") as g:
@@ -1083,12 +1108,20 @@ echo "== S7: cannot-check =="
 S_OUT="$(sb s7)"
 assert_contains "S7 >10% cannot-check in an arm: verdict cannot-check" "verdict: cannot-check" "${S_OUT}"
 assert_contains "S7: ... rc 3" "rc=3" "${S_OUT}"
-assert_contains "S7: ... with the reason" "cannot_check_reasons: U2 cannot-check runs 6/54 > 10%" "${S_OUT}"
+assert_contains "S7: ... with the reason" "cannot_check_reasons: U2 cannot-check runs 6/54 executed > 10%" "${S_OUT}"
+assert_contains "S7: ... a cannot-check run does not void its block (coverage 18/18)" "items_with_2_complete_blocks=18/18" "${S_OUT}"
 assert_contains "S7: ... and nothing nominated" "nominated: none" "${S_OUT}"
 { gen 5 a ui h 000 000 h00; gen 7 b ui h 000 000 000; gen 6 d decoy 0 000 000 000; } | mkb s7b
 S_OUT="$(sb s7b)"
 assert_contains "S7: control: 5/54 is decided, rc 0" "rc=0" "${S_OUT}"
-assert_contains "S7: ... and the count is reported" "runs U2: scheduled=54 done=54 cannot_check=5 (9.3%)" "${S_OUT}"
+assert_contains "S7: ... and the count is reported" "runs U2: scheduled=54 executed=54 cannot_check=5 (9.3% of executed)" "${S_OUT}"
+# A partial schedule (rep 3 never ran): 4/54 scheduled would pass, 4/36 executed fails.
+{ gen 4 a ui h 00- 00- h0-; gen 8 b ui h 00- 00- 00-; gen 6 d decoy 0 00- 00- 00-; } | mkb s7e
+S_OUT="$(sb s7e)"
+assert_contains "S7: the 10% share is over executed runs: 4 of 36 executed (4 of 54 scheduled would pass) is cannot-check" \
+    "cannot_check_reasons: U2 cannot-check runs 4/36 executed > 10%" "${S_OUT}"
+assert_contains "S7: ... rc 3" "rc=3" "${S_OUT}"
+assert_contains "S7: ... scheduled stays reported" "runs U2: scheduled=54 executed=36 cannot_check=4 (11.1% of executed)" "${S_OUT}"
 { gen 2 a ui h 0-- 000 000; gen 10 b ui h 000 000 000; gen 6 d decoy 0 000 000 000; } | mkb s7c
 S_OUT="$(sb s7c)"
 assert_contains "S7: fewer than 90% of items with >= 2 complete blocks (16/18) is cannot-check" \
@@ -1103,9 +1136,14 @@ S_OUT="$(python3 "${SCORE_B}" simulate --sims 200 2>&1; echo "rc=$?")"
 S8_S=${SECONDS}
 assert_contains "S8 simulate --sims 200 runs and prints the null rate line" "headline null_false_qualification=" "${S_OUT}"
 assert_contains "S8: ... and the power line" "headline power_+0.30_even=" "${S_OUT}"
+assert_equals "S8: ... and a report-only Holm-under-the-null line per baseline" "2" \
+    "$(printf '%s\n' "${S_OUT}" | grep -c '^null_holm_any_reject baseline=0\.[01][05] rate=')"
 assert_equals "S8: ... 10 scenario lines (2 null, 8 power)" "10" "$(printf '%s\n' "${S_OUT}" | grep -c '^scenario=')"
 assert_contains "S8: ... rc 0" "rc=0" "${S_OUT}"
 echo "  (simulate --sims 200 took ${S8_S}s)"
+S_OUT="$(python3 "${SCORE_B}" simulate --sims 5 --missing 2 2>&1; echo "rc=$?")"
+assert_contains "S8: an out-of-range --missing is rc 2" "rc=2" "${S_OUT}"
+assert_contains "S8: ... and the message names every bound" "--n-decoy >= 0, --reps >= 1, --boots >= 0, and --missing, --decoy-rate, --listed-share in [0, 1]" "${S_OUT}"
 
 echo "== S9: the exact sign-flip distribution =="
 S_OUT="$(sbpy <<'PY'
@@ -1140,14 +1178,17 @@ assert_contains "S11: ... delta_ok yes and qualifies" "delta_ok=yes" "$(armline 
 assert_contains "S11: control: 8 of 15 is +0.1778, delta_ok no" "delta_ok=no" "$(armline "$(sb s11b)" U1)"
 
 echo "== S12: worst-case sensitivity =="
-# a01: U0 took up in the block where U1 is cannot-check; c01: U0 is cannot-check. Each contributes -1/3 in
-# both arms under the worst case (-2/3 over 12 items); scoring U1's cannot-check as 1 would give U1 -0.0278.
+# a01: U0 took up in the block where U1 is cannot-check; c01: U0 is cannot-check. Under the worst case
+# each contributes -1/3 in both arms (-2/3 over 12 items); scoring U1's cannot-check as 1 would give U1
+# -0.0278. The primary keeps both blocks and drops only the cannot-check runs: a01 gives -1/3 (U0 1/3).
 { gen 1 a ui 1 100 h00 000; gen 1 c ui 1 h00 000 000; gen 10 e ui h 000 000 000
   printf '%s\n' "${DEC4}"; } | mkb s12
 S_OUT="$(sb s12)"
 assert_contains "S12: treatment cannot-check scored 0, U0 cannot-check scored 1, blocks with a cannot-check run kept" \
     "sensitivity_worst_case: U1=-0.0556 U2=-0.0556" "${S_OUT}"
-assert_contains "S12: ... the primary Δ uses complete blocks only" "delta=+0.0000" "$(armline "${S_OUT}" U1)"
+assert_contains "S12: ... the primary Δ drops the cannot-check run, not its block (a01's U0 uptake counts)" \
+    "delta=-0.0278" "$(armline "${S_OUT}" U1)"
+assert_contains "S12: ... so U0's uptake is 1/36" "arm U0: uptake=0.0278" "${S_OUT}"
 
 echo "== S13: an empty listed stratum =="
 { gen 8 q ui 0 000 100 000; printf '%s\n' "${DEC4}"; } | mkb s13
@@ -1158,8 +1199,8 @@ assert_contains "S13: ... so U1 does not qualify" "qualifies=no" "$(armline "${S
 echo "== S14: secondary counts and hygiene =="
 { gen 8 q ui h 0u0 1f0 x00; printf '%s\n' "${DEC4}"; } | mkb s14
 S_OUT="$(sb s14)"
-assert_contains "S14: undetermined and stop reasons per arm" "runs U0: scheduled=36 done=36 cannot_check=0 (0.0%) scorable=36 undetermined=8 first_attempt_failures=0 stops=turns:8,write:28" "${S_OUT}"
-assert_contains "S14: first-attempt failures per arm" "runs U1: scheduled=36 done=36 cannot_check=0 (0.0%) scorable=36 undetermined=0 first_attempt_failures=8" "${S_OUT}"
+assert_contains "S14: undetermined and stop reasons per arm" "runs U0: scheduled=36 executed=36 cannot_check=0 (0.0% of executed) scorable=36 undetermined=8 first_attempt_failures=0 stops=turns:8,write:28" "${S_OUT}"
+assert_contains "S14: first-attempt failures per arm" "runs U1: scheduled=36 executed=36 cannot_check=0 (0.0% of executed) scorable=36 undetermined=0 first_attempt_failures=8" "${S_OUT}"
 assert_contains "S14: routing sha against the dry-run snapshot" "routing_sha U2: match=28 mismatch=8 n/a=0" "${S_OUT}"
 assert_equals "S14: no item text in the output" "0" "$(printf '%s\n' "${S_OUT}" | grep -c secretitemtext)"
 assert_equals "S14: the output is deterministic" "same" "$([ "${S_OUT}" = "$(sb s14)" ] && echo same || echo differs)"
@@ -1202,5 +1243,55 @@ PY
 )"
 assert_equals "S17: fixture A's only item is in every resample, so U1's interval is the point (unstratified it would spread)" \
     "0.2500 0.2500 0.2500" "${S_OUT}"
+
+echo "== S18: secondary outcomes (report only) =="
+{ gen 4 q ui h 000 100 nwq; gen 1 k ui 1 k00 000 000; gen 1 h ui 1 000 h00 000; printf '%s\n' "${DEC4}"; } | mkb s18
+S_OUT="$(sb s18)"
+assert_contains "S18: turns per arm: median and max over executed non-cannot-check runs" "turns U2: median=2 max=3 (n=30)" "${S_OUT}"
+assert_contains "S18: tokens by kind and cost, summed over every attempt (h01's parked attempt counts)" \
+    "tokens U1: cache_create=620 cache_read=930 input=310 output=1240 cost_usd=0.3100 (30 runs with a cost)" "${S_OUT}"
+assert_contains "S18: first write against UI_GLOBS: a.css on site/dashboard is UI, on cli not; a commit alone is unknown" \
+    "first_write_ui U0: ui=17 non_ui=12 unknown=1 no_write=0" "${S_OUT}"
+assert_contains "S18: ... a quoted rename to \"new page.html\" and a retry of index.html are UI writes" \
+    "first_write_ui U2: ui=14 non_ui=12 unknown=0 no_write=4" "${S_OUT}"
+assert_contains "S18: nudge denies (string and text-block result content) and what followed" \
+    "nudge U2: denied_runs=8 then_invocation=4 then_write=4 then_neither=0" "${S_OUT}"
+assert_contains "S18: ... none outside U2" "nudge U0: denied_runs=0" "${S_OUT}"
+assert_contains "S18: co-suggestion changes against U0 in the dry run" "cosuggest_changed U1: items=10 of 10 n/a=0" "${S_OUT}"
+assert_contains "S18: ... U2 unchanged" "cosuggest_changed U2: items=0 of 10 n/a=0" "${S_OUT}"
+assert_contains "S18: ... none of it changes the decision" "verdict: decided" "${S_OUT}"
+assert_equals "S18: ... and no item text" "0" "$(printf '%s\n' "${S_OUT}" | grep -c secretitemtext)"
+
+echo "== S19: run-state cross-check =="
+cp -R "${SBD}/s15" "${SBD}/s19"
+rm -rf "${SBD}/s19/R"/b001-U1-*
+S_OUT="$(sb s19)"
+assert_contains "S19: a block listed complete without one run per arm is rc 2" "rc=2" "${S_OUT}"
+assert_contains "S19: ... naming the block" "lists block 1 complete" "${S_OUT}"
+cp -R "${SBD}/s15" "${SBD}/s19b"
+jq '.item = "q02"' "${SBD}/s19b/R/b001-U2-q01/meta.json" > "${SBD}/m.tmp" && cp "${SBD}/m.tmp" "${SBD}/s19b/R/b001-U2-q01/meta.json"
+assert_contains "S19: a complete block whose metas name two items is rc 2" "lists block 1 complete" "$(sb s19b)"
+{ gen 8 q ui h p00 000 000; printf '%s\n' "${DEC4}"; } | mkb s19c
+S_OUT="$(sb s19c)"
+assert_contains "S19: a first-attempt failure with its rerun owed is not executed and not cannot-check" \
+    "runs U0: scheduled=36 executed=28 cannot_check=0" "${S_OUT}"
+
+echo "== S20: bad runs are refused =="
+cp -R "${SBD}/s15" "${SBD}/s20"
+cp -R "${SBD}/s20/R/b001-U0-q01" "${SBD}/s20/R/zz-dup"
+S_OUT="$(sb s20)"
+assert_contains "S20: a duplicate (item, arm, block) is rc 2" "rc=2" "${S_OUT}"
+assert_contains "S20: ... with the reason" "a second run of item, arm and block" "${S_OUT}"
+cp -R "${SBD}/s15" "${SBD}/s20b"
+grep -v '"q01"' "${SBD}/s15/requests.jsonl" > "${SBD}/s20b/requests.jsonl"
+S_OUT="$(sb s20b)"
+assert_contains "S20: a run of an item missing from the items files is rc 2" "rc=2" "${S_OUT}"
+assert_contains "S20: ... with the reason" "item not in the items files" "${S_OUT}"
+
+echo "== T17: run-state counts a cannot-check run as final =="
+T17='{"attempts":[[{"exit":3}],[{"exit":3}],["init","routing",'"${W1}"',{"sleep":20}]]}'
+trun t17 "${T17}" --limit 3 > /dev/null
+assert_equals "T17: a block whose run failed both attempts is complete, not partial; run-state counts the cannot-check run" "1 0 1 2" \
+    "$(jq -r '[(.complete_blocks|length), (.partial_blocks|length), .runs_cannot_check, .runs_done] | map(tostring) | join(" ")' "${TB}/t17/run-state.json" 2>/dev/null)"
 
 print_summary
