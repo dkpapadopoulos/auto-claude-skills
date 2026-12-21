@@ -1,0 +1,33 @@
+# Frontend uptake test (#412 follow-up)
+
+Instruments for the pre-registration `docs/plans/2026-12-21-frontend-uptake-prereg.md`.
+Tests: `tests/test-frontend-uptake-probe.sh`. Every output holds prompt text or run data, so
+each script refuses an output directory inside a git repository, writes mode 0600 files and
+prints counts and hashes only.
+
+## Part A: do the narrower V1 triggers ship?
+
+`part_a.py` reuses the #412 instruments unchanged (`tests/probes/hint-exposure/`: `draw.py`,
+`q1.sh`, `label.py`) and `score.py`'s `read_tsv` and `resolve`. Rule per route
+(`frontend-design`, `design-seed`): precision of V1 above V0 AND a one-sided 95% Clopper-Pearson
+upper bound on recall loss of at most 0.15; fewer than 20 V0-matched UI rows is cannot-check.
+
+Run order (`$D` and `$S` outside any repository; window `2026-10-31T16:34:44Z` to
+`2026-12-21T00:00:00Z`, seed 412):
+
+```bash
+H=tests/probes/hint-exposure
+A=tests/probes/frontend-uptake
+python3 "$H/draw.py" --since 2026-10-31T16:34:44Z --until 2026-12-21T00:00:00Z --seed 412 --out-dir "$D"
+bash "$H/q1.sh" "$VARIANTS" "$D/base-config.json" "$D" < /dev/null   # writes replay-<route>-<V>/hits.tsv
+python3 "$A/part_a.py" subset --draw-dir "$D" --out-dir "$S"          # V0-matched rows only
+python3 "$H/label.py" --draw-dir "$S" --prereg "$PREREG" --model claude-opus-5-5 --labeller L1
+python3 "$H/label.py" --draw-dir "$S" --prereg "$PREREG" --model claude-sonnet-5-5 --labeller L2
+python3 "$A/part_a.py" worksheet --sub-dir "$S" --labels "$S/L1.tsv" "$S/L2.tsv" --out "$S/worksheet.tsv"
+# the owner labels worksheet.tsv into owner.tsv: <id><TAB>UI|NOT
+python3 "$A/part_a.py" score --sub-dir "$S" --labels "$S/L1.tsv" "$S/L2.tsv" --owner "$S/owner.tsv"
+```
+
+`score` prints `route=<r> ui_v0=<n> lost=<k> loss_ub=<x> dprec=<x> verdict=pass|fail|cannot-check`
+per route. Exit 0: every route decided. Exit 3: a route is cannot-check or a row is unresolved.
+Exit 2: bad input, a row weight other than 1, or an output path inside a git repository.
