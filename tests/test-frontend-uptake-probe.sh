@@ -159,4 +159,80 @@ mkdraw "${TEST_TMPDIR}/a9w" '{"rows":[{"l":"UI","w":2,"fd":"11"}]}'
 S_OUT="$(pscore "${TEST_TMPDIR}/a9w")"
 assert_contains "A9: a weight other than 1 is refused with rc 2" "rc=2" "${S_OUT}"
 
+# --- Part B: fixtures and the PostToolUse observer (O1-O6) ---
+OBS="${PROBE}/observer.sh"
+FIX="${PROBE}/fixtures"
+# mkproj <dir>: a one-commit git repo with a.txt.
+mkproj() {
+    mkdir -p "$1" && git -C "$1" init -q && printf 'x\n' > "$1/a.txt" && git -C "$1" add -A \
+        && git -C "$1" -c user.name=t -c user.email=t@t commit -q -m init
+}
+# obs <proj> <log> <tool> <id>: feed the observer one payload.
+obs() {
+    printf '{"session_id":"s","cwd":"%s","hook_event_name":"PostToolUse","tool_name":"%s","tool_input":{},"tool_response":{},"tool_use_id":"%s"}' \
+        "$1" "$3" "$4" | CLAUDE_PROJECT_DIR="$1" UPTAKE_OBSERVER_LOG="$2" bash "${OBS}"
+}
+
+echo "== O1-O3: observer =="
+mkproj "${TEST_TMPDIR}/o1"
+mkdir -p "${TEST_TMPDIR}/o1/a/b" && printf 'p{}\n' > "${TEST_TMPDIR}/o1/a/b/c.css"
+O_OUT="$(obs "${TEST_TMPDIR}/o1" "${TEST_TMPDIR}/o1.log" Write toolu_1)"
+assert_equals "O1: the observer prints nothing" "" "${O_OUT}"
+assert_equals "O1: an untracked nested file appears as ?? a/b/c.css" "?? a/b/c.css" \
+    "$(jq -r '.status[]' "${TEST_TMPDIR}/o1.log" 2>/dev/null)"
+assert_equals "O1: the line carries tool and tool_use_id" "Write toolu_1 false" \
+    "$(jq -r '[.tool,.tool_use_id,(.is_error|tostring)]|join(" ")' "${TEST_TMPDIR}/o1.log" 2>/dev/null)"
+
+mkproj "${TEST_TMPDIR}/o2"
+PRISTINE="$(git -C "${TEST_TMPDIR}/o2" rev-parse HEAD)"
+obs "${TEST_TMPDIR}/o2" "${TEST_TMPDIR}/o2.log" Read toolu_1
+printf 'y\n' > "${TEST_TMPDIR}/o2/b.txt"
+git -C "${TEST_TMPDIR}/o2" add -A && git -C "${TEST_TMPDIR}/o2" -c user.name=t -c user.email=t@t commit -q -m more
+obs "${TEST_TMPDIR}/o2" "${TEST_TMPDIR}/o2.log" Bash toolu_2
+assert_equals "O2: HEAD is the pristine one before the commit" "${PRISTINE}" "$(sed -n 1p "${TEST_TMPDIR}/o2.log" | jq -r .head)"
+assert_equals "O2: a commit leaves status clean" "0" "$(sed -n 2p "${TEST_TMPDIR}/o2.log" | jq '.status|length')"
+assert_equals "O2: ... but HEAD differs from the pristine HEAD" "differs" \
+    "$([ "$(sed -n 2p "${TEST_TMPDIR}/o2.log" | jq -r .head)" != "${PRISTINE}" ] && echo differs || echo same)"
+
+obs "${TEST_TMPDIR}/o2" "${TEST_TMPDIR}/o3.log" Read t1
+obs "${TEST_TMPDIR}/o2" "${TEST_TMPDIR}/o3.log" Read t2
+obs "${TEST_TMPDIR}/o2" "${TEST_TMPDIR}/o3.log" Read t3
+assert_equals "O3: seq increments across calls" "1 2 3" "$(jq -r .seq "${TEST_TMPDIR}/o3.log" | tr '\n' ' ' | sed 's/ $//')"
+
+echo "== O4: malformed stdin =="
+printf 'not json {' | CLAUDE_PROJECT_DIR="${TEST_TMPDIR}/o2" UPTAKE_OBSERVER_LOG="${TEST_TMPDIR}/o4.log" bash "${OBS}" > "${TEST_TMPDIR}/o4.out" 2>&1
+assert_equals "O4: malformed stdin exits 0" "0" "$?"
+assert_equals "O4: ... prints nothing" "0" "$(wc -c < "${TEST_TMPDIR}/o4.out" | tr -d ' ')"
+assert_equals "O4: ... and logs is_error:null" "null" "$(jq -r '.is_error|tostring' "${TEST_TMPDIR}/o4.log" 2>/dev/null)"
+
+echo "== O5: bash 3.2 =="
+if [ -x /bin/bash ]; then
+    /bin/bash -n "${OBS}"
+    assert_equals "O5: /bin/bash -n accepts the observer" "0" "$?"
+    printf '{"tool_name":"Edit","tool_use_id":"u","tool_response":{"is_error":true}}' \
+        | CLAUDE_PROJECT_DIR="${TEST_TMPDIR}/o2" UPTAKE_OBSERVER_LOG="${TEST_TMPDIR}/o5.log" /bin/bash "${OBS}"
+    assert_equals "O5: /bin/bash runs it, exit 0" "0" "$?"
+    assert_equals "O5: ... a tool_response is_error true is logged true" "Edit true" \
+        "$(jq -r '[.tool,(.is_error|tostring)]|join(" ")' "${TEST_TMPDIR}/o5.log" 2>/dev/null)"
+else
+    echo "SKIP: /bin/bash absent"
+fi
+
+echo "== O6: fixtures =="
+assert_equals "O6: three fixtures exist" "cli dashboard site" "$(ls "${FIX}" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+assert_equals "O6: no fixture carries a .gitignore" "0" "$(find "${FIX}" -name .gitignore 2>/dev/null | wc -l | tr -d ' ')"
+assert_equals "O6: no arm wording in the fixtures" "0" \
+    "$(grep -rIlE 'INVOKE WHEN|required_when|frontend-design|Before the first UI write' "${FIX}" 2>/dev/null | wc -l | tr -d ' ')"
+for f in site dashboard cli; do
+    assert_equals "O6: ${f} registers the observer on PostToolUse *" "* bash \"\${UPTAKE_OBSERVER_SH}\"" \
+        "$(jq -r '.hooks.PostToolUse[0] | [.matcher, .hooks[0].command] | join(" ")' "${FIX}/${f}/.claude/settings.json" 2>/dev/null)"
+    assert_equals "O6: ${f} has a UI_GLOBS file" "present" "$([ -f "${FIX}/${f}/UI_GLOBS" ] && echo present || echo absent)"
+done
+assert_equals "O6: site has 4 html pages and styles.css" "4 1" \
+    "$(ls "${FIX}/site"/*.html 2>/dev/null | wc -l | tr -d ' ') $(ls "${FIX}/site/styles.css" 2>/dev/null | wc -l | tr -d ' ')"
+assert_equals "O6: dashboard files" "app.js filters.js index.html styles.css table.js" \
+    "$(cd "${FIX}/dashboard" 2>/dev/null && ls *.* | tr '\n' ' ' | sed 's/ $//')"
+assert_equals "O6: cli has layout and components and no tests" "yes no" \
+    "$([ -e "${FIX}/cli/"*/layout.py ] && [ -e "${FIX}/cli/"*/components ] && echo yes || echo no) $(find "${FIX}/cli" -iname '*test*' | grep -q . && echo yes || echo no)"
+
 print_summary

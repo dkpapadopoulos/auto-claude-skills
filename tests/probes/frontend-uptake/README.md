@@ -31,3 +31,18 @@ python3 "$A/part_a.py" score --sub-dir "$S" --labels "$S/L1.tsv" "$S/L2.tsv" --o
 `score` prints `route=<r> ui_v0=<n> lost=<k> loss_ub=<x> dprec=<x> verdict=pass|fail|cannot-check`
 per route. Exit 0: every route decided. Exit 3: a route is cannot-check or a row is unresolved.
 Exit 2: bad input, a row weight other than 1, or an output path inside a git repository.
+
+## Part B: fixtures and the PostToolUse observer
+
+`fixtures/{site,dashboard,cli}/` are small projects the runner copies to a temp dir, then
+`git init` / `git add -A` / commit (so `.claude/settings.json` is tracked). They carry no
+`.gitignore` and no arm wording (cell O6 greps for it). `UI_GLOBS` (one glob per line) names the
+UI files and is read only by the scorer; `cli/` has none, its `layout.py` and `components/` are
+decoys for non-UI prompts.
+
+Each `.claude/settings.json` registers `observer.sh` as a `PostToolUse` hook, matcher `*`,
+command `bash "${UPTAKE_OBSERVER_SH}"`; the runner sets `UPTAKE_OBSERVER_SH` to the frozen
+observer and `UPTAKE_OBSERVER_LOG` to the run's log. The observer appends one line per tool call:
+`{"seq","tool","tool_use_id","is_error","head","status":[porcelain v1 -uall lines],"ts"}`.
+A commit shows as a moved `head` with a clean `status`. Malformed stdin logs `is_error:null`.
+It prints nothing and always exits 0.
