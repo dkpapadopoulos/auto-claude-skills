@@ -11,9 +11,10 @@ file FAKE_CLAUDE_COUNTER) plays attempts[N] and the last one repeats. Steps, in 
   {"a": msg_id, "text": "..."}           emit an assistant event holding one text block
   {"a": msg_id, "error": "..."}          emit an assistant event carrying an API error field
   {"r": tool_use_id, "err": bool}        emit a user event holding one tool_result
-  {"obs": [tool, tool_use_id], "write": relpath, "commit": bool, "err": bool}
+  {"obs": [tool, tool_use_id], "write": relpath, "commit": bool, "err": bool, "fail": bool}
                                          optionally write relpath and/or commit in the cwd, then feed
                                          the real observer ($UPTAKE_OBSERVER_SH) a PostToolUse payload
+                                         (with "fail": a PostToolUseFailure payload, as for a failed tool)
   {"result": {...}}                      emit a result event (fields merged over a success result)
   {"raw": obj}                           emit obj as is
   {"sleep": seconds}                     sleep
@@ -76,6 +77,9 @@ def _observe(step):
         return
     payload = {"session_id": "fake", "cwd": cwd, "hook_event_name": "PostToolUse", "tool_name": tool,
                "tool_input": {}, "tool_response": {"is_error": bool(step.get("err"))}, "tool_use_id": tuid}
+    if step.get("fail"):
+        payload = {"session_id": "fake", "cwd": cwd, "hook_event_name": "PostToolUseFailure", "tool_name": tool,
+                   "tool_input": {}, "tool_use_id": tuid, "error": "Exit code 1", "is_interrupt": False}
     subprocess.run(["bash", sh], input=json.dumps(payload).encode("utf-8"), check=False)
 
 

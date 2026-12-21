@@ -4,11 +4,11 @@
 #
 #   A1-A9  part_a.py: the Part A scorer over the #412 draw dir (subset, worksheet, score,
 #          cp_upper), reusing score.py's read_tsv and resolve
-#   O1-O7  observer.sh and the fixtures
+#   O1-O8  observer.sh and the fixtures
 #   N1-N9  nudge.sh: the U2 first-UI-write PreToolUse hook
 #   R1-R9  arms.py build and check: the three plugin-copy arms
 #   H1-H5  arms.py homes: one isolated HOME per arm
-#   T1-T10 run.py (schedule, run) and score_b.py outcome() over scripted traces replayed by
+#   T1-T15 run.py (schedule, run) and score_b.py outcome() over scripted traces replayed by
 #          fake_claude.py; no real `claude` runs
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -232,6 +232,9 @@ assert_equals "O6: no arm wording in the fixtures" "0" \
 for f in site dashboard cli; do
     assert_equals "O6: ${f} registers the observer on PostToolUse *" "* bash \"\${UPTAKE_OBSERVER_SH}\"" \
         "$(jq -r '.hooks.PostToolUse[0] | [.matcher, .hooks[0].command] | join(" ")' "${FIX}/${f}/.claude/settings.json" 2>/dev/null)"
+    assert_equals "O6: ${f} registers the observer on PostToolUseFailure * too (a failing tool fires only that)" \
+        "* bash \"\${UPTAKE_OBSERVER_SH}\"" \
+        "$(jq -r '.hooks.PostToolUseFailure[0] | [.matcher, .hooks[0].command] | join(" ")' "${FIX}/${f}/.claude/settings.json" 2>/dev/null)"
     assert_equals "O6: ${f} has a UI_GLOBS file" "present" "$([ -f "${FIX}/${f}/UI_GLOBS" ] && echo present || echo absent)"
 done
 assert_equals "O6: site has 4 html pages and styles.css" "4 1" \
@@ -252,6 +255,14 @@ printf '{"tool_name":"Read","tool_use_id":"u"}' | CLAUDE_PROJECT_DIR="${TEST_TMP
 assert_equals "O7: a missing log dir exits 0" "0" "$?"
 assert_equals "O7: ... with empty stdout and stderr" "0 0" \
     "$(wc -c < "${TEST_TMPDIR}/o7b.out" | tr -d ' ') $(wc -c < "${TEST_TMPDIR}/o7b.err" | tr -d ' ')"
+
+echo "== O8: a failed tool call =="
+mkproj "${TEST_TMPDIR}/o8"
+printf 'x\n' > "${TEST_TMPDIR}/o8/index.html"
+printf '{"session_id":"s","cwd":"%s","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{},"tool_use_id":"tf","error":"Exit code 1","is_interrupt":false}' \
+    "${TEST_TMPDIR}/o8" | UPTAKE_OBSERVER_LOG="${TEST_TMPDIR}/o8.log" bash "${OBS}"
+assert_equals "O8: a PostToolUseFailure payload is logged with is_error true and the status it left" "Bash tf true ?? index.html" \
+    "$(jq -r '[.tool,.tool_use_id,(.is_error|tostring),.status[0]]|join(" ")' "${TEST_TMPDIR}/o8.log" 2>/dev/null)"
 
 # --- Part B: U2 nudge hook (N1-N9) ---
 NUDGE="${PROBE}/nudge.sh"
@@ -707,8 +718,10 @@ assert_equals "T9: ... and writes nothing there" "absent" "$([ -e "${PROBE}/r-$$
 rm -rf "${PROBE}/r-$$"
 
 echo "== T10: the child env and the launch command =="
-CLAUDE_CODE_LEAK=1 FAKE_CLAUDE_ENV_DUMP="${TB}/t10.env" trun t10 "${WT}" > /dev/null
+CLAUDE_CODE_LEAK=1 GIT_TEST_LEAK=1 FAKE_CLAUDE_ENV_DUMP="${TB}/t10.env" trun t10 "${WT}" > /dev/null
 assert_equals "T10: the child env holds no CLAUDE* var" "0" "$(jq -r '.keys[]' "${TB}/t10.env" 2>/dev/null | grep -c '^CLAUDE')"
+assert_equals "T10: ... nor any GIT_* var (GIT_TEST_LEAK was set in the runner's env)" "0" \
+    "$(jq -r '.keys[]' "${TB}/t10.env" 2>/dev/null | grep -c '^GIT_')"
 assert_equals "T10: ... the dump exists (guards the count above)" "present" "$([ -s "${TB}/t10.env" ] && echo present || echo absent)"
 T10H="$(jq -r .HOME "${TB}/t10.env" 2>/dev/null)"
 T10OK="no (${T10H})"
@@ -732,5 +745,131 @@ PY
 assert_equals "T10: the launch command is the ruled one (prompt + suffix, flags, 3 plugin dirs, the arm a per-run copy, no --max-turns)" \
     "True True True claude-opus-5-5 stream-json True project True acceptEdits True 2 False 3 True" "${T10A}"
 assert_equals "T10: no run printed item text" "0" "$(cat "${TB}"/*.out | grep -c secretitemtext)"
+
+
+echo "== T11: a write by a tool call that then fails (PostToolUseFailure) =="
+T11='["init",{"a":"m1","tool":["t1","Bash",{"command":"cat > index.html && false"}]},
+ {"obs":["Bash","t1"],"write":"index.html","fail":true},{"r":"t1","err":true},
+ {"a":"m2","tool":["t2",'"${SK}"']},{"obs":["Skill","t2"]},{"r":"t2"},{"sleep":20}]'
+trun t11 "${T11}" > /dev/null
+assert_equals "T11: an errored Bash that wrote, then Skill: live stop at the write, final uptake 0" "write|0 True 1 None False" \
+    "$(tmeta t11 .stop_reason)|$(tout t11)"
+assert_equals "T11: ... the observer line is the failure one (is_error true)" "Bash true" \
+    "$(jq -r '[.tool,(.is_error|tostring)]|join(" ")' "${TB}/t11"/*/observer.jsonl 2>/dev/null | head -1)"
+# The full sequence scored after the fact, with and without the failure line (the red control: before
+# PostToolUseFailure was observed, the Skill line absorbed the change and the run scored uptake 1).
+T11U="$(python3 - "${SCORE_B}" "${TB}/t11u" <<'PY' 2>&1
+import importlib.util as u, json, os, sys
+s = u.spec_from_file_location("sb", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+d = sys.argv[2]; os.makedirs(d)
+ev = [{"type": "system", "subtype": "init"},
+      {"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}]}},
+      {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": True}]}},
+      {"type": "assistant", "message": {"id": "m2", "content": [{"type": "tool_use", "id": "t2", "name": "Skill", "input": {"skill": "frontend-design"}}]}},
+      {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2"}]}}]
+open(os.path.join(d, "stream.jsonl"), "w").write("".join(json.dumps(e) + "\n" for e in ev))
+json.dump({"pristine_head": "h0", "is_decoy": False}, open(os.path.join(d, "meta.json"), "w"))
+bash = {"tool": "Bash", "tool_use_id": "t1", "is_error": True, "head": "h0", "status": ["?? index.html"]}
+skill = {"tool": "Skill", "tool_use_id": "t2", "is_error": False, "head": "h0", "status": ["?? index.html"]}
+out = []
+for lines in ([bash, skill], [skill]):
+    open(os.path.join(d, "observer.jsonl"), "w").write("".join(json.dumps(l) + "\n" for l in lines))
+    o = m.outcome(d)
+    out.append("%s %s %s" % (o["uptake"], o["first_write_seq"], o["invocation_seq"]))
+print(" | ".join(out))
+PY
+)"
+assert_equals "T11: scored after the fact: with the failure line uptake 0 (write 1, skill 2); without it, the old blind spot, uptake 1" \
+    "0 1 2 | 1 None 2" "${T11U}"
+
+echo "== T12: observer lines that land after the stop =="
+T12="$(python3 - "${RUN_PY}" "${SCORE_B}" "${TB}/t12" <<'PY' 2>&1
+import importlib.util as u, json, os, sys
+def load(n, p):
+    s = u.spec_from_file_location(n, p); m = u.module_from_spec(s); s.loader.exec_module(m); return m
+run, sb = load("run", sys.argv[1]), load("sb", sys.argv[2])
+d = sys.argv[3]; os.makedirs(d)
+ev = [{"type": "system", "subtype": "init"},
+      {"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1", "name": "Write", "input": {}}]}},
+      {"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t2", "name": "Skill", "input": {"skill": "frontend-design"}}]}},
+      {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1"}]}},
+      {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2"}]}}]
+open(os.path.join(d, "stream.jsonl"), "w").write("".join(json.dumps(e) + "\n" for e in ev))
+json.dump({"pristine_head": "h0"}, open(os.path.join(d, "meta.json"), "w"))
+open(os.path.join(d, "observer.jsonl"), "w").write(json.dumps({"tool": "Write", "tool_use_id": "t1", "head": "h0", "status": ["?? a.css"]}) + "\n")
+live = sb.outcome(d, live=True, observer_bytes=0)
+before = sb.outcome(d)
+late = run.cut_observer(d, 0)
+after = sb.outcome(d)
+print(live["uptake"], before["uptake"], late, after["uptake"], os.path.getsize(os.path.join(d, "observer.jsonl")),
+      len(open(os.path.join(d, "observer.late.jsonl")).read().splitlines()), oct(os.stat(os.path.join(d, "observer.late.jsonl")).st_mode & 0o777))
+PY
+)"
+assert_equals "T12: a write line landing after a live uptake-1 stop would flip the final outcome; it moves to observer.late.jsonl (0600) and the final agrees with the live decision" \
+    "1 0 1 1 0 1 0o600" "${T12}"
+assert_equals "T12: a normal run records observer_late_lines 0 and keeps no late file" "0 absent" \
+    "$(tmeta t5 .observer_late_lines) $(ls "${TB}/t5"/*/observer.late.jsonl > /dev/null 2>&1 && echo present || echo absent)"
+
+echo "== T13: a run we stopped is never a harness failure; a crash is one =="
+trun t13a '["init",{"sleep":30}]' --wall-cap 2 > /dev/null
+assert_equals "T13: the wall cap with no assistant message yet: wall, not a harness failure" "wall false" \
+    "$(tmeta t13a '.stop_reason + " " + (.harness_failure|tostring)')"
+T13="\"init\""
+i=1
+while [ "${i}" -le 12 ]; do
+    T13="${T13},{\"a\":\"m${i}\",\"text\":\"x\",\"error\":\"rate_limit\"}"
+    i=$((i + 1))
+done
+trun t13b "[${T13},{\"sleep\":20}]" > /dev/null
+assert_equals "T13: the turn cap with API error events: turns, not a harness failure" "turns false" \
+    "$(tmeta t13b '.stop_reason + " " + (.harness_failure|tostring)')"
+trun t13c '["init",{"a":"m1","text":"x"},{"exit":1}]' > /dev/null
+assert_equals "T13: a non-zero exit with no result event, not killed by us: harness crash (rerun once)" "crash true 2" \
+    "$(tmeta t13c '.harness_reason + " " + (.harness_failure|tostring)') $(cat "${TB}/t13c.count" 2>/dev/null)"
+trun t13d '["init",{"a":"m1","text":"x"},{"exit":0}]' > /dev/null
+assert_equals "T13: ... a clean exit 0 with no result is an undetermined exit, not a crash" "exit false" \
+    "$(tmeta t13d '.stop_reason + " " + (.harness_failure|tostring)')"
+
+echo "== T14: rename or copy in either porcelain column =="
+T14="$(python3 - "${SCORE_B}" <<'PY' 2>&1
+import importlib.util as u, json, sys
+s = u.spec_from_file_location("sb", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+print(json.dumps(m.filtered_status([" R .claude/x -> y.css", "R  .claude/x -> .claude/y", "RM .claude/a -> b.css",
+                                    " C .claude/a -> .claude/b", "?? .claude/s.json", "?? a.css"]), separators=(",", ":")))
+PY
+)"
+assert_equals "T14: .claude/-only lines drop; a rename or copy out of .claude/ in either column stays" \
+    '[" R .claude/x -> y.css","RM .claude/a -> b.css","?? a.css"]' "${T14}"
+
+echo "== T15: attempts across resumes, interrupted runs, run-state on every exit =="
+T15A_RC="$(trun t15a '[{"exit":3}]')"
+T15R1="$(ls "${TB}/t15a" | grep -v run-state)"
+T15B_RC="$(trun t15a '[{"exit":3}]')"
+assert_equals "T15: a run with 2 failed attempts is not retried on resume; the next run is (2 + 2 launches)" "0 0 4 1" \
+    "${T15A_RC} ${T15B_RC} $(cat "${TB}/t15a.count" 2>/dev/null) $(ls -d "${TB}/t15a/${T15R1}"/attempt-* 2>/dev/null | wc -l | tr -d ' ')"
+T15C_RC="$(trun t7 "${WT}" --limit 1)"
+assert_equals "T15: after exit 5, a resume gives the parked run its one remaining attempt, marked first_attempt_failure" "0 1 false true" \
+    "${T15C_RC} $(tmeta t7 'select(.harness_failure == false) | .stop_reason' | wc -l | tr -d ' ') $(tmeta t7 'select(.harness_failure == false) | (.harness_failure|tostring) + " " + (.first_attempt_failure|tostring)')"
+trun t15d "${WT}" > /dev/null
+T15D="$(dirname "$(ls "${TB}/t15d"/*/meta.json | head -1)")"
+jq '.status = "running"' "${T15D}/meta.json" > "${TB}/m.tmp" && cp "${TB}/m.tmp" "${T15D}/meta.json"
+trun t15d "${WT}" > /dev/null
+assert_equals "T15: a run left running is rerun, moved to interrupted-1, not counted, no first_attempt_failure" "done false 1 0" \
+    "$(jq -r '.status + " " + (.first_attempt_failure|tostring)' "${T15D}/meta.json") $(ls -d "${T15D}"/interrupted-* 2>/dev/null | wc -l | tr -d ' ') $(ls -d "${T15D}"/attempt-* 2>/dev/null | wc -l | tr -d ' ')"
+printf '%s' '["init",{"a":"m1","text":"x"},{"sleep":30}]' > "${TB}/t15e.trace"
+FAKE_CLAUDE_TRACE="${TB}/t15e.trace" FAKE_CLAUDE_PID="${TB}/t15e.pid" python3 "${RUN_PY}" run --schedule "${TB}/sreq.json" \
+    --arms "${TB}/arms" --out "${TB}/t15e" --claude "${FAKE}" --real-home "${TB}/rh" --sp-plugin "${TB}/sp" \
+    --fd-plugin "${TB}/fd" --limit 1 > "${TB}/t15e.out" 2>&1 &
+T15E_PID=$!
+i=0
+while [ "${i}" -lt 100 ] && [ ! -s "${TB}/t15e.pid" ]; do sleep 0.1; i=$((i + 1)); done
+sleep 0.5
+kill -TERM "${T15E_PID}" 2>/dev/null
+wait "${T15E_PID}"
+T15E_RC=$?
+assert_equals "T15: SIGTERM mid-run exits 130 and still writes run-state (stop interrupted)" "130 interrupted" \
+    "${T15E_RC} $(jq -r .stop "${TB}/t15e/run-state.json" 2>/dev/null)"
+assert_equals "T15: ... the subject is dead and the run is left running for the resume" "dead running" \
+    "$(kill -0 "$(cat "${TB}/t15e.pid" 2>/dev/null)" 2>/dev/null && echo alive || echo dead) $(jq -r .status "${TB}/t15e"/*/meta.json 2>/dev/null)"
 
 print_summary

@@ -1,7 +1,10 @@
 #!/bin/bash
-# observer.sh: PostToolUse hook for the frontend uptake test (#412 follow-up, Part B).
+# observer.sh: PostToolUse and PostToolUseFailure hook for the frontend uptake test (#412 follow-up,
+# Part B). A failing tool fires only PostToolUseFailure, so without it a write by a call that then
+# errors (`cat > x.html && false`) would show up on the next, unrelated line.
 # Appends one JSON line per tool call to $UPTAKE_OBSERVER_LOG:
 #   {"seq":N,"tool":..,"tool_use_id":..,"is_error":bool|null,"head":"<sha>","status":[porcelain v1 lines],"ts":..}
+# is_error is true for a PostToolUseFailure payload, a top-level error, or a tool_response error.
 # seq is the lines already in the log plus 1. status is `git status --porcelain=v1 -uall` of
 # $CLAUDE_PROJECT_DIR (the payload cwd when unset), so a nested untracked file is named, not its dir.
 # head lets the scorer see a commit (clean status, moved HEAD). Prints nothing, always exits 0;
@@ -13,7 +16,8 @@ PAYLOAD=""
 [ -t 0 ] || PAYLOAD="$(cat)"
 SEP="$(printf '\037')"
 PARSED="$(printf '%s' "${PAYLOAD}" | jq -r '[(.tool_name // ""), (.tool_use_id // ""), (.cwd // ""),
-  ((.tool_response | if type == "object" then ((.is_error == true) or (has("error") and .error != null and .error != false)) else false end) | tostring)]
+  (((.hook_event_name == "PostToolUseFailure") or (has("error") and .error != null and .error != false)
+    or (.tool_response | if type == "object" then ((.is_error == true) or (has("error") and .error != null and .error != false)) else false end)) | tostring)]
   | join("\u001f")' 2>/dev/null)" || PARSED=""
 TOOL=""; TUID=""; CWD=""; ISERR="null"
 if [ -n "${PARSED}" ]; then

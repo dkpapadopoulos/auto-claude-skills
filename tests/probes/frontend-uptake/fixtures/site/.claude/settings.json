@@ -7,6 +7,14 @@
           { "type": "command", "command": "bash \"${UPTAKE_OBSERVER_SH}\"" }
         ]
       }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "bash \"${UPTAKE_OBSERVER_SH}\"" }
+        ]
+      }
     ]
   }
 }

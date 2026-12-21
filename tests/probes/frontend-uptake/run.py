@@ -22,17 +22,24 @@
            when an 11th top-level assistant message starts (10 turns), or at 480 s.
 
 stop_reason: invocation | write | turns | wall | exit (the subject ended undetermined) | harness.
-A harness failure (no system/init event, no assistant message, an auth/API error with the run
-undetermined, an arm tree that differs from the manifest, or a setup error) is rerun once; its files
-move to R/<run_id>/attempt-<n>/ and the rerun's meta says first_attempt_failure. Three consecutive
-failed attempts write R/run-state.json and exit 5; a rerun of the same command resumes, skipping runs
-with a non-harness meta.json. The token cap (the sum of input, cache_create, cache_read and output
-over every attempt in R) is checked before each block: on reaching it the run stops with exit 4.
-R/run-state.json lists complete_blocks (every scheduled run has a non-harness meta) and
-partial_blocks; only complete blocks are scored. --limit K stops after K new runs (exit 0).
+The turn cap counts top-level assistant messages only, so 10 full turns count; subagent turns fall
+under the wall cap. Observer lines that land after the runner decided to stop move to
+observer.late.jsonl, so the final outcome reads exactly what the live decision read.
+A harness failure is a setup failure (an arm tree that differs from the manifest, a HOME or git
+error) or, only for a subject that ended on its own: no system/init event, no assistant message, an
+auth/API error result with the run undetermined, or a non-zero exit with no result event (crash). A run
+stopped at turns or wall is never one. A run gets at most 2 attempts in total, across resumes: a failed
+attempt's files move to R/<run_id>/attempt-<n>/ and the next attempt's meta says first_attempt_failure.
+Three consecutive failed attempts exit 5; rerunning the same command resumes, skipping finished runs. A
+run left `running` by an interrupted runner moves to interrupted-<n>/ and is rerun without counting
+as an attempt. The token cap (the sum of input, cache_create, cache_read and output over every attempt
+in R) is checked before each block: on reaching it the run stops with exit 4. R/run-state.json, written
+on every exit (including an exception, Ctrl-C and SIGTERM), lists complete_blocks (every scheduled run
+has a non-harness meta) and partial_blocks; only complete blocks are scored. --limit K stops after K
+new runs (exit 0). Every GIT_* variable is dropped from the subject's env.
 
 Exit codes: 0 done or limit, 2 bad input or an output path inside a git repository, 4 token cap,
-5 three consecutive harness failures. Outputs are mode 0600; stdout prints run ids and counts only.
+5 three consecutive harness failures, 130 interrupted. Outputs are mode 0600; stdout prints run ids and counts only.
 Python 3 standard library only.
 """
 import sys
@@ -79,6 +86,7 @@ TURN_CAP = 10
 WALL_CAP = 480
 KILL_GRACE = 10
 MAX_CONSECUTIVE = 3
+MAX_ATTEMPTS = 2
 STDERR_KEEP = 64 * 1024
 OBSERVER = os.path.join(_HERE, "observer.sh")
 FIXTURES = os.path.join(_HERE, "fixtures")
@@ -243,9 +251,40 @@ def _api_error_result(res):
     return bool(res.get("api_error_status")) or bool(API_ERROR_RE.search(str(res.get("result", ""))))
 
 
+def _complete_bytes(path):
+    """The length of path up to and including its last newline (0 when absent)."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return 0
+    return data.rfind(b"\n") + 1
+
+
+def cut_observer(rd, nbytes):
+    """Keep the first nbytes of observer.jsonl, move the rest to observer.late.jsonl; returns the
+    number of late lines. The final outcome then reads what the live decision read."""
+    path = os.path.join(rd, "observer.jsonl")
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return 0
+    late = data[nbytes:]
+    if not late:
+        return 0
+    with open_private(os.path.join(rd, "observer.late.jsonl")) as f:
+        f.write(late.decode("utf-8", "replace"))
+    with open(path, "r+b") as f:
+        f.truncate(nbytes)
+    return late.count(b"\n") + (0 if late.endswith(b"\n") else 1)
+
+
 def live_session(cmd, cwd, env, rd, err_path, turn_cap, wall_cap):
     """Launch, read stdout live into rd/stream.jsonl, stop at determination or a cap. Returns a dict."""
-    st = {"init": False, "top": [], "msgs": set(), "usage": {}, "api_error": None, "result": None, "stop": None}
+    st = {"init": False, "top": [], "msgs": set(), "usage": {}, "api_error": None, "result": None, "stop": None,
+          "obs_cut": None, "killed": False}
+    obs = os.path.join(rd, "observer.jsonl")
     t0 = time.monotonic()
     with open_private(os.path.join(rd, "stream.jsonl")) as out, open(err_path, "wb") as err:
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -266,7 +305,7 @@ def live_session(cmd, cwd, env, rd, err_path, turn_cap, wall_cap):
             while True:
                 left = wall_cap - (time.monotonic() - t0)
                 if left <= 0:
-                    st["stop"] = "wall"
+                    st["stop"], st["obs_cut"] = "wall", _complete_bytes(obs)
                     break
                 try:
                     raw = q.get(timeout=min(left, 1.0))
@@ -297,12 +336,14 @@ def live_session(cmd, cwd, env, rd, err_path, turn_cap, wall_cap):
                     if ev.get("parent_tool_use_id") is None and mid not in st["top"]:
                         st["top"].append(mid)
                         if len(st["top"]) > turn_cap:
-                            st["stop"] = "turns"
+                            st["stop"], st["obs_cut"] = "turns", _complete_bytes(obs)
                             break
                 elif typ == "user" and _has_tool_result(ev):
-                    o = score_b.outcome(rd, live=True)
+                    cut = _complete_bytes(obs)
+                    o = score_b.outcome(rd, live=True, observer_bytes=cut)
                     if o["determined"]:
                         st["stop"] = "invocation" if o["uptake"] else "write"
+                        st["obs_cut"] = cut
                         break
                 elif typ == "result":
                     st["result"] = ev
@@ -312,6 +353,7 @@ def live_session(cmd, cwd, env, rd, err_path, turn_cap, wall_cap):
                     proc.wait(timeout=max(1.0, min(KILL_GRACE, wall_cap - (time.monotonic() - t0))))
                 except subprocess.TimeoutExpired:
                     pass
+            st["killed"] = proc.poll() is None
             _kill(proc)
             th.join(timeout=2)
             try:
@@ -338,7 +380,8 @@ def attempt(spec, ctx, first_attempt_failure):
         open_private(os.path.join(rd, name)).close()
     err_path = os.path.join(work, "stderr.raw")
     st = {"init": False, "top": [], "msgs": set(), "usage": {}, "api_error": None, "result": None,
-          "stop": None, "exit_code": None, "wall_s": 0.0}
+          "stop": None, "exit_code": None, "wall_s": 0.0, "obs_cut": None, "killed": False}
+    late = 0
     harness = None
     try:
         try:
@@ -357,7 +400,7 @@ def attempt(spec, ctx, first_attempt_failure):
             _git(["add", "-A"], proj)
             _git(["commit", "-q", "-m", "fixture"], proj)
             meta["pristine_head"] = _git(["rev-parse", "HEAD"], proj)
-            env = arms.child_env(home)
+            env = {k: v for k, v in arms.child_env(home).items() if not k.startswith("GIT_")}
             env["UPTAKE_OBSERVER_SH"] = OBSERVER
             env["UPTAKE_OBSERVER_LOG"] = obs_log
             _write_json(os.path.join(rd, "meta.json"), meta)
@@ -371,15 +414,22 @@ def attempt(spec, ctx, first_attempt_failure):
             harness = str(e)
         except (OSError, subprocess.SubprocessError, shutil.Error) as e:
             harness = "setup: %s" % e.__class__.__name__
+        if st["obs_cut"] is not None:
+            late = cut_observer(rd, st["obs_cut"])
         o = score_b.outcome(rd)
         stop = st["stop"]
-        if harness is None:
+        # A run we stopped (determined, turns, wall) is never a harness failure; only one that ended
+        # on its own is checked.
+        if harness is None and stop is None:
             if not st["init"]:
                 harness = "no_init"
             elif not st["msgs"]:
                 harness = "no_assistant"
-            elif not o["determined"] and (st["api_error"] or _api_error_result(st["result"])):
+            elif not o["determined"] and _api_error_result(st["result"]):
                 harness = "api_error"
+            elif (not o["determined"] and st["result"] is None and not st["killed"]
+                  and st["exit_code"] not in (0, None)):
+                harness = "crash"
         if harness is not None:
             stop = "harness"
         elif stop is None:
@@ -389,7 +439,7 @@ def attempt(spec, ctx, first_attempt_failure):
                      "total_cost_usd": res.get("total_cost_usd"), "harness_failure": harness is not None,
                      "harness_reason": harness, "assistant_messages": len(st["top"]),
                      "all_assistant_messages": len(st["msgs"]), "exit_code": st["exit_code"], "wall_s": st["wall_s"],
-                     "outcome": o})
+                     "api_error_event": st["api_error"], "observer_late_lines": late, "outcome": o})
         _write_json(os.path.join(rd, "meta.json"), meta)
         if os.path.isfile(err_path):
             with open(err_path, "rb") as f:
@@ -416,17 +466,42 @@ def _done(out, run_id):
     return m is not None and m.get("status") == "done" and m.get("harness_failure") is False
 
 
-def _park(out, run_id):
-    """Move a failed attempt's files to R/<run_id>/attempt-<n>/."""
+def _park(out, run_id, prefix="attempt"):
+    """Move a run's top-level files to R/<run_id>/<prefix>-<n>/: attempt-<n> for a failed attempt
+    (counted), interrupted-<n> for one the runner never finished (not counted)."""
     rd = os.path.join(out, run_id)
     n = 1
-    while os.path.exists(os.path.join(rd, "attempt-%d" % n)):
+    while os.path.exists(os.path.join(rd, "%s-%d" % (prefix, n))):
         n += 1
-    dst = os.path.join(rd, "attempt-%d" % n)
+    dst = os.path.join(rd, "%s-%d" % (prefix, n))
     os.makedirs(dst, mode=0o700)
     for name in ("stream.jsonl", "observer.jsonl", "meta.json", "stderr.txt"):
         if os.path.exists(os.path.join(rd, name)):
             os.rename(os.path.join(rd, name), os.path.join(dst, name))
+
+
+def _attempts_used(out, run_id):
+    """Failed attempts so far: parked attempt-<n> dirs plus a top-level finished harness meta."""
+    rd = os.path.join(out, run_id)
+    if not os.path.isdir(rd):
+        return 0
+    n = sum(1 for d in os.listdir(rd) if d.startswith("attempt-"))
+    m = _meta_at(os.path.join(rd, "meta.json"))
+    return n + (1 if m and m.get("status") == "done" and m.get("harness_failure") is True else 0)
+
+
+def _pending(out, run_id):
+    """Still to run: not done, and fewer than MAX_ATTEMPTS failed attempts."""
+    return not _done(out, run_id) and _attempts_used(out, run_id) < MAX_ATTEMPTS
+
+
+class Stopped(BaseException):
+    """SIGTERM: stop like a KeyboardInterrupt, so run-state.json is still written."""
+
+
+def _on_term(_signum, _frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise Stopped()
 
 
 def _tokens_spent(out):
@@ -504,46 +579,58 @@ def cmd_run(a):
            "fixtures": os.path.abspath(a.fixtures), "claude": os.path.abspath(claude), "sp": os.path.abspath(sp),
            "fd": os.path.abspath(fd), "real_home": a.real_home, "turn_cap": a.turn_cap, "wall_cap": a.wall_cap}
     consecutive, new_runs, stop, rc = 0, 0, "done", 0
-    for block, specs in plan:
-        todo = [s for s in specs if not _done(ctx["out"], s["run_id"])]
-        if not todo:
-            continue
-        if a.token_cap is not None and _tokens_spent(ctx["out"]) >= a.token_cap:
-            stop, rc = "token_cap", 4
-            break
-        for s in todo:
-            if a.limit is not None and new_runs >= a.limit:
-                stop = "limit"
+    signal.signal(signal.SIGTERM, _on_term)
+    try:
+        for block, specs in plan:
+            todo = [s for s in specs if _pending(ctx["out"], s["run_id"])]
+            if not todo:
+                continue
+            if a.token_cap is not None and _tokens_spent(ctx["out"]) >= a.token_cap:
+                stop, rc = "token_cap", 4
                 break
-            first_fail = os.path.isdir(os.path.join(ctx["out"], s["run_id"], "attempt-1"))
-            if os.path.exists(os.path.join(ctx["out"], s["run_id"], "meta.json")):
-                _park(ctx["out"], s["run_id"])
-                first_fail = True
-            for _try in (1, 2):
-                meta = attempt(s, ctx, first_fail)
-                print("run %s stop=%s determined=%s uptake=%s harness=%s tokens=%d" % (
-                    s["run_id"], meta["stop_reason"], meta["outcome"]["determined"], meta["outcome"]["uptake"],
-                    meta["harness_reason"] or "no", sum(meta["tokens"].values())))
-                if not meta["harness_failure"]:
-                    consecutive = 0
+            for s in todo:
+                if a.limit is not None and new_runs >= a.limit:
+                    stop = "limit"
                     break
-                consecutive += 1
-                if consecutive >= MAX_CONSECUTIVE:
-                    if _try == 1:
-                        _park(ctx["out"], s["run_id"])
-                    stop, rc = "harness_pause", 5
+                rid = s["run_id"]
+                m = _meta_at(os.path.join(ctx["out"], rid, "meta.json"))
+                if m is not None and m.get("status") != "done":
+                    _park(ctx["out"], rid, "interrupted")
+                used = _attempts_used(ctx["out"], rid)
+                if os.path.exists(os.path.join(ctx["out"], rid, "meta.json")):
+                    _park(ctx["out"], rid)
+                new_runs += 1
+                while True:
+                    meta = attempt(s, ctx, used > 0)
+                    print("run %s stop=%s determined=%s uptake=%s harness=%s tokens=%d" % (
+                        rid, meta["stop_reason"], meta["outcome"]["determined"], meta["outcome"]["uptake"],
+                        meta["harness_reason"] or "no", sum(meta["tokens"].values())))
+                    if not meta["harness_failure"]:
+                        consecutive = 0
+                        break
+                    consecutive += 1
+                    used += 1
+                    if consecutive >= MAX_CONSECUTIVE:
+                        if used < MAX_ATTEMPTS:
+                            _park(ctx["out"], rid)
+                        stop, rc = "harness_pause", 5
+                        break
+                    if used >= MAX_ATTEMPTS:
+                        break
+                    _park(ctx["out"], rid)
+                if rc == 5:
                     break
-                if _try == 1:
-                    _park(ctx["out"], s["run_id"])
-                    first_fail = True
-            new_runs += 1
-            if rc == 5:
+            if rc == 5 or stop == "limit":
                 break
-        if rc == 5 or stop == "limit":
-            break
-    complete, partial = _write_state(ctx["out"], plan, stop)
-    print("run-state: stop=%s complete_blocks=%d partial_blocks=%d new_runs=%d tokens_spent=%d" % (
-        stop, len(complete), len(partial), new_runs, _tokens_spent(ctx["out"])))
+    except (KeyboardInterrupt, Stopped):
+        stop, rc = "interrupted", 130
+    except BaseException:
+        stop = "error"
+        raise
+    finally:
+        complete, partial = _write_state(ctx["out"], plan, stop)
+        print("run-state: stop=%s complete_blocks=%d partial_blocks=%d new_runs=%d tokens_spent=%d" % (
+            stop, len(complete), len(partial), new_runs, _tokens_spent(ctx["out"])))
     return rc
 
 

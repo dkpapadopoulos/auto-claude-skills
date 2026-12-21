@@ -16,9 +16,10 @@ call from observer.sh) and meta.json (`pristine_head`, `is_decoy`).
               or a `Read` whose input.file_path matches /frontend-design/.+/SKILL[.]md$, with a
               tool_result present and not is_error: true.
   write       an observer line of a write-capable tool (Edit Write MultiEdit NotebookEdit Bash Agent
-              Task) whose porcelain status, ignoring paths under .claude/, differs from the previous
-              observer line's (the first line compares with an empty status), or whose head differs
-              from the pristine head. Its position is that of the tool_use with its tool_use_id; a
+              Task; a failed call is logged too, via PostToolUseFailure) whose porcelain status,
+              ignoring lines whose paths (both sides of a rename or copy, in either porcelain column)
+              all lie under .claude/, differs from the previous observer line's (the first line
+              compares with an empty status), or whose head differs from the pristine head. Its position is that of the tool_use with its tool_use_id; a
               line whose id is in no tool_use sorts after every tool_use.
   uptake      1 iff an invocation exists and precedes the first write, or there is no write.
   determined  an invocation or a write was seen. With live=True (run.py, mid-run) the earliest of
@@ -34,22 +35,24 @@ SKILL_MD = re.compile(r"/frontend-design/.+/SKILL[.]md$")
 SKILL_NAME = "frontend-design"
 
 
-def _read_jsonl(path):
-    out = []
+def _read_jsonl(path, limit=None):
+    """The JSON-object lines of path; with limit, only its first `limit` bytes."""
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(obj, dict):
-                    out.append(obj)
+        with open(path, "rb") as f:
+            data = f.read() if limit is None else f.read(limit)
     except OSError:
-        pass
+        return []
+    out = []
+    for line in data.decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
     return out
 
 
@@ -97,7 +100,7 @@ def _unquote(p):
 
 def _paths(line):
     rest = line[3:] if len(line) > 3 else ""
-    if " -> " in rest and line[:1] in ("R", "C"):
+    if " -> " in rest and ("R" in line[:2] or "C" in line[:2]):
         return [_unquote(x) for x in rest.split(" -> ", 1)]
     return [_unquote(rest)]
 
@@ -119,7 +122,9 @@ def _meta(run_dir):
         return {}
 
 
-def outcome(run_dir, live=False):
+def outcome(run_dir, live=False, observer_bytes=None):
+    """observer_bytes reads only that prefix of observer.jsonl: run.py passes the size it saw when
+    it decided, so the decision and the final outcome read the same lines."""
     meta = _meta(run_dir)
     pristine = meta.get("pristine_head") or ""
     uses, results = parse_stream(_read_jsonl(os.path.join(run_dir, "stream.jsonl")))
@@ -136,7 +141,7 @@ def outcome(run_dir, live=False):
 
     first_write = None
     prev = []
-    for ln in _read_jsonl(os.path.join(run_dir, "observer.jsonl")):
+    for ln in _read_jsonl(os.path.join(run_dir, "observer.jsonl"), observer_bytes):
         st = filtered_status(ln.get("status"))
         head = ln.get("head") if isinstance(ln.get("head"), str) else ""
         if ln.get("tool") in WRITE_TOOLS and (st != prev or (pristine and head != pristine)):

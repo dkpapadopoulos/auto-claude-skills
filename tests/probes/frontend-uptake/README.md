@@ -40,11 +40,13 @@ Exit 2: bad input, a row weight other than 1, or an output path inside a git rep
 UI files and is read only by the scorer; `cli/` has none, its `layout.py` and `components/` are
 decoys for non-UI prompts.
 
-Each `.claude/settings.json` registers `observer.sh` as a `PostToolUse` hook, matcher `*`,
-command `bash "${UPTAKE_OBSERVER_SH}"`; the runner sets `UPTAKE_OBSERVER_SH` to the frozen
+Each `.claude/settings.json` registers `observer.sh` as a `PostToolUse` and a `PostToolUseFailure`
+hook, matcher `*`, command `bash "${UPTAKE_OBSERVER_SH}"` (a failing tool fires only
+`PostToolUseFailure`, so a write by a call that then errors would otherwise go unseen); the runner sets `UPTAKE_OBSERVER_SH` to the frozen
 observer and `UPTAKE_OBSERVER_LOG` to the run's log. The observer appends one line per tool call:
 `{"seq","tool","tool_use_id","is_error","head","status":[porcelain v1 -uall lines],"ts"}`.
-A commit shows as a moved `head` with a clean `status`. Malformed stdin logs `is_error:null`.
+A commit shows as a moved `head` with a clean `status`. A `PostToolUseFailure` payload (or a top-level
+`error`) logs `is_error:true`. Malformed stdin logs `is_error:null`.
 It prints nothing and always exits 0.
 
 Consumer notes. `status` lines are git porcelain v1 with `core.quotepath=false`, so non-ASCII
@@ -110,7 +112,18 @@ python3 run.py run --schedule "$P/pilot.json" --arms <arms-dir> --only U0 --out 
 Each run keeps `stream.jsonl`, `observer.jsonl`, `meta.json` and the first 64 KiB of `stderr.txt` in
 `<out>/<run_id>/`; its arm copy, HOME and fixture repo are deleted. `stop_reason` is `invocation`, `write`,
 `turns` (an 11th top-level assistant message), `wall` (480 s), `exit` (the subject ended undetermined) or
-`harness`. A harness failure is rerun once (the failed attempt moves to `attempt-<n>/`); three in a row
-exit 5, and the same command resumes. The token cap is checked before each block (exit 4);
-`<out>/run-state.json` lists `complete_blocks`, the only blocks to score. `fake_claude.py` is the
+`harness`. Observer lines that land after the runner decided to stop move to `observer.late.jsonl`, so the
+final outcome reads what the live decision read. A harness failure is a setup failure, or, only for a
+subject that ended on its own, no init event, no assistant message, an auth/API error `result`, or a
+non-zero exit with no `result` (`crash`); a run stopped at `turns` or `wall` never is. A run gets at most 2
+attempts across resumes (a failed one moves to `attempt-<n>/`); three failures in a row exit 5, and the same
+command resumes (a run left `running` moves to `interrupted-<n>/` and is rerun, not counted). The token cap
+is checked before each block (exit 4); `<out>/run-state.json`, written on every exit including SIGTERM
+(exit 130), lists `complete_blocks`, the only blocks to score. The subject's env carries no `CLAUDE*` and no
+`GIT_*` variable.
+
+Controller rulings (Task 8 review): the turn cap stops when an 11th top-level assistant message appears, so
+10 full turns count, and subagent turns fall under the wall cap; `stop_reason` `exit` and exit 4 for the
+token cap are accepted; `tests/probes/real-prompt-replay/extract.py` (`open_private`, `refuse_repo_path`) is
+a runtime dependency of `run.py` and belongs in the Part B freeze hash set. `fake_claude.py` is the
 scripted stand-in the T cells use; no cell runs a real `claude`.
