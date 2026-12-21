@@ -134,3 +134,23 @@ Controller rulings (Task 8 review): the turn cap stops when an 11th top-level as
 token cap are accepted; `tests/probes/real-prompt-replay/extract.py` (`open_private`, `refuse_repo_path`) is
 a runtime dependency of `run.py` and belongs in the Part B freeze hash set. `fake_claude.py` is the
 scripted stand-in the T cells use; no cell runs a real `claude`.
+
+## Part B: scorer, decision rule and simulation
+
+```bash
+python3 score_b.py score --runs "$R/runs" --dryrun "$DR" --items requests.jsonl decoys.jsonl
+python3 score_b.py simulate [--n-ui 24 --n-decoy 24 --reps 3 --sims 2000 --boots 1000 --seed 412]
+```
+
+`score` reads every `R/<run_id>/meta.json` with status `done`, recomputes each run's outcome with
+`outcome()` (meta's copy is only compared: `meta_outcome_mismatch`), takes `complete_blocks` from
+`R/run-state.json`, `listed_fd` (column 3) and the sha (column 6) from `<dryrun>/summary.tsv`, and
+fixture and stratum from the items files (never the text). It prints counts, ids and statistics only.
+Exit 0 decided, 3 cannot-check, 2 bad input (including a UI item with no U0 dry-run row).
+`analyse(runs, listed, fixtures, strata, ...)` is the rule itself; the comment block "DECISION RULE" in
+`score_b.py` states every step as coded (scorable runs, item dropping, the 100,000-draw sign-flip test
+with U1's draws before U2's from one `random.Random(412)`, Holm, the fixture-stratified bootstrap from
+its own `random.Random(412)`, the listed stratum, the decoy rule, nomination, cannot-check and the
+worst-case sensitivity Δ). `simulate` runs the same `analyse()` with the exact sign-flip p (dynamic
+programming over integer sums) and bootstraps only when both arms qualify; a missing run is a
+cannot-check run, so its block is incomplete, as in `run.py`.

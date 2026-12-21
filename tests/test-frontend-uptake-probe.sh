@@ -10,6 +10,7 @@
 #   H1-H5  arms.py homes: one isolated HOME per arm
 #   T1-T16 run.py (schedule, run) and score_b.py outcome() over scripted traces replayed by
 #          fake_claude.py; no real `claude` runs
+#   S1-S17 score_b.py analyse(), the `score` CLI over built run dirs, and `simulate`
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -892,5 +893,314 @@ assert_equals "T16: a SKILL ACTIVATION text from another hook event (SessionStar
 trun t16d '[{"a":"m1","text":"x"},{"sleep":30}]' --wall-cap 2 > /dev/null
 assert_equals "T16: no system/init and a wall stop: a harness failure (no_init), not an undetermined wall run" "harness no_init true" \
     "$(tmeta t16d '.stop_reason + " " + .harness_reason + " " + (.harness_failure|tostring)')"
+
+# --- Part B: the scorer, decision rule and simulation (S1-S16) ---
+SBD="$(printf '%s' "${TEST_TMPDIR}" | sed 's|//*|/|g')/sb"
+mkdir -p "${SBD}"
+# mkb.py <dir> < spec: builds <dir>/{requests.jsonl,decoys.jsonl,R/,DR/summary.tsv} the way run.py and the
+# Task 7 dry run lay them out. Spec lines: <id> <fixture> <stratum> <listed_fd for U0> <U0> <U1> <U2>, one
+# code per rep: 1 uptake, 0 write, u undetermined (turn cap), f write after a failed first attempt,
+# x uptake with a routing sha differing from the dry run's, h cannot-check (final attempt a harness
+# failure), - never run. A block is complete when every arm's code is one of 10fux.
+cat > "${SBD}/mkb.py" <<'PY'
+import json, os, sys
+d = sys.argv[1]
+SHA = "a" * 64
+ARMS = ("U0", "U1", "U2")
+os.makedirs(os.path.join(d, "R"))
+os.makedirs(os.path.join(d, "DR"))
+items = [l.split() for l in sys.stdin if l.strip()]
+req = open(os.path.join(d, "requests.jsonl"), "w")
+dec = open(os.path.join(d, "decoys.jsonl"), "w")
+summ = open(os.path.join(d, "DR", "summary.tsv"), "w")
+block, complete, sched = 0, [], 0
+for f in items:
+    iid, fx, st, listed = f[0], f[1], f[2], f[3]
+    codes = dict(zip(ARMS, f[4:7]))
+    (dec if st == "decoy" else req).write(json.dumps({"id": iid, "fixture": fx, "text": "secretitemtext " + iid, "stratum": st}) + "\n")
+    for a in ARMS:
+        summ.write("%s\t%s\t%s\t1\t0\t%s\n" % (iid, a, listed if a != "U1" else "1", SHA))
+    for rep in range(len(codes["U0"])):
+        block += 1
+        cs = [codes[a][rep] for a in ARMS]
+        if all(c in "10fux" for c in cs):
+            complete.append(block)
+        for a, c in zip(ARMS, cs):
+            sched += 1
+            if c == "-":
+                continue
+            rid = "b%03d-%s-%s" % (block, a, iid)
+            rd = os.path.join(d, "R", rid)
+            os.makedirs(rd)
+            ev, obs = [{"type": "system", "subtype": "init"}], []
+            tool = {"1": ("Skill", {"skill": "frontend-design:frontend-design"}), "x": ("Skill", {"skill": "frontend-design"}),
+                    "0": ("Write", {"file_path": "a.css"}), "f": ("Write", {"file_path": "a.css"})}.get(c)
+            if tool:
+                ev += [{"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1", "name": tool[0], "input": tool[1]}]}},
+                       {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1"}]}}]
+            if c in "0f":
+                obs = [{"tool": "Write", "tool_use_id": "t1", "head": "h0", "status": ["?? a.css"]}]
+            meta = {"run_id": rid, "item": iid, "arm": a, "rep": rep + 1, "block": block, "fixture": fx, "stratum": st,
+                    "is_decoy": st == "decoy", "status": "done", "pristine_head": "h0",
+                    "stop_reason": {"1": "invocation", "x": "invocation", "0": "write", "f": "write", "u": "turns", "h": "harness"}[c],
+                    "harness_failure": c == "h", "first_attempt_failure": c in "hf",
+                    "routing_sha256": None if c == "h" else ("b" * 64 if c == "x" else SHA),
+                    "outcome": {"uptake": 1 if c in "1x" else 0, "determined": c in "1x0f"}}
+            with open(os.path.join(rd, "meta.json"), "w") as g:
+                json.dump(meta, g)
+            with open(os.path.join(rd, "stream.jsonl"), "w") as g:
+                g.write("".join(json.dumps(e) + "\n" for e in ev))
+            with open(os.path.join(rd, "observer.jsonl"), "w") as g:
+                g.write("".join(json.dumps(e) + "\n" for e in obs))
+with open(os.path.join(d, "R", "run-state.json"), "w") as g:
+    json.dump({"stop": "done", "complete_blocks": complete, "partial_blocks": [], "runs_scheduled": sched}, g)
+PY
+# mkb <name>: build ${SBD}/<name> from the spec on stdin.
+mkb() { rm -rf "${SBD}/$1"; python3 "${SBD}/mkb.py" "${SBD}/$1"; }
+# gen <n> <prefix> <stratum> <listed 0|1|h> <U0> <U1> <U2>: n spec lines. UI fixtures alternate site,
+# dashboard; decoys use cli; listed h lists items 1,2,5,6,9,10,... (half of each fixture).
+gen() {
+    local i=1 fx ls
+    while [ "${i}" -le "$1" ]; do
+        if [ "$3" = decoy ]; then fx=cli; elif [ $((i % 2)) -eq 1 ]; then fx=site; else fx=dashboard; fi
+        ls="$4"
+        [ "$4" = h ] && ls=$(( ((i - 1) / 2) % 2 == 0 ? 1 : 0 ))
+        printf '%s%02d %s %s %s %s %s %s\n' "$2" "${i}" "${fx}" "$3" "${ls}" "$5" "$6" "$7"
+        i=$((i + 1))
+    done
+}
+# sb <name>: score_b.py score over ${SBD}/<name>; prints the output, then rc=<code>.
+sb() {
+    python3 "${SCORE_B}" score --runs "${SBD}/$1/R" --dryrun "${SBD}/$1/DR" \
+        --items "${SBD}/$1/requests.jsonl" "${SBD}/$1/decoys.jsonl" 2>&1
+    echo "rc=$?"
+}
+# armline <output> <arm>: that arm's decision line.
+armline() { printf '%s\n' "$1" | grep -F "arm $2: uptake="; }
+# sbpy: python on stdin with score_b loaded as m, Fraction as F and a run-dict maker R().
+sbpy() {
+    { printf '%s\n' 'import importlib.util as u, random, sys' 'from fractions import Fraction as F' \
+        "s = u.spec_from_file_location('sb', '${SCORE_B}'); m = u.module_from_spec(s); s.loader.exec_module(m)" \
+        'def R(item, arm, up, block=1, complete=True, harness=False): return {"item": item, "arm": arm, "uptake": up, "block": block, "complete": complete, "harness": harness, "determined": True}'
+      cat; } > "${SBD}/sbpy.py"
+    python3 "${SBD}/sbpy.py" 2>&1
+}
+DEC4="$(gen 4 d decoy 0 000 000 000)"
+
+echo "== S1-S2: the primary comparison =="
+{ gen 8 q ui h 100 100 100; printf '%s\n' "${DEC4}"; } | mkb s1
+S_OUT="$(sb s1)"
+assert_contains "S1 analyse: identical arms give Δ 0 and no qualification (U1)" "arm U1: uptake=0.3333 delta=+0.0000" "$(armline "${S_OUT}" U1)"
+assert_contains "S1: ... p is 1, Holm does not reject, not qualified" "p=1.000000 holm=no" "$(armline "${S_OUT}" U1)"
+assert_contains "S1: ... U2 likewise" "qualifies=no" "$(armline "${S_OUT}" U2)"
+assert_contains "S1: ... nothing nominated" "nominated: none" "${S_OUT}"
+assert_contains "S1: ... a decided verdict exits 0" "verdict: decided" "${S_OUT}"
+assert_contains "S1: ... rc 0" "rc=0" "${S_OUT}"
+
+{ gen 7 q ui h 000 100 000; gen 1 c ui-cap 1 000 100 000; printf '%s\n' "${DEC4}"; } | mkb s2
+S_OUT="$(sb s2)"
+assert_contains "S2 analyse: U1 +0.33 on every item (ui-cap counts as UI): Δ and a degenerate interval" \
+    "arm U1: uptake=0.3333 delta=+0.3333 ci95=[+0.3333,+0.3333]" "$(armline "${S_OUT}" U1)"
+assert_contains "S2: ... Holm rejects, listed stratum > 0, decoys pass, qualifies" \
+    "holm=reject delta_ok=yes listed_delta=+0.3333 (5 items) listed_ok=yes decoy_flagged=0 decoy_u0=0 decoy=pass qualifies=yes" \
+    "$(armline "${S_OUT}" U1)"
+assert_contains "S2: U2 null does not qualify" "delta=+0.0000" "$(armline "${S_OUT}" U2)"
+assert_contains "S2: ... qualifies=no" "qualifies=no" "$(armline "${S_OUT}" U2)"
+assert_contains "S2: U1 nominated" "nominated: U1" "${S_OUT}"
+assert_contains "S2: the header counts UI items, decoys, flips, boots and the seed" \
+    "ui_items=8 kept=8 dropped=0 decoys=4 kept=4 dropped=0 reps=3 flips=100000 boots=10000 seed=412" "${S_OUT}"
+
+echo "== S3: the decoy rule =="
+{ gen 8 q ui h 000 100 100
+  gen 1 da decoy 0 110 110 110; gen 2 db decoy 0 000 110 110; gen 1 dc decoy 0 000 000 110
+  gen 1 dd decoy 0 000 000 100; gen 1 de decoy 0 000 000 000; } | mkb s3a
+S_OUT="$(sb s3a)"
+assert_contains "S3 decoy rule: 3 flagged passes (U0 has 1)" "decoy_flagged=3 decoy_u0=1 decoy=pass qualifies=yes" "$(armline "${S_OUT}" U1)"
+assert_contains "S3: ... 4 flagged fails" "decoy_flagged=4 decoy_u0=1 decoy=fail qualifies=no" "$(armline "${S_OUT}" U2)"
+assert_contains "S3: ... 2 of 3 flags, 1 of 3 (dd01) does not; ids are listed" "decoy_flagged U2: da01 db01 db02 dc01" "${S_OUT}"
+assert_contains "S3: ... U1 nominated" "nominated: U1" "${S_OUT}"
+{ gen 8 q ui h 000 100 100; gen 3 db decoy 0 000 110 000; gen 3 de decoy 0 000 000 000; } | mkb s3b
+S_OUT="$(sb s3b)"
+assert_contains "S3: U0+3 fails (3 flagged against U0's 0)" "decoy_flagged=3 decoy_u0=0 decoy=fail qualifies=no" "$(armline "${S_OUT}" U1)"
+assert_contains "S3: ... so U2 alone qualifies and is nominated" "nominated: U2" "${S_OUT}"
+S_OUT="$(sbpy <<'PY'
+runs = [R("e1", "U1", 1)] + [R("e2", "U1", u, b) for b, u in ((1, 1), (2, 0))] \
+     + [R("e3", "U1", u, b) for b, u in ((1, 1), (2, 1), (3, 0))] + [R("e4", "U1", u, b) for b, u in ((1, 1), (2, 0), (3, 0))]
+runs += [R(e, a, 0, b) for e in ("e1", "e2", "e3", "e4") for a in ("U0", "U2") for b in (1, 2, 3)]
+runs += [R("e5", a, 1, b) for a in ("U0", "U1") for b in (1, 2, 3)]
+runs += [R("q1", a, 0, b) for a in ("U0", "U1", "U2") for b in (1, 2, 3)]
+st = dict({"e%d" % i: "decoy" for i in range(1, 6)}, q1="ui")
+res = m.analyse(runs, {}, {"q1": "site"}, st, n_flip=100, n_boot=100)
+print(res["decoy"]["flagged"]["U1"], res["decoy"]["dropped"], res["decoy"]["flagged"]["U0"])
+PY
+)"
+assert_equals "S3: 1/1 flags, 1/2 does not, 2/3 flags, 1/3 does not; a decoy with no runs in one arm is dropped from all" \
+    "['e1', 'e3'] ['e5'] []" "${S_OUT}"
+assert_equals "S3: decoy_pass(flagged, flagged_U0): (3,1) pass, (4,2) fail, (3,0) fail, (2,0) pass" "True False False True" \
+    "$(printf '%s\n' 'print(m.decoy_pass(3, 1), m.decoy_pass(4, 2), m.decoy_pass(3, 0), m.decoy_pass(2, 0))' | sbpy)"
+
+echo "== S4: the listed stratum =="
+{ gen 6 a ui 1 000 000 000; gen 6 b ui 0 000 111 000; printf '%s\n' "${DEC4}"; } | mkb s4
+S_OUT="$(sb s4)"
+assert_contains "S4 listed stratum: a gain only on U0-unlisted items does not qualify (Δ and Holm pass, listed Δ 0)" \
+    "delta=+0.5000" "$(armline "${S_OUT}" U1)"
+assert_contains "S4: ... listed_ok no" "holm=reject delta_ok=yes listed_delta=+0.0000 (6 items) listed_ok=no" "$(armline "${S_OUT}" U1)"
+assert_contains "S4: ... nothing nominated" "nominated: none" "${S_OUT}"
+{ gen 6 a ui 1 000 100 000; gen 6 b ui 0 000 111 000; printf '%s\n' "${DEC4}"; } | mkb s4b
+assert_contains "S4: control: the same plus +0.33 on the listed items qualifies" "listed_delta=+0.3333 (6 items) listed_ok=yes" \
+    "$(armline "$(sb s4b)" U1)"
+
+echo "== S5: both qualify =="
+{ gen 7 q ui h 000 100 100; gen 1 r ui 1 000 100 110; printf '%s\n' "${DEC4}"; } | mkb s5
+S_OUT="$(sb s5)"
+assert_contains "S5 both qualify, difference CI spans 0: U1 nominated (U1)" "qualifies=yes" "$(armline "${S_OUT}" U1)"
+assert_contains "S5: ... (U2, the higher point estimate)" "arm U2: uptake=0.3750" "$(armline "${S_OUT}" U2)"
+assert_contains "S5: ... U2 qualifies too" "qualifies=yes" "$(armline "${S_OUT}" U2)"
+assert_contains "S5: ... the U1-U2 interval spans 0" "diff U1-U2: -0.0417 ci95=[-0.1250,+0.0000]" "${S_OUT}"
+assert_contains "S5: ... U1 nominated" "nominated: U1" "${S_OUT}"
+{ gen 8 q ui h 000 100 111; printf '%s\n' "${DEC4}"; } | mkb s5b
+S_OUT="$(sb s5b)"
+assert_contains "S5: control: an interval wholly below 0 nominates U2" "diff U1-U2: -0.6667 ci95=[-0.6667,-0.6667]" "${S_OUT}"
+assert_contains "S5: ... nominated U2" "nominated: U2" "${S_OUT}"
+
+echo "== S6: dropping items =="
+{ gen 8 q ui h 000 100 000; gen 1 x ui 1 111 000 ---; printf '%s\n' "${DEC4}"; } | mkb s6
+S_OUT="$(sb s6)"
+assert_contains "S6 an item with no scorable runs in one arm is dropped from all arms" "ui_items=9 kept=8 dropped=1" "${S_OUT}"
+assert_contains "S6: ... named" "dropped_ui: x01" "${S_OUT}"
+assert_contains "S6: ... and U0's uptake excludes it" "arm U0: uptake=0.0000" "${S_OUT}"
+S_OUT="$(sbpy <<'PY'
+runs = [R(i, a, 1 if (i == "q3" and a == "U0") else 0, b) for i in ("q1", "q2", "q3") for a in ("U0", "U1", "U2") for b in (1, 2, 3)
+        if not (i == "q3" and a == "U2")]
+res = m.analyse(runs, {}, {"q1": "site", "q2": "site", "q3": "site"}, {"q1": "ui", "q2": "ui", "q3": "ui"}, n_flip=100, n_boot=100)
+print(res["ui"]["dropped"], res["ui"]["kept"], "%.4f" % res["arms"]["U0"]["uptake"])
+PY
+)"
+assert_equals "S6: analyse(): q3 has runs in U0 and U1 but none in U2, so it leaves every arm" "['q3'] ['q1', 'q2'] 0.0000" "${S_OUT}"
+
+echo "== S7: cannot-check =="
+{ gen 6 a ui h 000 000 h00; gen 6 b ui h 000 000 000; gen 6 d decoy 0 000 000 000; } | mkb s7
+S_OUT="$(sb s7)"
+assert_contains "S7 >10% cannot-check in an arm: verdict cannot-check" "verdict: cannot-check" "${S_OUT}"
+assert_contains "S7: ... rc 3" "rc=3" "${S_OUT}"
+assert_contains "S7: ... with the reason" "cannot_check_reasons: U2 cannot-check runs 6/54 > 10%" "${S_OUT}"
+assert_contains "S7: ... and nothing nominated" "nominated: none" "${S_OUT}"
+{ gen 5 a ui h 000 000 h00; gen 7 b ui h 000 000 000; gen 6 d decoy 0 000 000 000; } | mkb s7b
+S_OUT="$(sb s7b)"
+assert_contains "S7: control: 5/54 is decided, rc 0" "rc=0" "${S_OUT}"
+assert_contains "S7: ... and the count is reported" "runs U2: scheduled=54 done=54 cannot_check=5 (9.3%)" "${S_OUT}"
+{ gen 2 a ui h 0-- 000 000; gen 10 b ui h 000 000 000; gen 6 d decoy 0 000 000 000; } | mkb s7c
+S_OUT="$(sb s7c)"
+assert_contains "S7: fewer than 90% of items with >= 2 complete blocks (16/18) is cannot-check" \
+    "cannot_check_reasons: items with >= 2 complete blocks 16/18 < 90%" "${S_OUT}"
+assert_contains "S7: ... rc 3" "rc=3" "${S_OUT}"
+{ gen 1 a ui h 0-- 000 000; gen 11 b ui h 000 000 000; gen 6 d decoy 0 000 000 000; } | mkb s7d
+assert_contains "S7: control: 17/18 is decided" "rc=0" "$(sb s7d)"
+
+echo "== S8: simulate =="
+SECONDS=0
+S_OUT="$(python3 "${SCORE_B}" simulate --sims 200 2>&1; echo "rc=$?")"
+S8_S=${SECONDS}
+assert_contains "S8 simulate --sims 200 runs and prints the null rate line" "headline null_false_qualification=" "${S_OUT}"
+assert_contains "S8: ... and the power line" "headline power_+0.30_even=" "${S_OUT}"
+assert_equals "S8: ... 10 scenario lines (2 null, 8 power)" "10" "$(printf '%s\n' "${S_OUT}" | grep -c '^scenario=')"
+assert_contains "S8: ... rc 0" "rc=0" "${S_OUT}"
+echo "  (simulate --sims 200 took ${S8_S}s)"
+
+echo "== S9: the exact sign-flip distribution =="
+S_OUT="$(sbpy <<'PY'
+import itertools, math
+d = [3, -1, 2, 0, 1, 1, -2, 3, 1, 2]
+bf = sum(1 for s in itertools.product((1, -1), repeat=len(d)) if sum(x * y for x, y in zip(s, d)) >= sum(d))
+d2 = [2, 1, 1, 1, -1, 1, 0, 2, 1, -1, 1, 1, -2, 1]
+pe = m.signflip_p_exact(d2)
+hits, pm = m.signflip_p_mc(d2, 100000, random.Random(412))
+se = math.sqrt(float(pe) * (1 - float(pe)) / 100000)
+print(m.signflip_p_exact(d) == F(bf, 2 ** len(d)), 0.01 < float(pe) < 0.3, abs(float(pm) - float(pe)) < 4 * se + 1e-5,
+      pm == F(1 + hits, 100001))
+PY
+)"
+assert_equals "S9: exact DP equals brute force (10 items); MC within 4 SE of exact on 14 items; MC p is (1+hits)/(1+draws)" \
+    "True True True True" "${S_OUT}"
+
+echo "== S10: Holm =="
+S_OUT="$(sbpy <<'PY'
+cases = [(F(2, 100), F(4, 100)), (F(3, 100), F(4, 100)), (F(1, 100), F(6, 100)), (F(6, 100), F(1, 100)), (F(1, 40), F(1, 20))]
+print(" ".join("%d%d" % (h["U1"], h["U2"]) for h in (m.holm({"U1": a, "U2": b}) for a, b in cases)))
+PY
+)"
+assert_equals "S10: Holm step-down: (.02,.04) both; (.03,.04) neither; (.01,.06) smaller only, either order; boundaries inclusive" \
+    "11 00 10 01 11" "${S_OUT}"
+
+echo "== S11: Δ exactly +0.20 =="
+{ gen 9 a ui h 000 100 000; gen 6 b ui 0 000 000 000; printf '%s\n' "${DEC4}"; } | mkb s11
+assert_contains "S11: 9 of 15 items +1/3 is Δ exactly 1/5, which meets +0.20" "delta=+0.2000 ci95" "$(armline "$(sb s11)" U1)"
+assert_contains "S11: ... delta_ok yes and qualifies" "delta_ok=yes" "$(armline "$(sb s11)" U1)"
+{ gen 8 a ui h 000 100 000; gen 7 b ui 0 000 000 000; printf '%s\n' "${DEC4}"; } | mkb s11b
+assert_contains "S11: control: 8 of 15 is +0.1778, delta_ok no" "delta_ok=no" "$(armline "$(sb s11b)" U1)"
+
+echo "== S12: worst-case sensitivity =="
+# a01: U0 took up in the block where U1 is cannot-check; c01: U0 is cannot-check. Each contributes -1/3 in
+# both arms under the worst case (-2/3 over 12 items); scoring U1's cannot-check as 1 would give U1 -0.0278.
+{ gen 1 a ui 1 100 h00 000; gen 1 c ui 1 h00 000 000; gen 10 e ui h 000 000 000
+  printf '%s\n' "${DEC4}"; } | mkb s12
+S_OUT="$(sb s12)"
+assert_contains "S12: treatment cannot-check scored 0, U0 cannot-check scored 1, blocks with a cannot-check run kept" \
+    "sensitivity_worst_case: U1=-0.0556 U2=-0.0556" "${S_OUT}"
+assert_contains "S12: ... the primary Δ uses complete blocks only" "delta=+0.0000" "$(armline "${S_OUT}" U1)"
+
+echo "== S13: an empty listed stratum =="
+{ gen 8 q ui 0 000 100 000; printf '%s\n' "${DEC4}"; } | mkb s13
+S_OUT="$(sb s13)"
+assert_contains "S13: no U0-listed item: the criterion is not met, reported n/a" "listed_delta=n/a (0 items) listed_ok=no" "$(armline "${S_OUT}" U1)"
+assert_contains "S13: ... so U1 does not qualify" "qualifies=no" "$(armline "${S_OUT}" U1)"
+
+echo "== S14: secondary counts and hygiene =="
+{ gen 8 q ui h 0u0 1f0 x00; printf '%s\n' "${DEC4}"; } | mkb s14
+S_OUT="$(sb s14)"
+assert_contains "S14: undetermined and stop reasons per arm" "runs U0: scheduled=36 done=36 cannot_check=0 (0.0%) scorable=36 undetermined=8 first_attempt_failures=0 stops=turns:8,write:28" "${S_OUT}"
+assert_contains "S14: first-attempt failures per arm" "runs U1: scheduled=36 done=36 cannot_check=0 (0.0%) scorable=36 undetermined=0 first_attempt_failures=8" "${S_OUT}"
+assert_contains "S14: routing sha against the dry-run snapshot" "routing_sha U2: match=28 mismatch=8 n/a=0" "${S_OUT}"
+assert_equals "S14: no item text in the output" "0" "$(printf '%s\n' "${S_OUT}" | grep -c secretitemtext)"
+assert_equals "S14: the output is deterministic" "same" "$([ "${S_OUT}" = "$(sb s14)" ] && echo same || echo differs)"
+cp -R "${SBD}/s14" "${SBD}/s14x"
+rm -f "${SBD}/s14x/R/run-state.json"
+assert_contains "S14: no run-state.json is rc 2" "rc=2" "$(sb s14x)"
+cp -R "${SBD}/s14" "${SBD}/s14y"
+awk -F '\t' '!($1 == "q01" && $2 == "U0")' "${SBD}/s14/DR/summary.tsv" > "${SBD}/s14y/DR/summary.tsv"
+assert_contains "S14: a UI item without a U0 dry-run row is rc 2" "rc=2" "$(sb s14y)"
+assert_contains "S14: score without --items is a usage error, rc 2" "rc=2" \
+    "$(python3 "${SCORE_B}" score --runs "${SBD}/s14/R" --dryrun "${SBD}/s14/DR" > /dev/null 2>&1; echo "rc=$?")"
+
+echo "== S15: the scorer recomputes outcome() =="
+{ gen 8 q ui h 000 100 000; printf '%s\n' "${DEC4}"; } | mkb s15
+S15M="$(ls "${SBD}/s15/R"/b001-U0-*/meta.json)"
+jq '.outcome.uptake = 1' "${S15M}" > "${SBD}/m.tmp" && cp "${SBD}/m.tmp" "${S15M}"
+S_OUT="$(sb s15)"
+assert_contains "S15: a meta.outcome that disagrees with outcome() is counted" "meta_outcome_mismatch: 1" "${S_OUT}"
+assert_contains "S15: ... and the recomputed outcome is scored" "arm U0: uptake=0.0000" "${S_OUT}"
+
+echo "== S16: analyse() is reproducible and its MC p matches the CLI's =="
+S_OUT="$(sbpy <<'PY'
+runs = [R("q%d" % i, a, 1 if (a == "U1" and b == 1) else 0, b) for i in range(8) for a in ("U0", "U1", "U2") for b in (1, 2, 3)]
+fx = {"q%d" % i: ("site" if i % 2 else "dashboard") for i in range(8)}
+st = {k: "ui" for k in fx}
+r1 = m.analyse(runs, {(k, "U0"): 1 for k in fx}, fx, st)
+r2 = m.analyse(runs, {(k, "U0"): 1 for k in fx}, fx, st)
+print(r1 == r2, r1["arms"]["U1"]["flip_hits"] == r2["arms"]["U1"]["flip_hits"], r1["nominated"], r1["verdict"])
+PY
+)"
+assert_equals "S16: two analyse() calls agree exactly; U1 nominated, decided (no decoys)" "True True U1 decided" "${S_OUT}"
+
+echo "== S17: the bootstrap is stratified by fixture =="
+S_OUT="$(sbpy <<'PY'
+runs = [R(i, a, 1 if (i == "a1" and a == "U1") else 0, b) for i in ("a1", "b1", "b2", "b3") for a in ("U0", "U1", "U2") for b in (1, 2, 3)]
+fx = {"a1": "A", "b1": "B", "b2": "B", "b3": "B"}
+res = m.analyse(runs, {}, fx, {k: "ui" for k in fx}, n_flip=100, n_boot=2000)
+print("%.4f %.4f %.4f" % ((res["arms"]["U1"]["delta"],) + res["arms"]["U1"]["ci95"]))
+PY
+)"
+assert_equals "S17: fixture A's only item is in every resample, so U1's interval is the point (unstratified it would spread)" \
+    "0.2500 0.2500 0.2500" "${S_OUT}"
 
 print_summary
