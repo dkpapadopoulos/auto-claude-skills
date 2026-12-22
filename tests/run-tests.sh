@@ -82,6 +82,17 @@ PASSED_FILES=0
 FAILED_FILES=0
 FAILED_NAMES=""
 
+# Per-file wall time. The suite is the local push gate and its run time grew
+# faster than its file count (~13 min at ~120 files, ~40 min at 221 on
+# 2026-12-14), with nothing recorded to say which files the time goes to. Each
+# file's seconds are printed as it finishes, so a reaped run still has them,
+# and the slowest are listed before the summary frame. SECONDS is bash's own
+# counter (whole seconds, no fork). The block must stay ABOVE the frame: the
+# frame, the Failed: lines and the sentinel are the tail other code reads.
+# Regression: tests/test-suite-timing.sh
+TIMINGS=""
+RUN_START=${SECONDS}
+
 # Tracked-tree check (#367). A test that rewrites a tracked file and does not
 # restore it byte for byte used to pass unnoticed: a full green run left
 # config/fallback-registry.json one byte short (measured 2026-09-29 and
@@ -204,6 +215,7 @@ for test_file in ${test_files}; do
         before_sum="$(tree_sum)"
     fi
     file_ok=0
+    file_start=${SECONDS}
     file_home="${RUN_ROOT:+${RUN_ROOT}/home.${TOTAL_FILES}}"
     file_tmp="${RUN_ROOT:+${RUN_ROOT}/tmp.${TOTAL_FILES}}"
     if [ -n "${RUN_ROOT}" ] && mkdir -m 700 "${file_home}" "${file_tmp}" 2>/dev/null; then
@@ -220,6 +232,10 @@ for test_file in ${test_files}; do
         [ -z "${RUN_ROOT}" ] || echo "NOTE: could not make ${name} a HOME and TMPDIR of its own; it runs with the inherited ones, unchecked (#372)."
         bash "${test_file}" && file_ok=1
     fi
+    file_secs=$((SECONDS - file_start))
+    echo "--- Time: ${name} ${file_secs}s ---"
+    TIMINGS="${TIMINGS}${file_secs} ${name}
+"
     if [ "${TREE_CHECK}" = on ]; then
         after_status="$(tree_status)"
         after_sum="$(tree_sum)"
@@ -267,6 +283,13 @@ ${line}
     fi
     echo ""
 done
+
+echo "Slowest files (wall seconds):"
+printf '%s' "${TIMINGS}" | sort -k1,1nr -k2,2 | head -n 15 | while read -r secs fname; do
+    printf '  %6ss  %s\n' "${secs}" "${fname}"
+done
+printf '  Total wall time: %ss over %d files\n' "$((SECONDS - RUN_START))" "${TOTAL_FILES}"
+echo ""
 
 echo "============================================"
 printf "  Files run:    %d\n" "${TOTAL_FILES}"
