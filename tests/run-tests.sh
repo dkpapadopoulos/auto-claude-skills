@@ -232,8 +232,9 @@ for test_file in ${test_files}; do
         [ -z "${RUN_ROOT}" ] || echo "NOTE: could not make ${name} a HOME and TMPDIR of its own; it runs with the inherited ones, unchecked (#372)."
         bash "${test_file}" && file_ok=1
     fi
+    # Taken here, so the tree check below is not counted as the test's time;
+    # printed after it, so this line closes everything said about the file.
     file_secs=$((SECONDS - file_start))
-    echo "--- Time: ${name} ${file_secs}s ---"
     TIMINGS="${TIMINGS}${file_secs} ${name}
 "
     if [ "${TREE_CHECK}" = on ]; then
@@ -270,6 +271,7 @@ ${line}
                 && echo "    (an already-modified file's content changed; status lines are unchanged)"
         fi
     fi
+    echo "--- Time: ${name} ${file_secs}s ---"
 
     if [ "${file_ok}" -eq 1 ]; then
         PASSED_FILES=$((PASSED_FILES + 1))
