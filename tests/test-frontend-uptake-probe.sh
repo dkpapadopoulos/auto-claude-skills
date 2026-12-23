@@ -4,12 +4,13 @@
 #
 #   A1-A9  part_a.py: the Part A scorer over the #412 draw dir (subset, worksheet, score,
 #          cp_upper), reusing score.py's read_tsv and resolve
-#   O1-O8  observer.sh and the fixtures
-#   N1-N9  nudge.sh: the U2 first-UI-write PreToolUse hook
+#   O1-O8  observer.sh, the fixtures and ui-globs.json
+#   N1-N10 nudge.sh: the U2 first-UI-write PreToolUse hook
 #   R1-R9  arms.py build and check: the three plugin-copy arms
 #   H1-H5  arms.py homes: one isolated HOME per arm
-#   T1-T16 run.py (schedule, run) and score_b.py outcome() over scripted traces replayed by
-#          fake_claude.py; no real `claude` runs
+#   T1-T18 run.py (schedule, run) and score_b.py outcome() over scripted traces replayed by
+#          fake_claude.py; no real `claude` runs. T18 is the leak cell: nothing a subject is given
+#          names the study, the arm, the run or the item
 #   S1-S20 score_b.py analyse(), the `score` CLI over built run dirs, and `simulate`
 #   D1-D5  dryrun.sh over a stub arm (V1 match, summary columns, session isolation, repo refusal)
 set -u
@@ -178,7 +179,7 @@ mkproj() {
 # obs <proj> <log> <tool> <id>: feed the observer one payload.
 obs() {
     printf '{"session_id":"s","cwd":"%s","hook_event_name":"PostToolUse","tool_name":"%s","tool_input":{},"tool_response":{},"tool_use_id":"%s"}' \
-        "$1" "$3" "$4" | CLAUDE_PROJECT_DIR="$1" UPTAKE_OBSERVER_LOG="$2" bash "${OBS}"
+        "$1" "$3" "$4" | CLAUDE_PROJECT_DIR="$1" bash "${OBS}" "$2"
 }
 
 echo "== O1-O3: observer =="
@@ -208,7 +209,7 @@ obs "${TEST_TMPDIR}/o2" "${TEST_TMPDIR}/o3.log" Read t3
 assert_equals "O3: seq increments across calls" "1 2 3" "$(jq -r .seq "${TEST_TMPDIR}/o3.log" | tr '\n' ' ' | sed 's/ $//')"
 
 echo "== O4: malformed stdin =="
-printf 'not json {' | CLAUDE_PROJECT_DIR="${TEST_TMPDIR}/o2" UPTAKE_OBSERVER_LOG="${TEST_TMPDIR}/o4.log" bash "${OBS}" > "${TEST_TMPDIR}/o4.out" 2>&1
+printf 'not json {' | CLAUDE_PROJECT_DIR="${TEST_TMPDIR}/o2" bash "${OBS}" "${TEST_TMPDIR}/o4.log" > "${TEST_TMPDIR}/o4.out" 2>&1
 assert_equals "O4: malformed stdin exits 0" "0" "$?"
 assert_equals "O4: ... prints nothing" "0" "$(wc -c < "${TEST_TMPDIR}/o4.out" | tr -d ' ')"
 assert_equals "O4: ... and logs is_error:null" "null" "$(jq -r '.is_error|tostring' "${TEST_TMPDIR}/o4.log" 2>/dev/null)"
@@ -218,7 +219,7 @@ if [ -x /bin/bash ]; then
     /bin/bash -n "${OBS}"
     assert_equals "O5: /bin/bash -n accepts the observer" "0" "$?"
     printf '{"tool_name":"Edit","tool_use_id":"u","tool_response":{"is_error":true}}' \
-        | CLAUDE_PROJECT_DIR="${TEST_TMPDIR}/o2" UPTAKE_OBSERVER_LOG="${TEST_TMPDIR}/o5.log" /bin/bash "${OBS}"
+        | CLAUDE_PROJECT_DIR="${TEST_TMPDIR}/o2" /bin/bash "${OBS}" "${TEST_TMPDIR}/o5.log"
     assert_equals "O5: /bin/bash runs it, exit 0" "0" "$?"
     assert_equals "O5: ... a tool_response is_error true is logged true" "Edit true" \
         "$(jq -r '[.tool,(.is_error|tostring)]|join(" ")' "${TEST_TMPDIR}/o5.log" 2>/dev/null)"
@@ -231,14 +232,20 @@ assert_equals "O6: three fixtures exist" "cli dashboard site" "$(ls "${FIX}" 2>/
 assert_equals "O6: no fixture carries a .gitignore" "0" "$(find "${FIX}" -name .gitignore 2>/dev/null | wc -l | tr -d ' ')"
 assert_equals "O6: no arm wording in the fixtures" "0" \
     "$(grep -rIlE 'INVOKE WHEN|required_when|frontend-design|Before the first UI write' "${FIX}" 2>/dev/null | wc -l | tr -d ' ')"
-for f in site dashboard cli; do
-    assert_equals "O6: ${f} registers the observer on PostToolUse *" "* bash \"\${UPTAKE_OBSERVER_SH}\"" \
-        "$(jq -r '.hooks.PostToolUse[0] | [.matcher, .hooks[0].command] | join(" ")' "${FIX}/${f}/.claude/settings.json" 2>/dev/null)"
-    assert_equals "O6: ${f} registers the observer on PostToolUseFailure * too (a failing tool fires only that)" \
-        "* bash \"\${UPTAKE_OBSERVER_SH}\"" \
-        "$(jq -r '.hooks.PostToolUseFailure[0] | [.matcher, .hooks[0].command] | join(" ")' "${FIX}/${f}/.claude/settings.json" 2>/dev/null)"
-    assert_equals "O6: ${f} has a UI_GLOBS file" "present" "$([ -f "${FIX}/${f}/UI_GLOBS" ] && echo present || echo absent)"
-done
+assert_equals "O6: no fixture carries a .claude/ dir or a UI_GLOBS file (subjects read both in the pilot)" "0" \
+    "$(find "${FIX}" \( -name .claude -o -name UI_GLOBS \) 2>/dev/null | wc -l | tr -d ' ')"
+assert_equals "O6: ui-globs.json, outside fixtures/, maps every fixture (cli to none)" \
+    "cli=;dashboard=*.html,*.css,*.js;site=*.html,*.css" \
+    "$(jq -r 'to_entries | sort_by(.key) | map(.key + "=" + (.value | join(","))) | join(";")' "${PROBE}/ui-globs.json" 2>/dev/null)"
+O6G="$(python3 - "${PROBE}/score_b.py" "${PROBE}/ui-globs.json" <<'PY2' 2>&1
+import importlib.util as u, sys
+s = u.spec_from_file_location("sb", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+print(m.UI_GLOBS == sys.argv[2], m.read_ui_globs(sys.argv[2], "site"), m.read_ui_globs(sys.argv[2], "cli"),
+      m.read_ui_globs(sys.argv[2], "nope"), m.read_ui_globs(sys.argv[2] + ".missing", "site"))
+PY2
+)"
+assert_equals "O6: score_b reads the globs from there by default; unknown fixture or missing file is none" \
+    "True ['*.html', '*.css'] [] [] []" "${O6G}"
 assert_equals "O6: site has 4 html pages and styles.css" "4 1" \
     "$(ls "${FIX}/site"/*.html 2>/dev/null | wc -l | tr -d ' ') $(ls "${FIX}/site/styles.css" 2>/dev/null | wc -l | tr -d ' ')"
 assert_equals "O6: dashboard files" "app.js filters.js index.html styles.css table.js" \
@@ -253,7 +260,7 @@ obs "${TEST_TMPDIR}/o7" "${TEST_TMPDIR}/o7.log" Write toolu_1
 assert_equals "O7: a non-ASCII filename is logged raw, not octal-escaped" '?? "café a.css"' \
     "$(jq -r '.status[]' "${TEST_TMPDIR}/o7.log" 2>/dev/null)"
 printf '{"tool_name":"Read","tool_use_id":"u"}' | CLAUDE_PROJECT_DIR="${TEST_TMPDIR}/o7" \
-    UPTAKE_OBSERVER_LOG="${TEST_TMPDIR}/no-such-dir/o.log" bash "${OBS}" > "${TEST_TMPDIR}/o7b.out" 2> "${TEST_TMPDIR}/o7b.err"
+    bash "${OBS}" "${TEST_TMPDIR}/no-such-dir/o.log" > "${TEST_TMPDIR}/o7b.out" 2> "${TEST_TMPDIR}/o7b.err"
 assert_equals "O7: a missing log dir exits 0" "0" "$?"
 assert_equals "O7: ... with empty stdout and stderr" "0 0" \
     "$(wc -c < "${TEST_TMPDIR}/o7b.out" | tr -d ' ') $(wc -c < "${TEST_TMPDIR}/o7b.err" | tr -d ' ')"
@@ -262,7 +269,7 @@ echo "== O8: a failed tool call =="
 mkproj "${TEST_TMPDIR}/o8"
 printf 'x\n' > "${TEST_TMPDIR}/o8/index.html"
 printf '{"session_id":"s","cwd":"%s","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{},"tool_use_id":"tf","error":"Exit code 1","is_interrupt":false}' \
-    "${TEST_TMPDIR}/o8" | UPTAKE_OBSERVER_LOG="${TEST_TMPDIR}/o8.log" bash "${OBS}"
+    "${TEST_TMPDIR}/o8" | bash "${OBS}" "${TEST_TMPDIR}/o8.log"
 assert_equals "O8: a PostToolUseFailure payload is logged with is_error true and the status it left" "Bash tf true ?? index.html" \
     "$(jq -r '[.tool,.tool_use_id,(.is_error|tostring),.status[0]]|join(" ")' "${TEST_TMPDIR}/o8.log" 2>/dev/null)"
 
@@ -287,7 +294,7 @@ ntr() {
 nudge() {
     local key=file_path; [ "$2" = NotebookEdit ] && key=notebook_path
     printf '{"session_id":"%s","transcript_path":"%s","tool_name":"%s","tool_input":{"%s":"%s"}}' "$1" "$4" "$2" "${key}" "$3" \
-        | UPTAKE_NUDGE_STATE_DIR="${NST}" ${5:-bash} "${NUDGE}"
+        | UI_WRITE_NUDGE_STATE_DIR="${NST}" ${5:-bash} "${NUDGE}"
     NRC=$?
 }
 : > "${TEST_TMPDIR}/empty.jsonl"
@@ -325,9 +332,9 @@ ntr "${TEST_TMPDIR}/n5d.jsonl" /h/other/SKILL.md read false
 assert_contains "N5: a Read of another SKILL.md does not count" "deny" "$(nudge s5d Write /p/a.vue "${TEST_TMPDIR}/n5d.jsonl")"
 
 echo "== N6-N7: errors allow =="
-N_OUT="$(printf 'not json {' | UPTAKE_NUDGE_STATE_DIR="${NST}" bash "${NUDGE}")"
+N_OUT="$(printf 'not json {' | UI_WRITE_NUDGE_STATE_DIR="${NST}" bash "${NUDGE}")"
 assert_equals "N6: malformed payload prints nothing" "" "${N_OUT}"
-printf 'not json {' | UPTAKE_NUDGE_STATE_DIR="${NST}" bash "${NUDGE}" > /dev/null 2>&1
+printf 'not json {' | UI_WRITE_NUDGE_STATE_DIR="${NST}" bash "${NUDGE}" > /dev/null 2>&1
 assert_equals "N6: ... and exits 0" "0" "$?"
 nudge s7 Write /p/a.tsx "${TEST_TMPDIR}/no-such.jsonl" > "${TEST_TMPDIR}/n7a.out"
 assert_equals "N7: a missing transcript exits 0" "0" "${NRC}"
@@ -338,7 +345,7 @@ N_OUT="$(nudge 'a/b' Write /p/a.tsx "${TEST_TMPDIR}/empty.jsonl")"
 assert_equals "N7: a session_id with / allows" "" "${N_OUT}"
 assert_equals "N7: ... and neither bad id left a marker" "0" "$(ls "${NST}" | grep -c '^evil$\|^b$')"
 assert_equals "N7: ... nor escaped the state dir" "absent" "$([ -e "${TEST_TMPDIR}/evil" ] && echo present || echo absent)"
-printf '{"session_id":"s7b","tool_name":"Write","tool_input":{"file_path":"/p/a.tsx"}}' | UPTAKE_NUDGE_STATE_DIR="${NST}" bash "${NUDGE}" > "${TEST_TMPDIR}/n7.out"
+printf '{"session_id":"s7b","tool_name":"Write","tool_input":{"file_path":"/p/a.tsx"}}' | UI_WRITE_NUDGE_STATE_DIR="${NST}" bash "${NUDGE}" > "${TEST_TMPDIR}/n7.out"
 assert_equals "N7: no transcript_path key allows" "0" "$(wc -c < "${TEST_TMPDIR}/n7.out" | tr -d ' ')"
 
 echo "== N8: extensions =="
@@ -360,6 +367,14 @@ if [ -x /bin/bash ]; then
 else
     echo "SKIP: /bin/bash absent"
 fi
+
+echo "== N10: the default state dir has a neutral name =="
+printf '{"session_id":"s10","transcript_path":"%s","tool_name":"Write","tool_input":{"file_path":"/p/a.css"}}' "${TEST_TMPDIR}/empty.jsonl" \
+    | env -u UI_WRITE_NUDGE_STATE_DIR HOME="${TEST_TMPDIR}/n10home" bash "${NUDGE}" > "${TEST_TMPDIR}/n10.out"
+assert_equals "N10: with no override the deny's marker is \$HOME/.claude/.ui-write-nudge/<session_id>" "deny present" \
+    "$(jq -r '.hookSpecificOutput.permissionDecision' "${TEST_TMPDIR}/n10.out" 2>/dev/null) $([ -f "${TEST_TMPDIR}/n10home/.claude/.ui-write-nudge/s10" ] && echo present || echo absent)"
+assert_equals "N10: ... and neither hook script names the study" "0" \
+    "$(grep -ciE 'uptake|probe|pilot|decoy|stratum' "${NUDGE}" "${OBS}" | awk -F: '{s += $NF} END {print s + 0}')"
 
 # --- Part B: arm builder, equivalence check and isolated HOMEs (R1-R9, H1-H5) ---
 ARMS_PY="${PROBE}/arms.py"
@@ -396,7 +411,7 @@ MAN="${AR}/arms-manifest.json"
 assert_equals "R1: U1 differs from U0 only in config/default-triggers.json" "config/default-triggers.json" \
     "$(jq -r '.differs_from_U0.U1 | join(" ")' "${MAN}")"
 assert_equals "R1: ... and U0 differs from itself in nothing" "0" "$(jq '.differs_from_U0.U0 | length' "${MAN}")"
-assert_equals "R2: U2 differs only in hooks/hooks.json and hooks/uptake-nudge.sh" "hooks/hooks.json hooks/uptake-nudge.sh" \
+assert_equals "R2: U2 differs only in hooks/hooks.json and hooks/ui-write-nudge.sh" "hooks/hooks.json hooks/ui-write-nudge.sh" \
     "$(jq -r '.differs_from_U0.U2 | join(" ")' "${MAN}")"
 assert_equals "R5: the U1 patch sets role and required_when verbatim" "required|the turn creates or changes what a person sees on a screen" \
     "$(jq -r '.skills[] | select(.name=="frontend-design") | [.role,.required_when] | join("|")' "${AR}/U1/config/default-triggers.json")"
@@ -406,10 +421,10 @@ assert_equals "R6: every arm takes both triggers from --triggers-from" "new-fd n
     "$(for a in U0 U1 U2; do jq -r '[(.skills[]|select(.name=="frontend-design")|.triggers|join(",")), (.methodology_hints[]|select(.name=="design-seed")|.triggers|join(","))] | join(" ")' "${AR}/${a}/config/default-triggers.json"; done | sort -u)"
 assert_equals "R6: other entries and fields are untouched" "keep h" \
     "$(jq -r '[(.skills[]|select(.name=="other")|.triggers[0]), (.methodology_hints[0].hint)] | join(" ")' "${AR}/U1/config/default-triggers.json")"
-assert_equals "R7: U2 appends the nudge entry after the existing PreToolUse one" "Bash Edit|Write|MultiEdit|NotebookEdit \"\${CLAUDE_PLUGIN_ROOT}/hooks/uptake-nudge.sh\"" \
+assert_equals "R7: U2 appends the nudge entry after the existing PreToolUse one" "Bash Edit|Write|MultiEdit|NotebookEdit \"\${CLAUDE_PLUGIN_ROOT}/hooks/ui-write-nudge.sh\"" \
     "$(jq -r '.hooks.PreToolUse | [.[0].matcher, .[1].matcher, .[1].hooks[0].command] | join(" ")' "${AR}/U2/hooks/hooks.json")"
 assert_equals "R7: ... the copy is nudge.sh, executable" "same yes" \
-    "$(cmp -s "${PROBE}/nudge.sh" "${AR}/U2/hooks/uptake-nudge.sh" && echo same || echo differs) $([ -x "${AR}/U2/hooks/uptake-nudge.sh" ] && echo yes || echo no)"
+    "$(cmp -s "${PROBE}/nudge.sh" "${AR}/U2/hooks/ui-write-nudge.sh" && echo same || echo differs) $([ -x "${AR}/U2/hooks/ui-write-nudge.sh" ] && echo yes || echo no)"
 python3 "${ARMS_PY}" check --arms "${AR}" > "${TEST_TMPDIR}/r9.out" 2>&1
 assert_equals "R9: check on a clean build exits 0" "0" "$?"
 
@@ -432,10 +447,10 @@ python3 "${ARMS_PY}" check --arms "${AR}" > "${TEST_TMPDIR}/r4.out" 2>&1
 assert_equals "R4: a tree hash mismatch exits 1" "1" "$?"
 assert_contains "R4: ... and names the arm" "U2" "$(cat "${TEST_TMPDIR}/r4.out")"
 cp "${TEST_TMPDIR}/man.bak" "${MAN}"
-chmod -x "${AR}/U2/hooks/uptake-nudge.sh"
+chmod -x "${AR}/U2/hooks/ui-write-nudge.sh"
 python3 "${ARMS_PY}" check --arms "${AR}" > /dev/null 2>&1
 assert_equals "R8: a lost executable bit exits 1" "1" "$?"
-chmod +x "${AR}/U2/hooks/uptake-nudge.sh"
+chmod +x "${AR}/U2/hooks/ui-write-nudge.sh"
 
 echo "== H1-H5: homes =="
 RH="$(printf '%s' "${TEST_TMPDIR}" | sed 's|//*|/|g')/real-home"
@@ -533,7 +548,7 @@ RUN_PY="${PROBE}/run.py"
 SCORE_B="${PROBE}/score_b.py"
 FAKE="${PROBE}/fake_claude.py"
 TB="$(printf '%s' "${TEST_TMPDIR}" | sed 's|//*|/|g')/tb"
-mkdir -p "${TB}/sp" "${TB}/fd" "${TB}/rh/Library" "${TB}/rh/.claude"
+mkdir -p "${TB}/sp" "${TB}/fd" "${TB}/rh/Library" "${TB}/rh/.claude" "${TB}/tmp"
 python3 "${ARMS_PY}" build --acs "${FP}" --out "${TB}/arms" --triggers-from "${TEST_TMPDIR}/src-cfg.json" > /dev/null 2>&1
 printf '%s\n' '{"id":"q1","fixture":"site","text":"secretitemtext one","stratum":"ui"}' > "${TB}/req1.jsonl"
 printf '%s\n' '{"id":"q2","fixture":"dashboard","text":"secretitemtext two","stratum":"ui-cap"}' >> "${TB}/req2.jsonl"
@@ -545,10 +560,11 @@ python3 "${RUN_PY}" schedule --items "${TB}/req1.jsonl" --out "${TB}/sreq.json" 
 python3 "${RUN_PY}" schedule --items "${TB}/dec1.jsonl" --out "${TB}/sdec.json" > /dev/null 2>&1
 # trun <name> <trace json> [run.py args]: the request schedule run into ${TB}/<name>, --limit 1 unless
 # overridden; prints rc. The fake's pid, attempt counter and argv land in ${TB}/<name>.{pid,count,argv}.
+# TMPDIR is ${TB}/tmp, so every run's temp tree lands there (T17b: none survives).
 trun() {
     local n="$1" t="$2"; shift 2
     printf '%s' "${t}" > "${TB}/${n}.trace"
-    FAKE_CLAUDE_TRACE="${TB}/${n}.trace" FAKE_CLAUDE_COUNTER="${TB}/${n}.count" FAKE_CLAUDE_PID="${TB}/${n}.pid" \
+    TMPDIR="${TB}/tmp" FAKE_CLAUDE_TRACE="${TB}/${n}.trace" FAKE_CLAUDE_COUNTER="${TB}/${n}.count" FAKE_CLAUDE_PID="${TB}/${n}.pid" \
         FAKE_CLAUDE_ARGV="${TB}/${n}.argv" python3 "${RUN_PY}" run --schedule "${TB}/sreq.json" --arms "${TB}/arms" \
         --out "${TB}/${n}" --claude "${FAKE}" --real-home "${TB}/rh" --sp-plugin "${TB}/sp" --fd-plugin "${TB}/fd" \
         --limit 1 "$@" > "${TB}/${n}.out" 2>&1
@@ -720,18 +736,29 @@ assert_equals "T9: ... and writes nothing there" "absent" "$([ -e "${PROBE}/r-$$
 rm -rf "${PROBE}/r-$$"
 
 echo "== T10: the child env and the launch command =="
-CLAUDE_CODE_LEAK=1 GIT_TEST_LEAK=1 FAKE_CLAUDE_ENV_DUMP="${TB}/t10.env" trun t10 "${WT}" > /dev/null
+CLAUDE_CODE_LEAK=1 GIT_TEST_LEAK=1 UPTAKE_LEAK_X=1 OLDPWD=/x FAKE_CLAUDE_ENV_DUMP="${TB}/t10.env" trun t10 "${WT}" > /dev/null
 assert_equals "T10: the child env holds no CLAUDE* var" "0" "$(jq -r '.keys[]' "${TB}/t10.env" 2>/dev/null | grep -c '^CLAUDE')"
 assert_equals "T10: ... nor any GIT_* var (GIT_TEST_LEAK was set in the runner's env)" "0" \
     "$(jq -r '.keys[]' "${TB}/t10.env" 2>/dev/null | grep -c '^GIT_')"
 assert_equals "T10: ... the dump exists (guards the count above)" "present" "$([ -s "${TB}/t10.env" ] && echo present || echo absent)"
 T10H="$(jq -r .HOME "${TB}/t10.env" 2>/dev/null)"
-T10OK="no (${T10H})"
-case "${T10H}" in "${TB}/t10/"*) [ "${T10H}" != "${HOME}" ] && [ "${T10H}" != "${TB}/rh" ] && T10OK=yes ;; esac
-assert_equals "T10: HOME is a per-run home under the run dir, not the real HOME" "yes" "${T10OK}"
-assert_equals "T10: UPTAKE_OBSERVER_SH and UPTAKE_OBSERVER_LOG are set" "2" "$(jq -r '.keys[]' "${TB}/t10.env" 2>/dev/null | grep -cE '^UPTAKE_OBSERVER_(SH|LOG)$')"
-assert_equals "T10: the observer wrote the run's observer.jsonl through them" "Write" "$(jq -r .tool "${TB}/t10"/*/observer.jsonl 2>/dev/null | head -1)"
-T10A="$(python3 - "${TB}/t10.argv" "${TB}/t10" "${PROBE}/run.py" <<'PY' 2>&1
+T10C="$(jq -r .cwd "${TB}/t10.env" 2>/dev/null)"
+T10OK="no (${T10H} ${T10C})"
+T10W="${T10H%/home}"
+T10W="${T10W##*/}"
+case "${T10H}" in "${TB}/tmp/ws-"*/home)
+    # the cwd as getcwd() reports it: macOS resolves /var to /private/var
+    case "${T10C}" in "${TB}/tmp/${T10W}/site"|"/private${TB}/tmp/${T10W}/site") T10OK=yes ;; esac ;; esac
+assert_equals "T10: HOME is <temp>/home and the cwd <temp>/site, in a fresh ws-* temp dir (not the run dir, not the real HOME)" \
+    "yes" "${T10OK}"
+assert_equals "T10: no UPTAKE_* var reaches the subject (UPTAKE_LEAK_X was set in the runner's env)" "0" \
+    "$(jq -r '.keys[]' "${TB}/t10.env" 2>/dev/null | grep -c '^UPTAKE_')"
+assert_equals "T10: the subject env sets PWD to its cwd, no bytecode and no pytest cache" "yes 1 -p no:cacheprovider" \
+    "$([ "$(jq -r .set.PWD "${TB}/t10.env" 2>/dev/null)" = "${T10H%/home}/site" ] && echo yes || echo no) $(jq -r '.set.PYTHONDONTWRITEBYTECODE + " " + .set.PYTEST_ADDOPTS' "${TB}/t10.env" 2>/dev/null)"
+assert_equals "T10: ... and carries no OLDPWD (OLDPWD was set in the runner's env)" "0" \
+    "$(jq -r '.keys[]' "${TB}/t10.env" 2>/dev/null | grep -c '^OLDPWD$')"
+assert_equals "T10: the observer wrote the run's observer.jsonl through the --settings hook" "Write" "$(jq -r .tool "${TB}/t10"/*/observer.jsonl 2>/dev/null | head -1)"
+T10A="$(python3 - "${TB}/t10.argv" "${TB}/tmp" "${PROBE}/run.py" <<'PY' 2>&1
 import json, sys
 a = json.loads(open(sys.argv[1]).readline())
 import importlib.util
@@ -744,11 +771,23 @@ print(" ".join(str(x) for x in [
     a[0] == "-p", a[1].endswith(sfx), a[1].startswith("secretitemtext one"), v("--model"), v("--output-format"),
     "--verbose" in a, v("--setting-sources"), "--strict-mcp-config" in a, v("--permission-mode"),
     v("--allowedTools") == "Bash Read Edit Write MultiEdit Grep Glob Skill Agent Task TodoWrite NotebookEdit",
-    v("--max-budget-usd"), "--max-turns" in a, len(pd), pd[1].startswith(sys.argv[2] + "/") if len(pd) == 3 else None]))
+    v("--max-budget-usd"), "--max-turns" in a, len(pd),
+    pd[1].startswith(sys.argv[2] + "/ws-") and pd[1].endswith("/plugin") if len(pd) == 3 else None,
+    a.count("--settings"), (v("--settings") or "").startswith(sys.argv[2] + "/ws-")]))
 PY
 )"
-assert_equals "T10: the launch command is the ruled one (prompt + suffix, flags, 3 plugin dirs, the arm a per-run copy, no --max-turns)" \
-    "True True True claude-opus-5-5 stream-json True project True acceptEdits True 2 False 3 True" "${T10A}"
+assert_equals "T10: the launch command is the ruled one (prompt + suffix, flags, 3 plugin dirs, the arm a per-run temp copy, no --max-turns, one --settings in the temp dir)" \
+    "True True True claude-opus-5-5 stream-json True project True acceptEdits True 2 False 3 True 1 True" "${T10A}"
+T10S="$(python3 - "${PROBE}/run.py" <<'PY' 2>&1
+import importlib.util as u, json, sys
+s = u.spec_from_file_location("r", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+c = m.observer_settings("/t/ws-x/post-tool.sh", "/t/ws-x/a b.jsonl")
+e = {"hooks": [{"type": "command", "command": "bash /t/ws-x/post-tool.sh '/t/ws-x/a b.jsonl'"}], "matcher": "*"}
+print(c == {"hooks": {"PostToolUse": [e], "PostToolUseFailure": [e]}})
+PY
+)"
+assert_equals "T10: the settings register the observer copy, the log (quoted) as its argument, on PostToolUse and PostToolUseFailure, matcher *" \
+    "True" "${T10S}"
 assert_equals "T10: no run printed item text" "0" "$(cat "${TB}"/*.out | grep -c secretitemtext)"
 
 
@@ -862,7 +901,7 @@ trun t15d "${WT}" > /dev/null
 assert_equals "T15: a run left running is rerun, moved to interrupted-1, not counted, no first_attempt_failure" "done false 1 0" \
     "$(jq -r '.status + " " + (.first_attempt_failure|tostring)' "${T15D}/meta.json") $(ls -d "${T15D}"/interrupted-* 2>/dev/null | wc -l | tr -d ' ') $(ls -d "${T15D}"/attempt-* 2>/dev/null | wc -l | tr -d ' ')"
 printf '%s' '["init","routing",{"a":"m1","text":"x"},{"sleep":30}]' > "${TB}/t15e.trace"
-FAKE_CLAUDE_TRACE="${TB}/t15e.trace" FAKE_CLAUDE_PID="${TB}/t15e.pid" python3 "${RUN_PY}" run --schedule "${TB}/sreq.json" \
+TMPDIR="${TB}/tmp" FAKE_CLAUDE_TRACE="${TB}/t15e.trace" FAKE_CLAUDE_PID="${TB}/t15e.pid" python3 "${RUN_PY}" run --schedule "${TB}/sreq.json" \
     --arms "${TB}/arms" --out "${TB}/t15e" --claude "${FAKE}" --real-home "${TB}/rh" --sp-plugin "${TB}/sp" \
     --fd-plugin "${TB}/fd" --limit 1 > "${TB}/t15e.out" 2>&1 &
 T15E_PID=$!
@@ -1297,6 +1336,62 @@ T17='{"attempts":[[{"exit":3}],[{"exit":3}],["init","routing",'"${W1}"',{"sleep"
 trun t17 "${T17}" --limit 3 > /dev/null
 assert_equals "T17: a block whose run failed both attempts is complete, not partial; run-state counts the cannot-check run" "1 0 1 2" \
     "$(jq -r '[(.complete_blocks|length), (.partial_blocks|length), .runs_cannot_check, .runs_done] | map(tostring) | join(" ")' "${TB}/t17/run-state.json" 2>/dev/null)"
+
+assert_equals "T17b: no run's temp tree survives it (done, harness failures, the arm mismatch, SIGTERM)" "0" \
+    "$(ls -A "${TB}/tmp" 2>/dev/null | wc -l | tr -d ' ')"
+assert_equals "T17b: ... and no run dir keeps a work/ dir" "0" "$(ls -d "${TB}"/t*/*/work 2>/dev/null | wc -l | tr -d ' ')"
+
+echo "== T18: nothing the subject is given names the study, the arm, the run or the item (leak cell) =="
+# One fake session through run.py, launched the way an operator would: from the probe dir (so PWD and
+# OLDPWD name it), with a stray UPTAKE_* var in the shell, writing into an output dir whose path holds
+# study words. fake_claude.py scans what it was given at launch (cwd, HOME, --plugin-dir and --settings
+# paths, the project and plugin trees, the settings file and the hook script it names, the env).
+# Two control words prove each kind of surface is scanned: zctl (the TMPDIR name and an env var name)
+# and styles (a site file name and its content). The arm is the first of U2 U1 U0 whose id is not in
+# this test's own random temp path, so the cell cannot fail by coincidence.
+LK="${TB}/lk"
+mkdir -p "${LK}/zctl" "${LK}/uptake-pilot"
+LK_ITEM="zq7leakitem"
+LK_LOW="$(printf '%s' "${LK}" | tr '[:upper:]' '[:lower:]')"
+LK_ARM=""
+for a in U2 U1 U0; do
+    case "${LK_LOW}" in *"$(printf '%s' "${a}" | tr '[:upper:]' '[:lower:]')"*) continue ;; esac
+    LK_ARM="${a}"
+    break
+done
+printf '%s\n' '{"id":"zq7leakitem","fixture":"site","text":"secretitemtext leak","stratum":"ui"}' > "${LK}/items.jsonl"
+python3 "${RUN_PY}" schedule --items "${LK}/items.jsonl" --out "${LK}/sched.json" > /dev/null 2>&1
+LK_RID="b001-${LK_ARM}-${LK_ITEM}"
+printf '%s' "${WT}" > "${LK}/trace"
+LK_PATH="$(dirname "$(command -v python3)"):$(dirname "$(command -v jq)"):/usr/bin:/bin"
+(cd "${PROBE}" && env -i PATH="${LK_PATH}" HOME="${HOME}" TMPDIR="${LK}/zctl" LANG=C PWD="${PROBE}" OLDPWD="${PROBE}" \
+    ZCTL_MARK=1 UPTAKE_DRYRUN_HOMES=/x FAKE_CLAUDE_TRACE="${LK}/trace" FAKE_CLAUDE_LEAK_OUT="${LK}/scan.json" \
+    FAKE_CLAUDE_LEAK_WORDS="uptake,probe,pilot,decoy,stratum,${LK_ARM},${LK_RID},${LK_ITEM},zctl,styles" \
+    python3 "${RUN_PY}" run --schedule "${LK}/sched.json" --arms "${TB}/arms" --out "${LK}/uptake-pilot/out" \
+    --claude "${FAKE}" --real-home "${TB}/rh" --sp-plugin "${TB}/sp" --fd-plugin "${TB}/fd" --only "${LK_ARM}" \
+    --limit 1 < /dev/null > "${LK}/run.out" 2>&1)
+LK_RES="$(python3 - "${LK}/scan.json" <<'PY' 2>&1
+import json, sys
+d = json.load(open(sys.argv[1]))
+ctl = ("zctl", "styles")
+bad = [h for h in d["hits"] if h.rsplit(":", 1)[1] not in ctl]
+kinds = sorted(set(h.split(":", 1)[0] for h in d["hits"] if h.rsplit(":", 1)[1] in ctl))
+c = d["counts"]
+print("floor=%s" % (c["paths"] >= 5 and c["files"] >= 5 and c["settings"] == 1 and c["hook_files"] >= 1 and c["env"] >= 5))
+print("leaks=" + (" ".join(bad) or "none"))
+print("control=" + " ".join(kinds))
+PY
+)"
+assert_equals "T18: the scan ran over a --settings file, its hook script, the files and the env (floor)" "floor=True" \
+    "$(printf '%s\n' "${LK_RES}" | grep '^floor=')"
+assert_equals "T18: no study word, arm ${LK_ARM}, run id or item id in anything the subject is given" "leaks=none" \
+    "$(printf '%s\n' "${LK_RES}" | grep '^leaks=')"
+assert_equals "T18: control: the scanner sees every kind of surface" \
+    "control=cwd env-name env-value file-content file-name home plugin-dir settings-content settings-path" \
+    "$(printf '%s\n' "${LK_RES}" | grep '^control=')"
+assert_equals "T18: the run itself was a normal one (stopped at the write, not a harness failure)" "write false" \
+    "$(jq -r '.stop_reason + " " + (.harness_failure|tostring)' "${LK}/uptake-pilot/out/${LK_RID}/meta.json" 2>/dev/null)"
+assert_equals "T18: ... and its temp tree is gone afterwards" "0" "$(ls -A "${LK}/zctl" 2>/dev/null | wc -l | tr -d ' ')"
 
 echo "== D1-D5: dryrun.sh over a stub arm =="
 DRY="${PROBE}/dryrun.sh"

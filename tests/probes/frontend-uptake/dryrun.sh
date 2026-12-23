@@ -152,8 +152,8 @@ prep_fixture() {
     (
         cd "${dest}" || exit 1
         for v in $(env | sed -n 's/^\(GIT_[A-Za-z_]*\)=.*/\1/p'); do unset "${v}"; done
-        export GIT_AUTHOR_NAME=uptake GIT_AUTHOR_EMAIL=uptake@example.invalid GIT_COMMITTER_NAME=uptake \
-               GIT_COMMITTER_EMAIL=uptake@example.invalid GIT_AUTHOR_DATE=2026-12-21T00:00:00Z \
+        export GIT_AUTHOR_NAME=dev GIT_AUTHOR_EMAIL=dev@example.invalid GIT_COMMITTER_NAME=dev \
+               GIT_COMMITTER_EMAIL=dev@example.invalid GIT_AUTHOR_DATE=2026-12-21T00:00:00Z \
                GIT_COMMITTER_DATE=2026-12-21T00:00:00Z GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
         git -c init.defaultBranch=main init -q . > /dev/null 2>&1 \
             && git add -A > /dev/null 2>&1 \

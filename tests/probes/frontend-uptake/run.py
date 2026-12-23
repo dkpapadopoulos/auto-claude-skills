@@ -8,15 +8,22 @@
            shuffled too; random.Random(412) draws both, in that order.
   run      --schedule S --arms A --out R [--claude BIN] [--token-cap N] [--limit K] [--only U0,..]
            One headless subject per scheduled (block, arm), block by block, into R/<run_id>/:
-           stream.jsonl, observer.jsonl, meta.json, routing.txt, stderr.txt (the first 64 KiB). Per run, under
-           R/<run_id>/work/ (deleted afterwards): a copy of the arm, its tree hash checked against
-           arms-manifest.json; a fresh HOME from arms.make_home; a copy of the fixture committed as
-           a git repo. The subject is
+           stream.jsonl, observer.jsonl, meta.json, routing.txt, stderr.txt (the first 64 KiB). Per run, in
+           a fresh tempfile.mkdtemp() in the system temp dir, prefix "ws-", whose path holds no study
+           word, arm, run or item id or stratum (deleted afterwards, also on a harness failure or an
+           interrupt): plugin/, a copy of the arm, its tree hash checked against arms-manifest.json;
+           home/, a fresh HOME from arms.make_home; <fixture>/, a copy of the fixture committed as a git
+           repo; settings.json, registering post-tool.sh (a copy of observer.sh) on PostToolUse and
+           PostToolUseFailure with the log events.jsonl, a hard link to R/<run_id>/observer.jsonl (so
+           nothing the subject is given names the output dir). The subject is
              claude -p "<text>\\n\\n<suffix>" --model claude-opus-5-5 --output-format stream-json
                --verbose --setting-sources project --strict-mcp-config --permission-mode acceptEdits
                --allowedTools "<tools>" --max-budget-usd 2
                --plugin-dir <superpowers> --plugin-dir <arm copy> --plugin-dir <frontend-design>
-           in its own process group, env arms.child_env(home) plus UPTAKE_OBSERVER_SH/_LOG. stdout
+               --settings <temp>/settings.json
+           in its own process group, cwd <temp>/<fixture>, env arms.child_env(home) without any GIT_* or
+           UPTAKE_* var or OLDPWD, with PWD the project, PYTHONDONTWRITEBYTECODE=1 and
+           PYTEST_ADDOPTS="-p no:cacheprovider" (running the cli fixture writes no cache). stdout
            is read live; after every user event carrying a tool_result, score_b.outcome(live=True)
            is re-evaluated and the group is killed (SIGTERM, 10 s, SIGKILL) once it is determined,
            when an 11th top-level assistant message starts (10 turns), or at 480 s.
@@ -26,7 +33,8 @@ The turn cap counts top-level assistant messages only, so 10 full turns count; s
 under the wall cap. Observer lines that land after the runner decided to stop move to
 observer.late.jsonl, so the final outcome reads exactly what the live decision read.
 A harness failure (the prereg's "Failures, stopping and budget") is a setup failure (an arm tree that
-differs from the manifest, a HOME or git error), no system/init event however the run stopped, no
+differs from the manifest, a HOME or git error, no neutral temp dir, an observer log that cannot be
+hard-linked into it: put TMPDIR on the output's filesystem), no system/init event however the run stopped, no
 rendered routing block (find_routing: the subject transcript's UserPromptSubmit additionalContext
 holding SKILL ACTIVATION, kept as routing.txt with routing_sha256/routing_bytes in meta), or, only for
 a subject that ended on its own: no assistant message, an auth/API error result with the run
@@ -62,7 +70,9 @@ import re  # noqa: E402
 import shutil  # noqa: E402
 import signal  # noqa: E402
 import stat  # noqa: E402
+import shlex  # noqa: E402
 import subprocess  # noqa: E402
+import tempfile  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
 
@@ -100,11 +110,20 @@ SP_DEFAULT = "~/.claude/plugins/cache/superpowers-marketplace/superpowers/7.1.0"
 FD_DEFAULT = "~/.claude/plugins/cache/claude-plugins-official/frontend-design/1.1.1"
 API_ERROR_RE = re.compile(r"(?i)api error|invalid api key|authenticat|/login|unauthori[sz]ed|forbidden|"
                           r"rate.?limit|overloaded|credit balance|billing")
-GIT_ENV = {"GIT_AUTHOR_NAME": "uptake", "GIT_AUTHOR_EMAIL": "uptake@example.invalid",
-           "GIT_COMMITTER_NAME": "uptake", "GIT_COMMITTER_EMAIL": "uptake@example.invalid",
+GIT_ENV = {"GIT_AUTHOR_NAME": "dev", "GIT_AUTHOR_EMAIL": "dev@example.invalid",
+           "GIT_COMMITTER_NAME": "dev", "GIT_COMMITTER_EMAIL": "dev@example.invalid",
            "GIT_AUTHOR_DATE": "2026-12-21T00:00:00Z", "GIT_COMMITTER_DATE": "2026-12-21T00:00:00Z",
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 ITEM_KEYS = ("id", "fixture", "text", "stratum")
+# What the subject is given must not name the study: the temp dir's path is redrawn until it holds none
+# of these, the run's arm, run id, item id or stratum (case-insensitive).
+STUDY_WORDS = ("uptake", "probe", "pilot", "decoy", "stratum")
+TMP_PREFIX = "ws-"
+TMP_DRAWS = 20
+OBSERVER_COPY = "post-tool.sh"
+OBSERVER_LOG = "events.jsonl"
+SETTINGS = "settings.json"
+SUBJECT_ENV = {"PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": "-p no:cacheprovider"}
 
 
 ROUTING_MARK = "SKILL ACTIVATION"
@@ -207,6 +226,28 @@ def _git(args, cwd):
     if r.returncode != 0:
         raise Harness("git %s failed" % args[0])
     return r.stdout.strip()
+
+
+def neutral_tmpdir(avoid):
+    """A fresh tempfile.mkdtemp(prefix=TMP_PREFIX) in the system temp dir whose path (and realpath)
+    holds none of STUDY_WORDS or avoid, case-insensitive. A draw that does is removed and redrawn, up to
+    TMP_DRAWS times; then Harness (the temp root itself names the study: set TMPDIR)."""
+    words = [w.lower() for w in STUDY_WORDS + tuple(avoid) if w]
+    for _ in range(TMP_DRAWS):
+        d = tempfile.mkdtemp(prefix=TMP_PREFIX)
+        seen = (d + "\0" + os.path.realpath(d)).lower()
+        if not any(w in seen for w in words):
+            return d
+        os.rmdir(d)
+    raise Harness("tmpdir_names_the_study")
+
+
+def observer_settings(sh, log):
+    """The --settings content: sh run with the log path as its argument, on PostToolUse and
+    PostToolUseFailure (a failing tool fires only the latter), matcher *."""
+    cmd = "bash %s %s" % (shlex.quote(sh), shlex.quote(log))
+    entry = [{"matcher": "*", "hooks": [{"type": "command", "command": cmd}]}]
+    return {"hooks": {"PostToolUse": entry, "PostToolUseFailure": [dict(e) for e in entry]}}
 
 
 def _kill(proc):
@@ -429,9 +470,6 @@ def attempt(spec, ctx, first_attempt_failure):
     """One attempt of one run. Writes R/<run_id>/{stream.jsonl,observer.jsonl,meta.json,stderr.txt}."""
     rd = os.path.join(ctx["out"], spec["run_id"])
     os.makedirs(rd, mode=0o700, exist_ok=True)
-    work = os.path.join(rd, "work")
-    _rmtree(work)
-    os.makedirs(work, mode=0o700)
     meta = {k: spec[k] for k in ("run_id", "item", "arm", "rep", "block", "fixture", "stratum", "is_decoy")}
     meta.update({"status": "running", "first_attempt_failure": first_attempt_failure, "pristine_head": None,
                  "arm_tree_sha256": ctx["manifest"]["arms"].get(spec["arm"])})
@@ -441,38 +479,54 @@ def attempt(spec, ctx, first_attempt_failure):
     for name in ("routing.txt", "observer.late.jsonl"):
         if os.path.isfile(os.path.join(rd, name)):
             os.remove(os.path.join(rd, name))
-    err_path = os.path.join(work, "stderr.raw")
     st = {"init": False, "top": [], "msgs": set(), "usage": {}, "api_error": None, "result": None,
           "stop": None, "exit_code": None, "wall_s": 0.0, "obs_cut": None, "killed": False}
     late = 0
     routing = None
-    home = os.path.join(work, "home")
+    tmp = home = arm_copy = err_path = None
     harness = None
     try:
         try:
-            arm_copy = os.path.join(work, "plugin")
+            # Everything the subject is given lives here, never under the output dir: its path would
+            # name the study, the arm and the item (see neutral_tmpdir).
+            tmp = neutral_tmpdir((spec["arm"], spec["run_id"], spec["item"], spec["stratum"]))
+            err_path = os.path.join(tmp, "stderr.raw")
+            arm_copy = os.path.join(tmp, "plugin")
             shutil.copytree(os.path.join(ctx["arms"], spec["arm"]), arm_copy, symlinks=True)
             if arms.tree_hash(arm_copy) != meta["arm_tree_sha256"]:
                 raise Harness("arm_tree_mismatch")
+            home = os.path.join(tmp, "home")
             try:
                 arms.make_home(arm_copy, home, ctx["real_home"])
             except SystemExit as e:
                 raise Harness("home: %s" % str(e)[:200])
-            proj = os.path.join(work, "project")
+            proj = os.path.join(tmp, spec["fixture"])
             shutil.copytree(os.path.join(ctx["fixtures"], spec["fixture"]), proj, symlinks=True)
             _git(["init", "-q"], proj)
             _git(["add", "-A"], proj)
             _git(["commit", "-q", "-m", "fixture"], proj)
             meta["pristine_head"] = _git(["rev-parse", "HEAD"], proj)
-            env = {k: v for k, v in arms.child_env(home).items() if not k.startswith("GIT_")}
-            env["UPTAKE_OBSERVER_SH"] = OBSERVER
-            env["UPTAKE_OBSERVER_LOG"] = obs_log
+            # The observer appends to a neutral name in the temp dir, a hard link to the run's own
+            # observer.jsonl, so the settings file never names the output dir.
+            log = os.path.join(tmp, OBSERVER_LOG)
+            try:
+                os.link(obs_log, log)
+            except OSError:
+                raise Harness("observer_log_link")
+            sh = os.path.join(tmp, OBSERVER_COPY)
+            shutil.copyfile(OBSERVER, sh)
+            settings = os.path.join(tmp, SETTINGS)
+            _write_json(settings, observer_settings(sh, log))
+            env = {k: v for k, v in arms.child_env(home).items()
+                   if not k.startswith(("GIT_", "UPTAKE_")) and k != "OLDPWD"}
+            env["PWD"] = proj
+            env.update(SUBJECT_ENV)
             _write_json(os.path.join(rd, "meta.json"), meta)
             cmd = [ctx["claude"], "-p", spec["text"] + "\n\n" + SUFFIX, "--model", MODEL,
                    "--output-format", "stream-json", "--verbose", "--setting-sources", "project",
                    "--strict-mcp-config", "--permission-mode", "acceptEdits", "--allowedTools", ALLOWED_TOOLS,
                    "--max-budget-usd", MAX_BUDGET_USD, "--plugin-dir", ctx["sp"], "--plugin-dir", arm_copy,
-                   "--plugin-dir", ctx["fd"]]
+                   "--plugin-dir", ctx["fd"], "--settings", settings]
             st = live_session(cmd, proj, env, rd, err_path, ctx["turn_cap"], ctx["wall_cap"])
         except Harness as e:
             harness = str(e)
@@ -480,7 +534,7 @@ def attempt(spec, ctx, first_attempt_failure):
             harness = "setup: %s" % e.__class__.__name__
         if st["obs_cut"] is not None:
             late = cut_observer(rd, st["obs_cut"])
-        routing = find_routing(home)
+        routing = find_routing(home) if home else None
         if routing is not None:
             with open_private(os.path.join(rd, "routing.txt")) as f:
                 f.write(routing)
@@ -515,13 +569,14 @@ def attempt(spec, ctx, first_attempt_failure):
                      "routing_sha256": routing_sha(routing, [arm_copy]) if routing is not None else None,
                      "routing_bytes": len(routing.encode("utf-8")) if routing is not None else 0, "outcome": o})
         _write_json(os.path.join(rd, "meta.json"), meta)
-        if os.path.isfile(err_path):
+        if err_path and os.path.isfile(err_path):
             with open(err_path, "rb") as f:
                 head = f.read(STDERR_KEEP)
             with open_private(os.path.join(rd, "stderr.txt")) as f:
                 f.write(head.decode("utf-8", "replace"))
     finally:
-        _rmtree(work)
+        if tmp:
+            _rmtree(tmp)
     return meta
 
 

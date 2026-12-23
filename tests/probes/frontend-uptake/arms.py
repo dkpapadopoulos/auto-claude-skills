@@ -7,7 +7,7 @@
 
 U0 is a byte copy of the plugin (except the frontend-design and design-seed `triggers`, set
 from --triggers-from). U1 adds role/required_when to the frontend-design skill entry. U2 adds
-hooks/uptake-nudge.sh and a PreToolUse entry in hooks/hooks.json. Python 3 standard library only.
+hooks/ui-write-nudge.sh (a copy of nudge.sh) and a PreToolUse entry in hooks/hooks.json. Python 3 standard library only.
 """
 import argparse
 import hashlib
@@ -22,12 +22,12 @@ import sys
 NAMES = ("frontend-design", "design-seed")
 TRIG_REL = "config/default-triggers.json"
 HOOKS_REL = "hooks/hooks.json"
-NUDGE_REL = "hooks/uptake-nudge.sh"
+NUDGE_REL = "hooks/ui-write-nudge.sh"
 NUDGE_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nudge.sh")
 U1_ROLE = "required"
 U1_WHEN = "the turn creates or changes what a person sees on a screen"
 U2_MATCHER = "Edit|Write|MultiEdit|NotebookEdit"
-U2_CMD = '"${CLAUDE_PLUGIN_ROOT}/hooks/uptake-nudge.sh"'
+U2_CMD = '"${CLAUDE_PLUGIN_ROOT}/hooks/ui-write-nudge.sh"'
 DECLARED = {"U0": [], "U1": [TRIG_REL], "U2": [HOOKS_REL, NUDGE_REL]}
 ARMS = ("U0", "U1", "U2")
 

@@ -224,7 +224,7 @@ def outcome(run_dir, live=False, observer_bytes=None):
 #   sensitivity worst case, report only: runs in complete blocks; a treatment cannot-check scores 0,
 #               a U0 one scores 1; Δ recomputed.
 #   secondary   report only, never decided on (score CLI): turns, tokens and cost, whether the first
-#               write touched a UI path (the fixture's UI_GLOBS), U2 nudge denies and what followed,
+#               write touched a UI path (the fixture's globs in ui-globs.json), U2 nudge denies and what followed,
 #               routing-block sha and co-suggestion changes against the dry run.
 
 ARMS = ("U0", "U1", "U2")
@@ -539,7 +539,7 @@ def read_dryrun(dr):
 MAX_ATTEMPTS = 2  # run.py takes its MAX_ATTEMPTS from here
 NUDGE_REASON = ("Before the first UI write in this session: invoke Skill(frontend-design:frontend-design) for "
                 "visual direction, or retry this write to proceed without it.")
-FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+UI_GLOBS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui-globs.json")
 
 
 def _result_text(blk):
@@ -583,26 +583,29 @@ def run_secondary(run_dir):
     return {"first_write_paths": paths, "nudge": nudge}
 
 
-def read_ui_globs(fixtures_dir, fixture):
+def read_ui_globs(path, fixture):
+    """The fixture's globs from ui-globs.json ({fixture: [glob, ...]}), kept outside fixtures/ so no
+    subject can read the rubric; [] for an unknown fixture or an unreadable file."""
     try:
-        with open(os.path.join(fixtures_dir, fixture, "UI_GLOBS"), encoding="utf-8") as f:
-            return [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
-    except OSError:
+        with open(path, encoding="utf-8") as f:
+            globs = json.load(f).get(fixture)
+    except (OSError, ValueError, AttributeError):
         return []
+    return [g.strip() for g in globs if isinstance(g, str) and g.strip()] if isinstance(globs, list) else []
 
 
 def _num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
-def load_runs(rdir, strata, fixtures=None, fixtures_dir=FIXTURES):
+def load_runs(rdir, strata, fixtures=None, ui_globs=UI_GLOBS):
     """(runs, meta_outcome_mismatches): one dict per executed run, i.e. R/<run_id>/meta.json with
     status done that is final (not a harness failure, or a harness failure after MAX_ATTEMPTS
     attempts: cannot-check). The outcome is recomputed with outcome(); meta's own copy is only
     compared. Every block in run-state.json complete_blocks must hold exactly one executed run per
     arm, all of one item, or the input is refused. Each dict also carries report-only fields: turns,
     tokens and cost (summed over every attempt), first_write (ui|non_ui|unknown|none, by the
-    fixture's UI_GLOBS) and nudge (see run_secondary)."""
+    fixture's globs in ui_globs) and nudge (see run_secondary)."""
     with open(os.path.join(rdir, "run-state.json"), encoding="utf-8") as f:
         state = json.load(f)
     cb = state.get("complete_blocks") if isinstance(state, dict) else None
@@ -658,7 +661,7 @@ def load_runs(rdir, strata, fixtures=None, fixtures_dir=FIXTURES):
             sec = run_secondary(rd)
             fx = (fixtures or {}).get(item, "")
             if fx not in globs:
-                globs[fx] = read_ui_globs(fixtures_dir, fx) if fx else []
+                globs[fx] = read_ui_globs(ui_globs, fx) if fx else []
             paths = sec["first_write_paths"]
             if paths is None:
                 r["first_write"] = "none"
@@ -787,7 +790,7 @@ def cmd_score(a):
         missing = sorted(it for it, s in strata.items() if s in UI_STRATA and (it, "U0") not in listed)
         if missing:
             raise ValueError("dry run has no U0 row for %d UI item(s): %s" % (len(missing), " ".join(missing)))
-        runs, mismatch = load_runs(a.runs, strata, fixtures, a.fixtures)
+        runs, mismatch = load_runs(a.runs, strata, fixtures, a.ui_globs)
     except (OSError, ValueError) as e:
         print("bad input: %s" % e, file=sys.stderr)
         return 2
@@ -890,7 +893,7 @@ def main(argv=None):
     s.add_argument("--runs", required=True, help="run.py's --out dir (R/<run_id>/, R/run-state.json)")
     s.add_argument("--dryrun", required=True, help="the dry-run dir holding summary.tsv")
     s.add_argument("--items", nargs="+", required=True, help="the requests and decoys jsonl files")
-    s.add_argument("--fixtures", default=FIXTURES, help="fixture dirs holding UI_GLOBS (report only)")
+    s.add_argument("--ui-globs", default=UI_GLOBS, help="{fixture: [glob, ...]} json naming the UI files (report only)")
     m = sp.add_parser("simulate")
     m.add_argument("--n-ui", type=int, default=24)
     m.add_argument("--n-decoy", type=int, default=24)

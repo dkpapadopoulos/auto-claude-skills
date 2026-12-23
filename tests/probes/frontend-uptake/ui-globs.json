@@ -1,0 +1,5 @@
+{
+  "site": ["*.html", "*.css"],
+  "dashboard": ["*.html", "*.css", "*.js"],
+  "cli": []
+}

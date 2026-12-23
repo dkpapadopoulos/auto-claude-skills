@@ -1,9 +1,8 @@
 #!/bin/bash
-# nudge.sh: PreToolUse hook for the U2 arm of the frontend uptake test (#412 follow-up, Part B).
-# Denies the FIRST UI-file write in a session, once, unless the transcript already shows a
+# PreToolUse hook. Denies the FIRST UI-file write in a session, once, unless the transcript already shows a
 # non-error Skill call for frontend-design (bare or `<plugin>:frontend-design`) or a non-error Read
 # of */frontend-design/*/SKILL.md. The deny writes a marker, so the retry passes. Matcher in the
-# arm's settings: Edit|Write|MultiEdit|NotebookEdit. Any error (bad payload, no transcript, no jq,
+# plugin's hooks.json: Edit|Write|MultiEdit|NotebookEdit. Any error (bad payload, no transcript, no jq,
 # unusable session_id) allows: prints nothing, exits 0. Bash 3.2, one jq for the payload, one for
 # the transcript.
 trap 'exit 0' EXIT
@@ -26,7 +25,7 @@ case "${LOWER}" in
     *.html|*.htm|*.css|*.scss|*.sass|*.less|*.jsx|*.tsx|*.vue|*.svelte|*.astro) ;;
     *) exit 0 ;;
 esac
-DIR="${UPTAKE_NUDGE_STATE_DIR:-${HOME}/.claude/.uptake-nudge}"
+DIR="${UI_WRITE_NUDGE_STATE_DIR:-${HOME}/.claude/.ui-write-nudge}"
 [ -e "${DIR}/${SID}" ] && exit 0
 if [ -n "${TRANSCRIPT}" ] && [ -r "${TRANSCRIPT}" ]; then
     OPENED="$(jq -nR '

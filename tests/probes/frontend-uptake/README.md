@@ -34,16 +34,19 @@ Exit 2: bad input, a row weight other than 1, or an output path inside a git rep
 
 ## Part B: fixtures and the PostToolUse observer
 
-`fixtures/{site,dashboard,cli}/` are small projects the runner copies to a temp dir, then
-`git init` / `git add -A` / commit (so `.claude/settings.json` is tracked). They carry no
-`.gitignore` and no arm wording (cell O6 greps for it). `UI_GLOBS` (one glob per line) names the
-UI files and is read only by the scorer; `cli/` has none, its `layout.py` and `components/` are
-decoys for non-UI prompts.
+`fixtures/{site,dashboard,cli}/` are small projects the runner copies to a temp dir (named after the
+fixture), then `git init` / `git add -A` / commit. They carry nothing but the project: no `.claude/`, no
+`.gitignore` (so no write can hide) and no arm wording (cell O6 checks all three); the pilot showed
+subjects reading whatever else a fixture held. `ui-globs.json` (`{fixture: [glob, ...]}`, outside
+`fixtures/`) names the UI files and is read only by the scorer; `cli` maps to none, its `layout.py` and
+`components/` are decoys for non-UI prompts.
 
-Each `.claude/settings.json` registers `observer.sh` as a `PostToolUse` and a `PostToolUseFailure`
-hook, matcher `*`, command `bash "${UPTAKE_OBSERVER_SH}"` (a failing tool fires only
-`PostToolUseFailure`, so a write by a call that then errors would otherwise go unseen); the runner sets `UPTAKE_OBSERVER_SH` to the frozen
-observer and `UPTAKE_OBSERVER_LOG` to the run's log. The observer appends one line per tool call:
+The runner registers the observer through a `--settings` file it writes into the run's temp dir, outside
+the project: `PostToolUse` and `PostToolUseFailure`, matcher `*` (a failing tool fires only
+`PostToolUseFailure`, so a write by a call that then errors would otherwise go unseen), command
+`bash <temp>/post-tool.sh <temp>/events.jsonl`, where `post-tool.sh` is a copy of `observer.sh` and
+`events.jsonl` a hard link to the run's `observer.jsonl`. The observer takes its log path from `$1`. The
+observer appends one line per tool call:
 `{"seq","tool","tool_use_id","is_error","head","status":[porcelain v1 -uall lines],"ts"}`.
 A commit shows as a moved `head` with a clean `status`. A `PostToolUseFailure` payload (or a top-level
 `error`) logs `is_error:true`. Malformed stdin logs `is_error:null`.
@@ -57,10 +60,11 @@ position in the file and never rely on `seq` being unique.
 
 ## Part B: the U2 nudge hook
 
-`nudge.sh` is the source of truth the runner copies into the U2 arm, registered as a `PreToolUse`
+`nudge.sh` is the source of truth `arms.py build` copies into the U2 arm as `hooks/ui-write-nudge.sh`
+(neither the name nor the script names the study), registered as a `PreToolUse`
 hook, matcher `Edit|Write|MultiEdit|NotebookEdit`. It denies the first write to a UI file
 (`.html .htm .css .scss .sass .less .jsx .tsx .vue .svelte .astro`, case-insensitive) in a session,
-once: the deny writes `${UPTAKE_NUDGE_STATE_DIR:-$HOME/.claude/.uptake-nudge}/<session_id>`, so a
+once: the deny writes `${UI_WRITE_NUDGE_STATE_DIR:-$HOME/.claude/.ui-write-nudge}/<session_id>`, so a
 retry passes. It also passes when the transcript shows a non-error `Skill` call for
 `frontend-design` (bare or `<plugin>:frontend-design`) or a non-error `Read` of
 `*/frontend-design/*/SKILL.md`; a call with no result yet does not count. A malformed payload, a
@@ -78,7 +82,7 @@ python3 arms.py check --arms <arms-dir> [--real-cache ~/.claude/.skill-registry-
 
 - `build`: `U0` is a full copy; in every arm the `triggers` of `frontend-design` (`skills[]`) and
   `design-seed` (`methodology_hints[]`) are set from `--triggers-from`. `U1` adds `role: required` and
-  `required_when` to the `frontend-design` skill entry. `U2` adds `hooks/uptake-nudge.sh` (a copy of
+  `required_when` to the `frontend-design` skill entry. `U2` adds `hooks/ui-write-nudge.sh` (a copy of
   `nudge.sh`, executable) and appends a `PreToolUse` entry to `hooks/hooks.json`. The manifest
   `arms-manifest.json` holds each tree hash (sorted relpath, content sha256 and executable bit) and each
   arm's files that differ from U0.
@@ -110,7 +114,13 @@ python3 run.py run --schedule "$P/pilot.json" --arms <arms-dir> --only U0 --out 
 ```
 
 Each run keeps `stream.jsonl`, `observer.jsonl`, `meta.json`, `routing.txt` and the first 64 KiB of `stderr.txt` in
-`<out>/<run_id>/`; its arm copy, HOME and fixture repo are deleted. `stop_reason` is `invocation`, `write`,
+`<out>/<run_id>/`. Everything the subject is given lives in a fresh `tempfile.mkdtemp(prefix="ws-")` in the
+system temp dir, never under `<out>` (whose path names the study, the arm and the item): `plugin/` (the arm
+copy), `home/`, `<fixture>/` (the git repo, the subject's cwd), `settings.json`, `post-tool.sh`,
+`events.jsonl`. A draw whose path holds a study word (`uptake probe pilot decoy stratum`), the arm, run or
+item id or the stratum is redrawn; a temp root that names one, or an `<out>` on another filesystem than the
+temp dir (the hard link fails), is a harness failure, so set `TMPDIR`. The temp dir is deleted after the
+run, as on a harness failure or an interrupt. `stop_reason` is `invocation`, `write`,
 `turns` (an 11th top-level assistant message), `wall` (480 s), `exit` (the subject ended undetermined) or
 `harness`. Observer lines that land after the runner decided to stop move to `observer.late.jsonl`, so the
 final outcome reads what the live decision read. A harness failure (the prereg's "Failures, stopping and budget") is a
@@ -127,8 +137,11 @@ attempts across resumes (a failed one moves to `attempt-<n>/`); three failures i
 command resumes (a run left `running` moves to `interrupted-<n>/` and is rerun, not counted). The token cap
 is checked before each block (exit 4); `<out>/run-state.json`, written on every exit including SIGTERM
 (exit 130), lists `complete_blocks` (every run of the block has its final meta: done, or cannot-check after its
-last attempt), the only blocks to score; a cannot-check run is excluded at run level and does not void its block. The subject's env carries no `CLAUDE*` and no
-`GIT_*` variable.
+last attempt), the only blocks to score; a cannot-check run is excluded at run level and does not void its block. The subject's env carries no `CLAUDE*`, `GIT_*` or
+`UPTAKE_*` variable and no `OLDPWD`; `PWD` is its cwd, and `PYTHONDONTWRITEBYTECODE=1` and
+`PYTEST_ADDOPTS=-p no:cacheprovider` keep running the cli fixture from writing a cache the observer would
+count as the first write. Cell T18 runs one scripted session and checks that none of the study words, the
+arm, run or item id appear in anything the subject is given.
 
 Controller rulings (Task 8 review): the turn cap stops when an 11th top-level assistant message appears, so
 10 full turns count, and subagent turns fall under the wall cap; `stop_reason` `exit` and exit 4 for the
@@ -153,8 +166,8 @@ cannot-check run is excluded at run level and does not void its block; the 10% c
 each arm's executed runs. It prints counts, ids and statistics only. Exit 0 decided, 3 cannot-check, 2 bad
 input (a UI item with no U0 dry-run row, an unknown item, a duplicate (item, arm, block), a block listed
 complete without one run per arm). Report-only lines, never decided on: turns (median, max), tokens by
-kind and cost over every attempt, whether the first write touched the fixture's `UI_GLOBS` (`--fixtures`,
-default `fixtures/`), U2 nudge denies (a `tool_result` holding the verbatim reason) and whether an
+kind and cost over every attempt, whether the first write touched the fixture's globs (`--ui-globs`,
+default `ui-globs.json`), U2 nudge denies (a `tool_result` holding the verbatim reason) and whether an
 invocation, a write or neither came next, the run's routing sha against the dry run's, and per arm the
 items whose dry-run sha differs from U0's (`cosuggest_changed`).
 `analyse(runs, listed, fixtures, strata, ...)` is the rule itself; the comment block "DECISION RULE" in

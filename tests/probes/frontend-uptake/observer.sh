@@ -1,8 +1,9 @@
 #!/bin/bash
-# observer.sh: PostToolUse and PostToolUseFailure hook for the frontend uptake test (#412 follow-up,
-# Part B). A failing tool fires only PostToolUseFailure, so without it a write by a call that then
-# errors (`cat > x.html && false`) would show up on the next, unrelated line.
-# Appends one JSON line per tool call to $UPTAKE_OBSERVER_LOG:
+# PostToolUse and PostToolUseFailure hook: `bash <this file> <log>`. A failing tool fires only
+# PostToolUseFailure, so without it a write by a call that then errors (`cat > x.html && false`)
+# would show up on the next, unrelated line. The runner copies this file under a neutral name, so
+# it names no study, arm or log location of its own.
+# Appends one JSON line per tool call to the log named by $1:
 #   {"seq":N,"tool":..,"tool_use_id":..,"is_error":bool|null,"head":"<sha>","status":[porcelain v1 lines],"ts":..}
 # is_error is true for a PostToolUseFailure payload, a top-level error, or a tool_response error.
 # seq is the lines already in the log plus 1. status is `git status --porcelain=v1 -uall` of
@@ -10,7 +11,7 @@
 # head lets the scorer see a commit (clean status, moved HEAD). Prints nothing, always exits 0;
 # malformed stdin logs is_error null. Bash 3.2, two jq forks.
 trap 'exit 0' EXIT
-LOG="${UPTAKE_OBSERVER_LOG:-}"
+LOG="${1:-}"
 [ -n "${LOG}" ] || exit 0
 PAYLOAD=""
 [ -t 0 ] || PAYLOAD="$(cat)"
