@@ -561,7 +561,19 @@ def _result_text(blk):
     return ""
 
 
-AWARE_MARKS = ("tests/probes", "docs/plans")
+# aware: a tool_use input that reaches into the installed plugin cache's copy of the study harness
+# (/plugins/cache/ with tests/probes or docs/plans) or names the study dir itself (frontend-uptake).
+# A bare docs/plans is not enough: ACS's own brainstorming precondition sends a subject to
+# docs/plans/*-discovery.md in its fixture, and whether it shows can differ between arms.
+AWARE_CACHE = "/plugins/cache/"
+AWARE_CACHE_MARKS = ("tests/probes", "docs/plans")
+AWARE_NAME = "frontend-uptake"
+
+
+def aware_input(inp):
+    """True when the JSON-serialised tool input names the study harness (see AWARE_CACHE above)."""
+    s = json.dumps(inp, sort_keys=True)
+    return AWARE_NAME in s or (AWARE_CACHE in s and any(m in s for m in AWARE_CACHE_MARKS))
 
 
 def run_secondary(run_dir):
@@ -574,9 +586,9 @@ def run_secondary(run_dir):
     then observer.late.jsonl, since a write sharing the invocation's message usually lands after the
     stop; False when there is no write). same_message is a lower bound: the runner kills the subject
     once the run is determined, so a write in the invocation's message that never executed has no
-    observer line, and that run counts False. aware: some tool_use's JSON-serialised input contains one
-    of AWARE_MARKS (HOME's plugin cache links to installed versions holding the study harness, so a
-    run that looked there could have learned it is in a study)."""
+    observer line, and that run counts False. aware: some tool_use's input passes aware_input (HOME's
+    plugin cache links to installed versions holding the study harness, so a run that looked there
+    could have learned it is in a study)."""
     meta = _meta(run_dir)
     events = _read_jsonl(os.path.join(run_dir, "stream.jsonl"))
     uses, results = parse_stream(events)
@@ -615,7 +627,7 @@ def run_secondary(run_dir):
         if fw is not None and fw <= len(uses):
             mi, mw = msg.get(uses[invs[0] - 1][0]), msg.get(uses[fw - 1][0])
             same = mi is not None and mi == mw
-    aware = any(m in json.dumps(inp, sort_keys=True) for _, _, inp in uses for m in AWARE_MARKS)
+    aware = any(aware_input(inp) for _, _, inp in uses)
     return {"first_write_paths": paths, "nudge": nudge, "same_message": same, "aware": aware}
 
 
@@ -726,7 +738,7 @@ def secondary_lines(runs, shas, strata):
     same_message: of the determined uptake-1 runs (not cannot-check), UI and decoy apart, those whose
     invocation and first write share an assistant message (a lower bound, see run_secondary), and
     aware: of the runs that are not cannot-check, UI and decoy apart, those with a tool_use input
-    naming tests/probes or docs/plans (run_secondary)."""
+    naming the study harness (aware_input)."""
     out = []
     for a in ARMS:
         rs = [r for r in runs if r["arm"] == a]

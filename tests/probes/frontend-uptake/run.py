@@ -43,10 +43,12 @@ an undetermined run, never a failure. A run gets at most 2 attempts in total, ac
 attempt's files move to R/<run_id>/attempt-<n>/ and the next attempt's meta says first_attempt_failure.
 Three consecutive failed attempts exit 5; rerunning the same command resumes, skipping finished runs. A
 run left `running` by an interrupted runner moves to interrupted-<n>/ and is rerun without counting
-as an attempt. The token cap (the sum of input, cache_create, cache_read and output over every attempt
-in R) is checked before each block: on reaching it the run stops with exit 4. R/run-state.json, written
-on every exit (including an exception, Ctrl-C and SIGTERM), lists complete_blocks (every scheduled run
-has its final meta: done, or cannot-check after its last attempt) and partial_blocks; only complete
+as an attempt; the temp dir its meta records (tmpdir, written as soon as it is made) is removed first,
+so a hard-killed runner leaves no HOME copy behind once the run is resumed. The token cap (the sum of
+input, cache_create, cache_read and output over every attempt in R) is checked before each block: on
+reaching it the run stops with exit 4. R/run-state.json, written on every exit
+(including an exception, Ctrl-C and SIGTERM), lists complete_blocks (every scheduled run has its final
+meta: done, or cannot-check after its last attempt) and partial_blocks; only complete
 blocks are scored, and a cannot-check run is excluded at run level, never voiding its block. --limit K stops after K
 new runs (exit 0). Every GIT_* variable is dropped from the subject's env.
 
@@ -495,6 +497,10 @@ def attempt(spec, ctx, first_attempt_failure):
             # Everything the subject is given lives here, never under the output dir: its path would
             # name the study, the arm and the item (see neutral_tmpdir).
             tmp = neutral_tmpdir((spec["arm"], spec["run_id"], spec["item"], spec["stratum"]))
+            # Recorded while running, so a resume after a hard kill can remove it (remove_stale_tmpdir): it
+            # holds a .claude.json copy with the account and a hard link to observer.jsonl.
+            meta["tmpdir"] = tmp
+            _write_json(os.path.join(rd, "meta.json"), meta)
             err_path = os.path.join(tmp, "stderr.raw")
             arm_copy = os.path.join(tmp, "plugin")
             shutil.copytree(os.path.join(ctx["arms"], spec["arm"]), arm_copy, symlinks=True)
@@ -598,6 +604,18 @@ def _meta_at(path):
 def _done(out, run_id):
     m = _meta_at(os.path.join(out, run_id, "meta.json"))
     return m is not None and m.get("status") == "done" and m.get("harness_failure") is False
+
+
+def remove_stale_tmpdir(m):
+    """Remove the temp dir a run left `running` recorded (meta tmpdir), when it is still there: an
+    absolute path to a real directory (not a symlink) whose name starts with TMP_PREFIX. Anything else
+    is left alone. Returns True when one was removed."""
+    d = m.get("tmpdir") if isinstance(m, dict) else None
+    if not isinstance(d, str) or not os.path.isabs(d) or os.path.islink(d) or not os.path.isdir(d) \
+            or not os.path.basename(d.rstrip("/")).startswith(TMP_PREFIX):
+        return False
+    _rmtree(d)
+    return not os.path.lexists(d)
 
 
 def _park(out, run_id, prefix="attempt"):
@@ -743,6 +761,7 @@ def cmd_run(a):
                 rid = s["run_id"]
                 m = _meta_at(os.path.join(ctx["out"], rid, "meta.json"))
                 if m is not None and m.get("status") != "done":
+                    remove_stale_tmpdir(m)
                     _park(ctx["out"], rid, "interrupted")
                 used = _attempts_used(ctx["out"], rid)
                 if os.path.exists(os.path.join(ctx["out"], rid, "meta.json")):

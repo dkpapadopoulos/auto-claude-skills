@@ -137,7 +137,9 @@ whose text holds `SKILL ACTIVATION`, from that marker on. It is kept as `routing
 is the scorer's job. ACS emits no block for a prompt that selects zero skills, so every item must render one
 in the dry run, or that item's runs all fail as `no_routing`. A run gets at most 2
 attempts across resumes (a failed one moves to `attempt-<n>/`); three failures in a row exit 5, and the same
-command resumes (a run left `running` moves to `interrupted-<n>/` and is rerun, not counted). The token cap
+command resumes (a run left `running` moves to `interrupted-<n>/` and is rerun, not counted; the temp dir its
+`meta.json` records as `tmpdir`, written as soon as it is made, is removed first, so a hard-killed runner leaves
+no HOME copy behind once the run is resumed). The token cap
 is checked before each block (exit 4); `<out>/run-state.json`, written on every exit including SIGTERM
 (exit 130), lists `complete_blocks` (every run of the block has its final meta: done, or cannot-check after its
 last attempt), the only blocks to score; a cannot-check run is excluded at run level and does not void its block. The subject's env carries no `CLAUDE*`, `GIT_*` or
@@ -174,7 +176,10 @@ default `ui-globs.json`), U2 nudge denies (a `tool_result` holding the verbatim 
 invocation, a write or neither came next, the run's routing sha against the dry run's, and per arm the
 items whose dry-run sha differs from U0's (`cosuggest_changed`), and per arm the determined uptake-1 runs
 (UI and decoy apart) whose invocation and first write are tool_uses of one assistant message
-(`same_message`; the write is taken over `observer.jsonl` then `observer.late.jsonl`). With `--listing <summary.tsv>`
+(`same_message`; the write is taken over `observer.jsonl` then `observer.late.jsonl`), and per arm the runs
+(not cannot-check; UI and decoy apart) with a tool_use input naming the study harness (`aware`: the input,
+JSON-serialised, contains `/plugins/cache/` with `tests/probes` or `docs/plans`, or contains `frontend-uptake`;
+a bare `docs/plans`, which ACS's own brainstorming precondition sends a subject to, does not count). With `--listing <summary.tsv>`
 it also prints U0's and U1's uptake (uptake runs / scorable runs) per listing stratum, UI and decoy apart:
 `both`, `u0_only` (U1 dropped the listing), `u1_only` (U1 added it), `neither`, and `n/a` (a row missing);
 without it, one line says the breakdown was not computed.
