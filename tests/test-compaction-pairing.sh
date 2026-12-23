@@ -111,7 +111,108 @@ cat > "${_fx}/stray.log" <<EOF
 2026-10-01T21:00:00Z event=post_compact size_bytes=50 path=${_S2}
 EOF
 
+# J: the stamped shapes (2026-12, tests/test-compact-events-stamp.sh pins the writers):
+# compactions and SessionStart lines carry cc=, SessionStart lines carry marker=, and
+# a carrier line carries path= and cc=. With a path the carrier closes ITS session's
+# compaction. Under the legacy oldest-open rule this carrier (for S2) would close S1,
+# S1's own SessionStart would then be a stray and S2 would stay pending.
+cat > "${_fx}/keyed-carrier.log" <<EOF
+2026-12-01T20:08:31Z trigger=auto size_bytes=100 path=${_S1} cc=2.1.340
+2026-12-01T20:20:00Z trigger=auto size_bytes=100 path=${_S2} cc=2.1.345
+2026-12-01T20:30:00Z event=post_compact_prompt trigger=auto path=${_S2} cc=2.1.345
+2026-12-01T20:31:00Z event=post_compact size_bytes=50 path=${_S1} marker=1 cc=2.1.340
+EOF
+
+# K: a carrier whose path has no open compaction (PreCompact armed the marker but its
+# log line was not written, or the transcript path changed). It must not close another
+# session's compaction, so S1 stays pending. It is listed, and still counted in
+# carrier=: the carrier did recover something, so leaving it out would bias the count
+# toward retiring the carrier.
+cat > "${_fx}/stray-carrier.log" <<EOF
+2026-12-02T10:00:00Z trigger=auto size_bytes=100 path=${_S1} cc=2.1.345
+2026-12-02T10:05:00Z event=post_compact_prompt trigger=auto path=${_S2} cc=2.1.345
+EOF
+
+# M: the upgrade window. Session A runs the new plugin (stamped), session B an old one
+# (legacy, path-less carrier). B's legacy carrier must close B's compaction, not the
+# older stamped A, or A's own keyed carrier becomes a stray and B stays pending.
+cat > "${_fx}/mixed-carriers.log" <<EOF
+2026-12-03T09:00:00Z trigger=auto size_bytes=100 path=${_S1} cc=2.1.345
+2026-12-03T09:10:00Z trigger=auto size_bytes=100 path=${_S2}
+2026-12-03T09:20:00Z event=post_compact_prompt trigger=auto
+2026-12-03T09:30:00Z event=post_compact_prompt trigger=auto path=${_S1} cc=2.1.345
+EOF
+
+# N: a stray SessionStart is not counted anywhere, so it must not print a row of its
+# own: a version seen only on a stray line gets no all-zero version row.
+cat > "${_fx}/stray-version.log" <<EOF
+2026-12-04T09:00:00Z trigger=auto size_bytes=100 path=${_S1} cc=2.1.345
+2026-12-04T09:01:00Z event=post_compact size_bytes=50 path=${_S1} marker=1 cc=2.1.345
+2026-12-04T10:00:00Z event=post_compact size_bytes=50 path=${_S2} marker=0 cc=2.1.399
+EOF
+
 _run() { bash "${READER}" "$1" > "${TEST_TMPDIR}/out.txt" 2>&1; echo $?; }
+
+_rc="$(_run "${_fx}/mixed-carriers.log")"
+if grep -q "summary: 2 compactions, all paired, 0 pending" "${TEST_TMPDIR}/out.txt" \
+   && ! grep -q "^stray-carrier:" "${TEST_TMPDIR}/out.txt"; then
+    _record_pass "a legacy carrier prefers the open compaction with no cc= over an older stamped one"
+else
+    _record_fail "mixed legacy and keyed carriers" "$(cat "${TEST_TMPDIR}/out.txt")"
+fi
+
+_rc="$(_run "${_fx}/stray-version.log")"
+if grep -q "^stray-sessionstart: 2026-12-04T10:00:00Z (${_S2}, marker=0)" "${TEST_TMPDIR}/out.txt" \
+   && ! grep -q "^version 2.1.399:" "${TEST_TMPDIR}/out.txt" \
+   && grep -qx "version 2.1.345: auto=1 manual=0 sessionstart=1 carrier=0" "${TEST_TMPDIR}/out.txt"; then
+    _record_pass "a stray SessionStart is listed with its marker and adds no version row"
+else
+    _record_fail "stray SessionStart version row" "$(cat "${TEST_TMPDIR}/out.txt")"
+fi
+
+_rc="$(_run "${_fx}/keyed-carrier.log")"
+assert_equals "keyed carrier: exit 0" "0" "${_rc}"
+if grep -q "summary: 2 compactions, all paired, 0 pending" "${TEST_TMPDIR}/out.txt" \
+   && ! grep -q "^stray-" "${TEST_TMPDIR}/out.txt"; then
+    _record_pass "a carrier with a path closes its own session's compaction, not the oldest open one"
+else
+    _record_fail "keyed carrier pairing" "$(cat "${TEST_TMPDIR}/out.txt")"
+fi
+if grep -q "2026-12: auto=2 manual=0 sessionstart=1 carrier=1" "${TEST_TMPDIR}/out.txt"; then
+    _record_pass "stamped lines keep the monthly row's shape and counts"
+else
+    _record_fail "stamped monthly row" "$(cat "${TEST_TMPDIR}/out.txt")"
+fi
+if grep -qx "version 2.1.340: auto=1 manual=0 sessionstart=1 carrier=0" "${TEST_TMPDIR}/out.txt" \
+   && grep -qx "version 2.1.345: auto=1 manual=0 sessionstart=0 carrier=1" "${TEST_TMPDIR}/out.txt"; then
+    _record_pass "per-version rows count each line under its own cc="
+else
+    _record_fail "per-version rows" "$(cat "${TEST_TMPDIR}/out.txt")"
+fi
+if ! grep -q "^version unstamped:" "${TEST_TMPDIR}/out.txt"; then
+    _record_pass "no unstamped row when every line is stamped"
+else
+    _record_fail "unstamped row on an all-stamped log" "$(cat "${TEST_TMPDIR}/out.txt")"
+fi
+
+_rc="$(_run "${_fx}/stray-carrier.log")"
+assert_equals "stray carrier: exit 0 (listed, not a failure)" "0" "${_rc}"
+if grep -q "^stray-carrier: 2026-12-02T10:05:00Z (${_S2})" "${TEST_TMPDIR}/out.txt" \
+   && grep -q "^pending: 2026-12-02T10:00:00Z (auto, ${_S1})" "${TEST_TMPDIR}/out.txt" \
+   && grep -q "2026-12: auto=1 manual=0 sessionstart=0 carrier=1" "${TEST_TMPDIR}/out.txt"; then
+    _record_pass "a carrier for a session with nothing open is listed, counted, and closes nobody else's"
+else
+    _record_fail "stray carrier" "$(cat "${TEST_TMPDIR}/out.txt")"
+fi
+
+# Legacy lines (no cc=) are counted under one 'unstamped' row; the two-session legacy
+# fixture G keeps its oldest-open pairing (asserted below).
+_rc="$(_run "${_fx}/paired.log")"
+if grep -qx "version unstamped: auto=2 manual=0 sessionstart=2 carrier=0" "${TEST_TMPDIR}/out.txt"; then
+    _record_pass "unstamped lines are counted under 'version unstamped'"
+else
+    _record_fail "unstamped row" "$(cat "${TEST_TMPDIR}/out.txt")"
+fi
 
 _rc="$(_run "${_fx}/paired.log")"
 assert_equals "paired log exits 0" "0" "${_rc}"

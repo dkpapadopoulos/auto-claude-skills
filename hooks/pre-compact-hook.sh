@@ -17,25 +17,46 @@ set -o pipefail
 INPUT="$(cat)" || INPUT=""
 TRANSCRIPT_PATH=""
 TRIGGER="unknown"
+AGENT_ID=""
 if command -v jq >/dev/null 2>&1; then
-    # Single jq fork: join transcript_path + trigger on \x1f, split in bash.
-    _JQ_OUT="$(printf '%s' "$INPUT" | jq -r '[.transcript_path // "", .trigger // "unknown"] | join("\u001f")' 2>/dev/null)" || _JQ_OUT=""
+    # Single jq fork: join transcript_path, trigger and agent_id on \x1f, split in bash.
+    _JQ_OUT="$(printf '%s' "$INPUT" | jq -r '[.transcript_path // "", .trigger // "unknown", (.agent_id // "" | tostring)] | join("\u001f")' 2>/dev/null)" || _JQ_OUT=""
     if [ -n "$_JQ_OUT" ]; then
         TRANSCRIPT_PATH="${_JQ_OUT%%$'\x1f'*}"
-        TRIGGER="${_JQ_OUT#*$'\x1f'}"
+        _JQ_REST="${_JQ_OUT#*$'\x1f'}"
+        TRIGGER="${_JQ_REST%%$'\x1f'*}"
+        AGENT_ID="${_JQ_REST#*$'\x1f'}"
+        [ "$AGENT_ID" = "$_JQ_REST" ] && AGENT_ID=""
     fi
 fi
+# Only a plain id is logged: anything else would break the space-separated line.
+case "$AGENT_ID" in *[!A-Za-z0-9_-]*) AGENT_ID="" ;; esac
 
-# --- Log compaction event (for future adaptive calibration) ---
+_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+
+# --- Log compaction event (read by scripts/compaction-pairing.sh) ---
+# cc=<x.y.z> is the Claude Code version from acs_cc_version, the one parser of
+# AI_AGENT, so the pairing report can split recoveries by version. Loaded in a
+# subshell so a lib that fails while loading cannot touch this hook; omitted,
+# never written empty, when the version or the lib is unavailable. Same form in
+# compact-recovery-hook.sh and compact-recovery-prompt-hook.sh.
+# agent=<id> is the payload's agent_id, present when the hook fired inside a
+# subagent. Recorded because in 2026-12 21 PreCompact events were followed by no
+# compact_boundary in any transcript, and each still armed the marker of the
+# session its transcript_path named, so the carrier injected a recovery into a
+# session that had not compacted; whether those events came from subagents is
+# the open question this field answers.
 LOG_FILE="$HOME/.claude/.compact-events.log"
 if [ -n "$TRANSCRIPT_PATH" ] && [ -f "$TRANSCRIPT_PATH" ]; then
     FILE_SIZE=$(stat -f%z "$TRANSCRIPT_PATH" 2>/dev/null || stat -c%s "$TRANSCRIPT_PATH" 2>/dev/null || echo "unknown")
-    printf '%s trigger=%s size_bytes=%s path=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TRIGGER" "$FILE_SIZE" "$TRANSCRIPT_PATH" >> "$LOG_FILE" 2>/dev/null
+    _CC_VER="$( { . "${_PLUGIN_ROOT}/hooks/lib/credited-skills.sh" && acs_cc_version; } 2>/dev/null )" || _CC_VER=""
+    case "$_CC_VER" in *[!0-9.]*) _CC_VER="" ;; esac   # only a version reaches the line
+    printf '%s trigger=%s size_bytes=%s path=%s%s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TRIGGER" "$FILE_SIZE" "$TRANSCRIPT_PATH" \
+        "${AGENT_ID:+ agent=${AGENT_ID}}" "${_CC_VER:+ cc=${_CC_VER}}" >> "$LOG_FILE" 2>/dev/null
 fi
 
 # --- Arm the post-compaction recovery marker (prompt-carrier) ---
 # Payload-first token resolution (issue #51); singleton fallback.
-_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 _SESSION_TOKEN=""
 # Payload-first (issue #51): derive the token from THIS payload's own
 # transcript_path. The shared singleton (~/.claude/.skill-session-token) has
@@ -58,10 +79,13 @@ if [ -n "$_SESSION_TOKEN" ]; then
     # Sticky repeat (#333): after a compaction the earlier display of a chain step may be
     # gone from the model's context, so the record of it is dropped and each step is shown
     # once more. It is dropped HERE because this is the only hook that fires for every
-    # compaction, manual and auto: SessionStart(compact) misses roughly 1 compaction
-    # in 20 (snapshot 2026-10-12 of ~/.claude/.compact-events.log; see
-    # scripts/compaction-pairing.sh), so removing it only in compact-recovery-hook.sh
-    # left it in place for those (found in review). Removed, never truncated:
+    # compaction, manual and auto: the 2026-10-12 snapshot of
+    # ~/.claude/.compact-events.log read as SessionStart(compact) missing roughly 1
+    # compaction in 20, so removing it only in compact-recovery-hook.sh would have
+    # left it in place for those (found in review). The 2026-12 measurement in
+    # scripts/compaction-pairing.sh attributes most such cases to PreCompact events
+    # that finished no compaction; this hook drops the record for those too, which
+    # costs one repeated display. Removed, never truncated:
     # truncating writes through a link.
     rm -f "${HOME}/.claude/.sticky-repeat-shown-${_SESSION_TOKEN}" 2>/dev/null || true
 fi

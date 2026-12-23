@@ -8,7 +8,9 @@
 # Sep 2026 11 of 11 compactions, all auto; Oct 9 of 10 compactions, 8 auto +
 # 2 manual, and this carrier recovered the tenth at the next prompt, 78
 # minutes later). So this hook is a BACKSTOP for the compactions the
-# SessionStart path misses, roughly 1 in 20, not the primary path. PreCompact
+# SessionStart path misses, not the primary path; the "roughly 1 in 20" this
+# header used to give was the carrier rate, which the 2026-12 measurement below
+# shows is mostly not SessionStart misses at all. PreCompact
 # arms a per-token marker; this hook re-injects state on the NEXT prompt and
 # consumes the marker. When SessionStart(compact) fires first it consumes the
 # marker — no double injection.
@@ -23,7 +25,15 @@
 # half catches. It can also OVERCOUNT: compact-recovery-hook.sh consumes the
 # marker only when its token resolves, so a SessionStart that fired but could
 # not resolve its token leaves the marker here and the next prompt logs a
-# "miss" that was not one.
+# "miss" that was not one. And it OVERCOUNTS whenever PreCompact fires but no
+# compaction finishes: SessionStart rightly stays silent, the marker survives,
+# and this hook recovers a session that never compacted. Measured 2026-12-23,
+# that was most of December's carrier=24: every December compaction that wrote
+# a compact_boundary got a SessionStart (100 of 100, five Claude Code versions),
+# and the carrier lines followed 21 PreCompact events with no boundary in any
+# transcript (details in the header of scripts/compaction-pairing.sh). So
+# carrier=0 can stay out of reach while SessionStart misses nothing, and the
+# rule above is under review rather than a measure of SessionStart misses.
 #
 # Fail-open: every failure exits 0 silently. Common path (no marker for
 # any session) is ONE glob test — no stdin read, no jq fork.
@@ -90,7 +100,13 @@ _JSON="$(printf '%s' "$BLOCK" | jq -Rs .)" || exit 0
 printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":%s}}\n' \
     "$_JSON"
 
-# Telemetry: same log the auto-compact drift was detected in.
-printf '%s event=post_compact_prompt trigger=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${_TRIGGER:-unknown}" \
+# Telemetry: same log the auto-compact drift was detected in. path= names this
+# session's transcript, so scripts/compaction-pairing.sh closes THIS session's
+# compaction rather than guessing the oldest open one; cc= as in
+# pre-compact-hook.sh (lib loaded inside the subshell, away from the ERR trap).
+_CC_VER="$( { . "${PLUGIN_ROOT}/hooks/lib/credited-skills.sh" && acs_cc_version; } 2>/dev/null )" || _CC_VER=""
+case "$_CC_VER" in *[!0-9.]*) _CC_VER="" ;; esac   # only a version reaches the line
+printf '%s event=post_compact_prompt trigger=%s%s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${_TRIGGER:-unknown}" \
+    "${TRANSCRIPT_PATH:+ path=${TRANSCRIPT_PATH}}" "${_CC_VER:+ cc=${_CC_VER}}" \
     >> "${HOME}/.claude/.compact-events.log" 2>/dev/null || true
 exit 0

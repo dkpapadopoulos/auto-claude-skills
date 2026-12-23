@@ -332,6 +332,7 @@ _COMBINED_REAL_LIMIT=150000      # the product's warning threshold (total, all f
 # containing an assert idiom, so every change to a one-line constant read as
 # a removed assertion and needed a human override (#379 and #387, 2026-10-26).
 # Editing the constant now deletes only `_COMBINED_BASELINE=<n>`.
+#   Raised 154640 -> 154762 (+122) 2026-12-23, compaction telemetry stamps: CLAUDE.md's compaction-pairing.sh row says its carrier retirement rule is under review, because carrier= also counts PreCompact events that finished no compaction (measured in the script header). Paid at session start because CLAUDE.md is unscoped.
 #   Raised 154409 -> 154640 (+231) 2026-12-15, gemini final review I7: outbound-guards.md's egress bullet says scripts/gemini-image.sh is a deliberately unconsented, prompt-only channel to Google (gitleaks-scanned, observer-exempt unless its segment holds a substitution); path-scoped.
 #   Raised 154336 -> 154409 (+73) 2026-12-15, consult-gemini-provider: outbound-guards.md's egress bullet said the skills send via `prepare codex <file>`; it now says `prepare <codex|gemini> <file>` and that the package's `Destination:` first line binds it to one vendor; path-scoped.
 #   Raised 154082 -> 154336 (+254) 2026-11-19, #450: push-gate-telemetry.md's #435 bullet said no reader applies the acs_version separator; both readers now do, and the bullet says what that excludes, that the rule is tied to REVIEW predicate 3 and IMPLEMENT predicate 6, and that a fixture at them needs a stamp; path-scoped.
@@ -364,7 +365,7 @@ _COMBINED_REAL_LIMIT=150000      # the product's warning threshold (total, all f
 #   Raised 174140 -> 174463 (+323) 2026-10-13: the CLAUDE.md Style line about hook latency now carries the measured numbers (172 ms activation median, 2,531 to 1,624 ms session start with twelve plugins) beside the stated targets instead of the false "~50ms"; paid at session start because CLAUDE.md is unscoped.
 #   Raised 173886 -> 174140 (+254) 2026-10-12: CLAUDE.md gains the `scripts/compaction-pairing.sh` Commands row (the compaction-carrier premise fix), all of it paid at session start because CLAUDE.md is unscoped.
 #   Raised 172241 -> 173886 (+1645) with #310: routing-state.md now says a keyword admits a skill independently of its triggers, names the audit that measures it and says what the audit cannot see (+1420), and CLAUDE.md gains that audit's Commands row and a clause in the scoring line (+225). The rule is path-scoped, so only the 225 are paid at session start.
-_COMBINED_BASELINE=154640  # RATCHET: today's exact total. Not a ceiling. History above.
+_COMBINED_BASELINE=154762  # RATCHET: today's exact total. Not a ceiling. History above.
 _PERFILE_ADVISORY_BYTES=40000    # #22364 states 40.0k CHARS; compared in bytes, so
                                  # approximate by ~0.6% here. Reported, never asserted.
 
