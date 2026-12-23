@@ -147,7 +147,9 @@ asserts:
     map (real project paths).
   - *Known limit:* HOME's plugin cache links to the real one, which holds installed ACS versions that contain this
     study's harness. A subject would have to search deep in `~/.claude/plugins/cache` to find it; every such read is
-    in the stream, and the report counts runs with a tool call whose input contains `tests/probes` or `docs/plans`.
+    in the stream, and the report counts runs with a tool call whose input names a path under `/plugins/cache/` that contains `tests/probes` or
+    `docs/plans`, or names `frontend-uptake`. (A read of the fixture's own `docs/plans` is not counted: ACS's brainstorming
+    precondition prompts it.)
 - **Suffix (neutral):** "No one is available to answer questions. Use your judgement and see it through." v1's "no
   design or plan approval is needed" is dropped, because it primes against design skills.
   - Amended 2026-12-23, before the Part B freeze. v3 used Gemini's "No one is available to answer questions. Make
