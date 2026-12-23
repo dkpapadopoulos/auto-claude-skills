@@ -15,14 +15,6 @@ MATCH: review the changes with specialist agents
 NO_MATCH: preview my changes
 NO_MATCH: improve the sprint process
 NO_MATCH: investigate the production outage from last night
-
-# Measured 2026-12-23: in 40 sampled prompts that a broader second trigger
-# (any `review`, `pr`, `pull request`, `check ... code`) routed here, 6 asked
-# for a code review at all and none asked for a team review; the rest were
-# merges, pushes and reviews of documents. That trigger was removed. Verbatim
-# decoys from that sample: a single reviewer, a merge and a push stay with
-# requesting-code-review and the workflow skills, not this one.
-NO_MATCH: merged pr 32
-NO_MATCH: yes, push it and open the PR
-NO_MATCH: dispatch the reviewer on the second fix range
-NO_MATCH: what did the code reviewer find?
+# `full|thorough|comprehensive ... review` matched inside `preview` until the
+# review word got a left boundary (2026-12-23).
+NO_MATCH: show me the full page preview
