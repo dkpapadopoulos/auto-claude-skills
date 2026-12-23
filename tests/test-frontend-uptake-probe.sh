@@ -11,6 +11,7 @@
 #   T1-T16 run.py (schedule, run) and score_b.py outcome() over scripted traces replayed by
 #          fake_claude.py; no real `claude` runs
 #   S1-S20 score_b.py analyse(), the `score` CLI over built run dirs, and `simulate`
+#   D1-D5  dryrun.sh over a stub arm (V1 match, summary columns, session isolation, repo refusal)
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -1293,5 +1294,62 @@ T17='{"attempts":[[{"exit":3}],[{"exit":3}],["init","routing",'"${W1}"',{"sleep"
 trun t17 "${T17}" --limit 3 > /dev/null
 assert_equals "T17: a block whose run failed both attempts is complete, not partial; run-state counts the cannot-check run" "1 0 1 2" \
     "$(jq -r '[(.complete_blocks|length), (.partial_blocks|length), .runs_cannot_check, .runs_done] | map(tostring) | join(" ")' "${TB}/t17/run-state.json" 2>/dev/null)"
+
+echo "== D1-D5: dryrun.sh over a stub arm =="
+DRY="${PROBE}/dryrun.sh"
+DD="${TEST_TMPDIR}/dry"
+mkdir -p "${DD}"
+DRY_BLOCK_FULL='SKILL ACTIVATION (2 skills)
+Process: brainstorming -> Skill(x)
+  Domain: frontend-design -> Skill(frontend-design:frontend-design)
+  Domain: webapp-testing -> Skill(webapp-testing)'
+DRY_BLOCK_ALONE='SKILL ACTIVATION (1 skill)
+  Domain: frontend-design -> Skill(frontend-design:frontend-design)'
+# mkstub <arm> <block>: a fake arm whose hook records its session_id and any routing state left in
+# its HOME, drops a state file of its own, and echoes the block as hook JSON; plus a stub HOME.
+mkstub() {
+    mkdir -p "${DD}/arms/$1/hooks" "${DD}/homes/$1/.claude"
+    printf '%s' "$2" > "${DD}/arms/$1/block.txt"
+    cat > "${DD}/arms/$1/hooks/skill-activation-hook.sh" <<EOF
+#!/bin/bash
+jq -r .session_id >> "${DD}/sessions.log"
+ls -A "\${HOME}/.claude" | grep -c '^\.skill-prompt-count' >> "${DD}/leftover.log"
+touch "\${HOME}/.claude/.skill-prompt-count-leak"
+jq -nc --rawfile b "\$(dirname "\$0")/../block.txt" '{hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:("preamble\n" + \$b)}}'
+EOF
+    printf '{"skills":[{"name":"frontend-design","role":"domain"},{"name":"webapp-testing","role":"domain"},{"name":"brainstorming","role":"process"}]}' > "${DD}/homes/$1/.claude/.skill-registry-cache.json"
+}
+mkstub U0 "${DRY_BLOCK_FULL}"; mkstub U1 "${DRY_BLOCK_FULL}"; mkstub U2 "${DRY_BLOCK_ALONE}"
+cat > "${DD}/variants.json" <<'EOF'
+{"routes":{"frontend-design":{"V1":["(^|[^a-z])(ui|frontend|front.end|components?|layouts?|css|tailwind|responsive|screens?|landing.?pages?|mockups?|wireframes?)($|[^a-z])"]}}}
+EOF
+printf '%s\n' '{"id":"u1","fixture":"site","text":"Build a Responsive landing page for the bakery","stratum":"ui-cap"}' \
+    '{"id":"u2","fixture":"dashboard","text":"Add a UI component for the totals","stratum":"ui"}' > "${DD}/good.jsonl"
+drun() { UPTAKE_DRYRUN_HOMES="${DD}/homes" UPTAKE_VARIANTS="${DD}/variants.json" bash "${DRY}" "${DD}/arms" "$1" "$2" < /dev/null 2>&1; echo "rc=$?"; }
+S_OUT="$(drun "${DD}/good.jsonl" "${DD}/o-good")"
+assert_contains "D2: clean run exits 0" "rc=0" "${S_OUT}"
+SHA_FULL="$(printf '%s' "${DRY_BLOCK_FULL}" | shasum -a 256 | cut -d' ' -f1)"
+assert_equals "D2: summary columns as specified: id arm listed_fd v1_match competing_domain sha (U0 lists a competing domain)" \
+    "u1	U0	1	1	1	${SHA_FULL}" "$(grep '^u1	U0' "${DD}/o-good/summary.tsv")"
+assert_equals "D2: ... U2 lists frontend-design alone, so competing_domain 0" "u1	U2	1	1	0" "$(grep '^u1	U2' "${DD}/o-good/summary.tsv" | cut -f1-5)"
+assert_equals "D2: one line per item and arm" "6" "$(wc -l < "${DD}/o-good/summary.tsv" | tr -d ' ')"
+assert_equals "D2: the snapshot is the block from the marker on, no newline added" "${SHA_FULL}" "$(shasum -a 256 < "${DD}/o-good/U0/u1.txt" | cut -d' ' -f1)"
+assert_equals "D2: snapshot and summary are mode 600" "600 600" "$(mode_of "${DD}/o-good/U0/u1.txt") $(mode_of "${DD}/o-good/summary.tsv")"
+assert_equals "D5: every hook call got its own session_id" "6" "$(sort -u "${DD}/sessions.log" | wc -l | tr -d ' ')"
+assert_equals "D5: no routing state survived into the next call" "0" "$(sort -u "${DD}/leftover.log" | tr -d '\n')"
+
+printf '%s\n' '{"id":"n1","fixture":"cli","text":"Tidy up the dashboard styles","stratum":"ui"}' > "${DD}/bad.jsonl"
+S_OUT="$(drun "${DD}/bad.jsonl" "${DD}/o-bad")"
+assert_contains "D1: an item not matching the V1 trigger exits 1" "rc=1" "${S_OUT}"
+assert_equals "D1: ... and its rows say v1_match=0" "0 0 0" "$(cut -f4 "${DD}/o-bad/summary.tsv" | tr '\n' ' ' | sed 's/ $//')"
+
+echo "== D3-D4: ui-cap rule and the repo refusal =="
+printf '%s\n' '{"id":"c1","fixture":"site","text":"Make the layout responsive","stratum":"ui-cap"}' > "${DD}/cap.jsonl"
+mkstub U0 "${DRY_BLOCK_ALONE}"
+S_OUT="$(drun "${DD}/cap.jsonl" "${DD}/o-cap")"
+assert_contains "D3: a ui-cap item with no competing domain in U0 exits 1" "rc=1" "${S_OUT}"
+mkdir -p "${DD}/repo" && git -C "${DD}/repo" init -q 2> /dev/null
+S_OUT="$(drun "${DD}/good.jsonl" "${DD}/repo/out")"
+assert_contains "D4: an output dir inside a git repo is refused with rc 2" "rc=2" "${S_OUT}"
 
 print_summary
