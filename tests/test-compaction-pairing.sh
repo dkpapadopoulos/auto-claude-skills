@@ -133,7 +133,42 @@ cat > "${_fx}/stray-carrier.log" <<EOF
 2026-12-02T10:05:00Z event=post_compact_prompt trigger=auto path=${_S2} cc=2.1.345
 EOF
 
+# M: the upgrade window. Session A runs the new plugin (stamped), session B an old one
+# (legacy, path-less carrier). B's legacy carrier must close B's compaction, not the
+# older stamped A, or A's own keyed carrier becomes a stray and B stays pending.
+cat > "${_fx}/mixed-carriers.log" <<EOF
+2026-12-03T09:00:00Z trigger=auto size_bytes=100 path=${_S1} cc=2.1.345
+2026-12-03T09:10:00Z trigger=auto size_bytes=100 path=${_S2}
+2026-12-03T09:20:00Z event=post_compact_prompt trigger=auto
+2026-12-03T09:30:00Z event=post_compact_prompt trigger=auto path=${_S1} cc=2.1.345
+EOF
+
+# N: a stray SessionStart is not counted anywhere, so it must not print a row of its
+# own: a version seen only on a stray line gets no all-zero version row.
+cat > "${_fx}/stray-version.log" <<EOF
+2026-12-04T09:00:00Z trigger=auto size_bytes=100 path=${_S1} cc=2.1.345
+2026-12-04T09:01:00Z event=post_compact size_bytes=50 path=${_S1} marker=1 cc=2.1.345
+2026-12-04T10:00:00Z event=post_compact size_bytes=50 path=${_S2} marker=0 cc=2.1.399
+EOF
+
 _run() { bash "${READER}" "$1" > "${TEST_TMPDIR}/out.txt" 2>&1; echo $?; }
+
+_rc="$(_run "${_fx}/mixed-carriers.log")"
+if grep -q "summary: 2 compactions, all paired, 0 pending" "${TEST_TMPDIR}/out.txt" \
+   && ! grep -q "^stray-carrier:" "${TEST_TMPDIR}/out.txt"; then
+    _record_pass "a legacy carrier prefers the open compaction with no cc= over an older stamped one"
+else
+    _record_fail "mixed legacy and keyed carriers" "$(cat "${TEST_TMPDIR}/out.txt")"
+fi
+
+_rc="$(_run "${_fx}/stray-version.log")"
+if grep -q "^stray-sessionstart: 2026-12-04T10:00:00Z (${_S2}, marker=0)" "${TEST_TMPDIR}/out.txt" \
+   && ! grep -q "^version 2.1.399:" "${TEST_TMPDIR}/out.txt" \
+   && grep -qx "version 2.1.345: auto=1 manual=0 sessionstart=1 carrier=0" "${TEST_TMPDIR}/out.txt"; then
+    _record_pass "a stray SessionStart is listed with its marker and adds no version row"
+else
+    _record_fail "stray SessionStart version row" "$(cat "${TEST_TMPDIR}/out.txt")"
+fi
 
 _rc="$(_run "${_fx}/keyed-carrier.log")"
 assert_equals "keyed carrier: exit 0" "0" "${_rc}"

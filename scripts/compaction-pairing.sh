@@ -46,7 +46,11 @@
 # with a path does the same; if its session has nothing open it is listed as
 # STRAY-CARRIER, closes nothing, and still counts in carrier= (the carrier did
 # recover something, so dropping it would bias the count toward retirement).
-# A legacy carrier line, with no path, closes the OLDEST open compaction: every SessionStart
+# A carrier line with no path comes from an older plugin version (or from a
+# payload with no transcript_path) and closes the OLDEST open compaction, preferring
+# one whose PreCompact line has no cc= (in the upgrade window a session still on an
+# old plugin writes both of its lines unstamped, so its path-less carrier belongs
+# to an unstamped compaction): every SessionStart
 # recovery in the log lands within ~2 minutes of its compaction, while the
 # carrier fires at the next prompt, often much later, so when two sessions are
 # open the older one is the one whose SessionStart is overdue and the newer
@@ -62,7 +66,7 @@
 # with the same four counts, each line counted under its OWN cc= (a session's
 # recovery can run on a newer version than its compaction after a restart).
 # Lines with no cc= are counted under `version unstamped:`, printed only when
-# there are some. The retirement rule reads the monthly rows; these rows say
+# there are some. A stray SessionStart is counted nowhere, so it adds no row. The retirement rule reads the monthly rows; these rows say
 # whether a change in them follows a Claude Code version.
 #
 # Exit codes, like scripts/assert-suite-complete.sh: never two states.
@@ -92,6 +96,8 @@ function field(line, key,   n, i, parts) {
     for (i = 1; i <= n; i++) if (index(parts[i], key "=") == 1) return substr(parts[i], length(key) + 2)
     return ""
 }
+# ver: the cc= value of a line ("unstamped" if none), registering its row. Called
+# only for lines that are counted, so no row is ever all zeros.
 function ver(line,   v) {
     v = field(line, "cc")
     if (v == "") { v = "unstamped"; nunst++ }
@@ -104,10 +110,9 @@ NF == 0 { next }
     ev = field($0, "event"); tr = field($0, "trigger"); p = field($0, "path")
     if (ev == "post_compact") {
         m = month(ts); if (!(m in seen)) { seen[m] = 1; order[++nm] = m }
-        v = ver($0)
         if (p != "" && (p in open)) {
-            ss[m]++; vss[v]++
-            delete open[p]; delete open_ts[p]; delete open_tr[p]
+            v = ver($0); ss[m]++; vss[v]++
+            delete open[p]; delete open_ts[p]; delete open_tr[p]; delete open_cc[p]
         } else {
             # a recovery for a session with no open compaction: the pre-compact hook did
             # not log, or the two hooks saw different paths. Listed, kept out of
@@ -121,13 +126,14 @@ NF == 0 { next }
         carrier[m]++; vcarrier[v]++
         if (p != "") {
             # names its session: closes that one or, with nothing open there, no one
-            if (p in open) { delete open[p]; delete open_ts[p]; delete open_tr[p] }
+            if (p in open) { delete open[p]; delete open_ts[p]; delete open_tr[p]; delete open_cc[p] }
             else strayc[++nstrayc] = ts " (" p ")"
         } else {
-            # legacy line: closes the OLDEST open compaction, whichever session (see header)
+            # no path: closes the OLDEST open compaction, an unstamped one first (see header)
             best = ""; bts = ""
-            for (k in open) if (bts == "" || open_ts[k] < bts) { bts = open_ts[k]; best = k }
-            if (best != "") { delete open[best]; delete open_ts[best]; delete open_tr[best] }
+            for (k in open) if (!open_cc[k] && (bts == "" || open_ts[k] < bts)) { bts = open_ts[k]; best = k }
+            if (best == "") for (k in open) if (bts == "" || open_ts[k] < bts) { bts = open_ts[k]; best = k }
+            if (best != "") { delete open[best]; delete open_ts[best]; delete open_tr[best]; delete open_cc[best] }
         }
     } else if (ev == "" && (tr == "auto" || tr == "manual")) {
         m = month(ts); if (!(m in seen)) { seen[m] = 1; order[++nm] = m }
@@ -136,7 +142,7 @@ NF == 0 { next }
         if (tr == "auto") { auto[m]++; vauto[v]++ } else { manual[m]++; vmanual[v]++ }
         if (p == "") p = "(no-path)"
         if (p in open) unpaired[++nu] = open_ts[p] " (" open_tr[p] ", " p ")"
-        open[p] = 1; open_ts[p] = ts; open_tr[p] = tr
+        open[p] = 1; open_ts[p] = ts; open_tr[p] = tr; open_cc[p] = (v != "unstamped")
     } else {
         unrec[++nr] = $0
     }

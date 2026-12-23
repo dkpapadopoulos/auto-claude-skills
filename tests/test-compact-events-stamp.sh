@@ -27,11 +27,15 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 . "${SCRIPT_DIR}/test-helpers.sh"
 echo "=== test-compact-events-stamp.sh ==="
 
+# The trap names the temp directory's own variable, never HOME: a later edit
+# that restores HOME before exit must not turn this cleanup into rm -rf of the
+# real home directory.
 _OLDHOME="$HOME"
-export HOME="$(mktemp -d /tmp/ces-home-XXXXXX)"
+_CES_HOME="$(mktemp -d /tmp/ces-home-XXXXXX)" || exit 1
+export HOME="$_CES_HOME"
 mkdir -p "$HOME/.claude"
 _NOLIB_ROOT=""
-trap 'rm -rf "$HOME" ${_NOLIB_ROOT:+"$_NOLIB_ROOT"}; export HOME="$_OLDHOME"' EXIT
+trap 'rm -rf "$_CES_HOME" ${_NOLIB_ROOT:+"$_NOLIB_ROOT"}; export HOME="$_OLDHOME"' EXIT
 
 PRE_HOOK="${PROJECT_ROOT}/hooks/pre-compact-hook.sh"
 SS_HOOK="${PROJECT_ROOT}/hooks/compact-recovery-hook.sh"
@@ -182,6 +186,15 @@ assert_equals "no lib: all three hooks exit 0" "0 0 0" "${_rc_pre} ${_rc_prompt}
 assert_equals "no lib: compaction, carrier and sessionstart lines all written" "1 1 1" \
     "$(_count "$COMPACTION") $(_count 'event=post_compact_prompt') $(_count 'event=post_compact ')"
 assert_equals "no lib: no line carries cc=" "0" "$(_count 'cc=')"
+
+# --- 4b. A lib that prints while loading: only a version may reach cc= ----------
+printf 'echo "junk text"\n' | cat - "${PROJECT_ROOT}/hooks/lib/credited-skills.sh" > "$_NOLIB_ROOT/hooks/lib/credited-skills.sh"
+_reset
+_pre "$_NOLIB_ROOT" AI_AGENT="$GOOD_AGENT"
+_prompt "$_NOLIB_ROOT" AI_AGENT="$GOOD_AGENT"
+_ss "$_NOLIB_ROOT" AI_AGENT="$GOOD_AGENT"
+assert_equals "noisy lib: all three lines written, none with cc= or the junk" "1 1 1 0 0" \
+    "$(_count "$COMPACTION") $(_count 'event=post_compact_prompt') $(_count 'event=post_compact ') $(_count 'cc=') $(_count 'junk')"
 
 # --- 5. Portability -----------------------------------------------------------
 for _h in "$PRE_HOOK" "$SS_HOOK" "$PROMPT_HOOK"; do

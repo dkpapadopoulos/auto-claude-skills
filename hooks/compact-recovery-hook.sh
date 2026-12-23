@@ -78,6 +78,7 @@ LOG_FILE="$HOME/.claude/.compact-events.log"
 if [ -n "$TRANSCRIPT_PATH" ] && [ -f "$TRANSCRIPT_PATH" ]; then
     FILE_SIZE=$(stat -f%z "$TRANSCRIPT_PATH" 2>/dev/null || stat -c%s "$TRANSCRIPT_PATH" 2>/dev/null || echo "unknown")
     _CC_VER="$( { . "${_PLUGIN_ROOT}/hooks/lib/credited-skills.sh" && acs_cc_version; } 2>/dev/null )" || _CC_VER=""
+    case "$_CC_VER" in *[!0-9.]*) _CC_VER="" ;; esac   # only a version reaches the line
     printf '%s event=post_compact size_bytes=%s path=%s marker=%s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$FILE_SIZE" "$TRANSCRIPT_PATH" \
         "$_MARKER_SEEN" "${_CC_VER:+ cc=${_CC_VER}}" >> "$LOG_FILE" 2>/dev/null
 fi

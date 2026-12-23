@@ -50,6 +50,7 @@ LOG_FILE="$HOME/.claude/.compact-events.log"
 if [ -n "$TRANSCRIPT_PATH" ] && [ -f "$TRANSCRIPT_PATH" ]; then
     FILE_SIZE=$(stat -f%z "$TRANSCRIPT_PATH" 2>/dev/null || stat -c%s "$TRANSCRIPT_PATH" 2>/dev/null || echo "unknown")
     _CC_VER="$( { . "${_PLUGIN_ROOT}/hooks/lib/credited-skills.sh" && acs_cc_version; } 2>/dev/null )" || _CC_VER=""
+    case "$_CC_VER" in *[!0-9.]*) _CC_VER="" ;; esac   # only a version reaches the line
     printf '%s trigger=%s size_bytes=%s path=%s%s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TRIGGER" "$FILE_SIZE" "$TRANSCRIPT_PATH" \
         "${AGENT_ID:+ agent=${AGENT_ID}}" "${_CC_VER:+ cc=${_CC_VER}}" >> "$LOG_FILE" 2>/dev/null
 fi
@@ -78,10 +79,13 @@ if [ -n "$_SESSION_TOKEN" ]; then
     # Sticky repeat (#333): after a compaction the earlier display of a chain step may be
     # gone from the model's context, so the record of it is dropped and each step is shown
     # once more. It is dropped HERE because this is the only hook that fires for every
-    # compaction, manual and auto: SessionStart(compact) misses roughly 1 compaction
-    # in 20 (snapshot 2026-10-12 of ~/.claude/.compact-events.log; see
-    # scripts/compaction-pairing.sh), so removing it only in compact-recovery-hook.sh
-    # left it in place for those (found in review). Removed, never truncated:
+    # compaction, manual and auto: the 2026-10-12 snapshot of
+    # ~/.claude/.compact-events.log read as SessionStart(compact) missing roughly 1
+    # compaction in 20, so removing it only in compact-recovery-hook.sh would have
+    # left it in place for those (found in review). The 2026-12 measurement in
+    # scripts/compaction-pairing.sh attributes most such cases to PreCompact events
+    # that finished no compaction; this hook drops the record for those too, which
+    # costs one repeated display. Removed, never truncated:
     # truncating writes through a link.
     rm -f "${HOME}/.claude/.sticky-repeat-shown-${_SESSION_TOKEN}" 2>/dev/null || true
 fi
