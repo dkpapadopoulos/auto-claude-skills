@@ -6,7 +6,8 @@
   homes  --arms <arms-dir> --out <homes-dir> [--real-home <dir>]
 
 U0 is a byte copy of the plugin (except the frontend-design and design-seed `triggers`, set
-from --triggers-from). U1 adds role/required_when to the frontend-design skill entry. U2 adds
+from --triggers-from, and the top-level docs/plans/, which no arm gets: it is gitignored, so a real
+install lacks it, and a local one holds an earlier study's pre-registration). U1 adds role/required_when to the frontend-design skill entry. U2 adds
 hooks/ui-write-nudge.sh (a copy of nudge.sh) and a PreToolUse entry in hooks/hooks.json. Python 3 standard library only.
 """
 import argparse
@@ -28,6 +29,8 @@ U1_ROLE = "required"
 U1_WHEN = "the turn creates or changes what a person sees on a screen"
 U2_MATCHER = "Edit|Write|MultiEdit|NotebookEdit"
 U2_CMD = '"${CLAUDE_PLUGIN_ROOT}/hooks/ui-write-nudge.sh"'
+# Top-level paths no arm copy gets; source comparisons skip them (see the module docstring).
+EXCLUDED = ("docs/plans",)
 DECLARED = {"U0": [], "U1": [TRIG_REL], "U2": [HOOKS_REL, NUDGE_REL]}
 ARMS = ("U0", "U1", "U2")
 
@@ -82,9 +85,26 @@ def tree_hash(root):
     return h.hexdigest()
 
 
-def diff_from(base, other):
+def excluded(rel):
+    return any(rel == x or rel.startswith(x + "/") for x in EXCLUDED)
+
+
+def diff_from(base, other, skip_excluded=False):
+    """Relpaths whose signature differs; skip_excluded drops EXCLUDED paths on both sides (for a
+    comparison with the source plugin, which may hold them; an arm holding one fails `check` itself)."""
     a, b = tree_sigs(base), tree_sigs(other)
-    return sorted(r for r in set(a) | set(b) if a.get(r) != b.get(r))
+    return sorted(r for r in set(a) | set(b) if a.get(r) != b.get(r) and not (skip_excluded and excluded(r)))
+
+
+def copy_ignore(src_root):
+    """shutil.copytree ignore: .git at any depth, and EXCLUDED paths relative to src_root."""
+    src_root = os.path.abspath(src_root)
+
+    def ignore(d, names):
+        rel = os.path.relpath(os.path.abspath(d), src_root)
+        rel = "" if rel == "." else rel
+        return {n for n in names if n == ".git" or excluded(os.path.join(rel, n) if rel else n)}
+    return ignore
 
 
 def validate_source(cfg):
@@ -162,7 +182,7 @@ def cmd_build(a):
         d = os.path.join(a.out, arm)
         if os.path.exists(d):
             shutil.rmtree(d)
-        shutil.copytree(a.acs, d, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        shutil.copytree(a.acs, d, symlinks=True, ignore=copy_ignore(a.acs))
         set_triggers(d, src_cfg)
         if arm == "U1":
             patch_u1(d)
@@ -172,7 +192,7 @@ def cmd_build(a):
         d = os.path.join(a.out, arm)
         man["arms"][arm] = tree_hash(d)
         man["differs_from_U0"][arm] = diff_from(os.path.join(a.out, "U0"), d)
-        man["differs_from_source"][arm] = diff_from(a.acs, d)
+        man["differs_from_source"][arm] = diff_from(a.acs, d, skip_excluded=True)
     _dump(os.path.join(a.out, "arms-manifest.json"), man)
     for arm in ARMS:
         print("%s tree=%s differs=%d" % (arm, man["arms"][arm][:16], len(man["differs_from_U0"][arm])))
@@ -214,9 +234,13 @@ def cmd_check(a):
         if diff != man["differs_from_U0"].get(arm):
             print("check: %s diff list differs from the manifest" % arm)
             ok = False
+        held = [x for x in EXCLUDED if os.path.lexists(os.path.join(d, x))]
+        if held:
+            print("check: %s holds %s, which no arm may" % (arm, " ".join(held)))
+            ok = False
     src = man.get("source", {}).get("path")
     if src and os.path.isdir(src):
-        extra = sorted(set(diff_from(src, base)) - {TRIG_REL})
+        extra = sorted(set(diff_from(src, base, skip_excluded=True)) - {TRIG_REL})
         if extra:
             print("check: U0 differs from the source plugin outside %s: %s" % (TRIG_REL, " ".join(extra)))
             ok = False
@@ -303,10 +327,14 @@ def make_home(arm_dir, home_dir, real_home=None):
     os.symlink(os.path.join(real_home, "Library"), os.path.join(home_dir, "Library"))
     cj = os.path.join(real_home, ".claude.json")
     if os.path.isfile(cj):
+        # projects maps every project path the owner has opened (some name the study); the subject's
+        # cwd is a fresh temp dir no entry could match, so nothing it needs is lost.
+        cfg = strip_mcp(_load(cj))
+        cfg.pop("projects", None)
         out = os.path.join(home_dir, ".claude.json")
         fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(strip_mcp(_load(cj)), f)
+            json.dump(cfg, f)
         os.chmod(out, 0o600)
     # What session-start-hook.sh reads to decide availability: plugins/ (installed_plugins.json and the
     # cache dirs), skills/ (user skills), skill-config.json (overrides).

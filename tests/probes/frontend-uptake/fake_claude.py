@@ -36,7 +36,8 @@ Leak scan: with FAKE_CLAUDE_LEAK_WORDS (comma-separated) and FAKE_CLAUDE_LEAK_OU
 step it looks, case-insensitively, for each word as a substring of what the subject is given at
 launch: its cwd (and realpath), HOME, every --plugin-dir and --settings path, every file name and
 file content under the cwd (.git included) and under each --plugin-dir, each --settings file's
-content and every existing file its hook commands name, and every env var name and value (except
+content and every existing file its hook commands name, $HOME/.claude.json's content, and every
+env var name and value (except
 FAKE_CLAUDE_*, the test's own plumbing). It writes {"counts": {...}, "hits": ["<kind>:<where>:<word>"]}
 to FAKE_CLAUDE_LEAK_OUT; the matched text itself is never written. Python 3 standard library only.
 """
@@ -160,6 +161,11 @@ def _leak_scan(words, out_path):
                     with open(tok, "rb") as f:
                         look("hook-file-content", os.path.basename(tok), f.read().decode("utf-8", "replace"))
                     counts["hook_files"] += 1
+    hc = os.path.join(os.environ.get("HOME", ""), ".claude.json")
+    if os.path.isfile(hc):
+        with open(hc, encoding="utf-8", errors="replace") as f:
+            look("home-config", ".claude.json", f.read())
+        counts["home_config"] = 1
     for k, v in os.environ.items():
         if k.startswith("FAKE_CLAUDE_"):
             continue

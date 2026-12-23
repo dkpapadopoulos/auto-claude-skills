@@ -80,14 +80,15 @@ python3 arms.py homes --arms <arms-dir> --out <homes-dir> [--real-home <dir>]
 python3 arms.py check --arms <arms-dir> [--real-cache ~/.claude/.skill-registry-cache.json --homes <homes-dir>]
 ```
 
-- `build`: `U0` is a full copy; in every arm the `triggers` of `frontend-design` (`skills[]`) and
+- `build`: `U0` is a full copy except the top-level `docs/plans/` (gitignored, so a real install lacks it;
+  a local one holds an earlier study's pre-registration), which no arm gets and `check` refuses; in every arm the `triggers` of `frontend-design` (`skills[]`) and
   `design-seed` (`methodology_hints[]`) are set from `--triggers-from`. `U1` adds `role: required` and
   `required_when` to the `frontend-design` skill entry. `U2` adds `hooks/ui-write-nudge.sh` (a copy of
   `nudge.sh`, executable) and appends a `PreToolUse` entry to `hooks/hooks.json`. The manifest
   `arms-manifest.json` holds each tree hash (sorted relpath, content sha256 and executable bit) and each
   arm's files that differ from U0.
 - `homes`: one HOME per arm (`make_home(arm_dir, home_dir, real_home)` is importable). `Library` is a
-  symlink to the real one; `.claude.json` is a 0600 copy without `mcpServers`; `.claude/` holds only what
+  symlink to the real one; `.claude.json` is a 0600 copy without `mcpServers` and without `projects` (its paths can name the study); `.claude/` holds only what
   `session-start-hook.sh` reads to decide `available`, none of it a symlink the hook could write
   through: `plugins/` is a real dir (top-level files copied, `cache/` a real dir of per-marketplace symlinks,
   because the hook's manifest fixer rewrites files under `cache/`), `skills/` a real dir of symlinks,
@@ -152,7 +153,7 @@ scripted stand-in the T cells use; no cell runs a real `claude`.
 ## Part B: scorer, decision rule and simulation
 
 ```bash
-python3 score_b.py score --runs "$R/runs" --dryrun "$DR" --items requests.jsonl decoys.jsonl
+python3 score_b.py score --runs "$R/runs" --dryrun "$DR" --items requests.jsonl decoys.jsonl [--listing "$DR/summary.tsv"]
 python3 score_b.py simulate [--n-ui 24 --n-decoy 24 --reps 3 --sims 2000 --boots 1000 --seed 412]
 ```
 
@@ -169,7 +170,12 @@ complete without one run per arm). Report-only lines, never decided on: turns (m
 kind and cost over every attempt, whether the first write touched the fixture's globs (`--ui-globs`,
 default `ui-globs.json`), U2 nudge denies (a `tool_result` holding the verbatim reason) and whether an
 invocation, a write or neither came next, the run's routing sha against the dry run's, and per arm the
-items whose dry-run sha differs from U0's (`cosuggest_changed`).
+items whose dry-run sha differs from U0's (`cosuggest_changed`), and per arm the determined uptake-1 runs
+(UI and decoy apart) whose invocation and first write are tool_uses of one assistant message
+(`same_message`; the write is taken over `observer.jsonl` then `observer.late.jsonl`). With `--listing <summary.tsv>`
+it also prints U0's and U1's uptake (uptake runs / scorable runs) per listing stratum, UI and decoy apart:
+`both`, `u0_only` (U1 dropped the listing), `u1_only` (U1 added it), `neither`, and `n/a` (a row missing);
+without it, one line says the breakdown was not computed.
 `analyse(runs, listed, fixtures, strata, ...)` is the rule itself; the comment block "DECISION RULE" in
 `score_b.py` states every step as coded (scorable runs, item dropping, the 100,000-draw sign-flip test
 with U1's draws before U2's from one `random.Random(412)`, Holm, the fixture-stratified bootstrap from

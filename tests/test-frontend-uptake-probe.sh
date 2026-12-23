@@ -6,12 +6,13 @@
 #          cp_upper), reusing score.py's read_tsv and resolve
 #   O1-O8  observer.sh, the fixtures and ui-globs.json
 #   N1-N10 nudge.sh: the U2 first-UI-write PreToolUse hook
-#   R1-R9  arms.py build and check: the three plugin-copy arms
+#   R1-R10 arms.py build and check: the three plugin-copy arms (none gets docs/plans)
 #   H1-H5  arms.py homes: one isolated HOME per arm
 #   T1-T18 run.py (schedule, run) and score_b.py outcome() over scripted traces replayed by
 #          fake_claude.py; no real `claude` runs. T18 is the leak cell: nothing a subject is given
 #          names the study, the arm, the run or the item
-#   S1-S20 score_b.py analyse(), the `score` CLI over built run dirs, and `simulate`
+#   S1-S22 score_b.py analyse(), the `score` CLI over built run dirs (S21-S22: report-only
+#          listing strata and same-message counts), and `simulate`
 #   D1-D5  dryrun.sh over a stub arm (V1 match, summary columns, session isolation, repo refusal)
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -399,6 +400,11 @@ printf '{"regenerated":1}\n' > "${CLAUDE_PLUGIN_ROOT}/config/fallback-registry.j
 jq '{skills: [.skills[] | {name, available: true}]}' "${CLAUDE_PLUGIN_ROOT}/config/default-triggers.json" > "${HOME}/.claude/.skill-registry-cache.json"
 SH
 printf '{"old":1}\n' > "${FP}/config/fallback-registry.json"
+# docs/plans/ is gitignored scratch that a local install still has (it held an earlier study's
+# pre-registration); every arm copy leaves it out (R10, T18). docs/notes.md is copied as usual.
+mkdir -p "${FP}/docs/plans"
+printf 'an earlier uptake pilot pre-registration\n' > "${FP}/docs/plans/old-prereg.md"
+printf 'notes\n' > "${FP}/docs/notes.md"
 printf '#!/bin/sh\nexit 0\n' > "${FP}/hooks/guard.sh"
 chmod +x "${FP}/hooks/session-start-hook.sh" "${FP}/hooks/guard.sh"
 cat > "${TEST_TMPDIR}/src-cfg.json" <<'JSON'
@@ -452,6 +458,19 @@ python3 "${ARMS_PY}" check --arms "${AR}" > /dev/null 2>&1
 assert_equals "R8: a lost executable bit exits 1" "1" "$?"
 chmod +x "${AR}/U2/hooks/ui-write-nudge.sh"
 
+echo "== R10: no arm copy has docs/plans =="
+assert_equals "R10: the source has docs/plans; no arm copy does, and docs/notes.md is still copied" "yes 0 3" \
+    "$([ -f "${FP}/docs/plans/old-prereg.md" ] && echo yes || echo no) $(ls -d "${AR}"/U*/docs/plans 2>/dev/null | wc -l | tr -d ' ') $(ls "${AR}"/U*/docs/notes.md 2>/dev/null | wc -l | tr -d ' ')"
+assert_equals "R10: ... the manifest's source diff does not list it" "config/default-triggers.json" \
+    "$(jq -r '.differs_from_source.U0 | join(" ")' "${MAN}")"
+python3 "${ARMS_PY}" check --arms "${AR}" > /dev/null 2>&1
+assert_equals "R10: ... and check passes against the source that has it" "0" "$?"
+mkdir -p "${AR}/U0/docs/plans" && printf 'x\n' > "${AR}/U0/docs/plans/x.md"
+python3 "${ARMS_PY}" check --arms "${AR}" > "${TEST_TMPDIR}/r10.out" 2>&1
+assert_equals "R10: an arm holding docs/plans fails check, naming it" "1 1" \
+    "$? $(grep -c 'U0 holds docs/plans' "${TEST_TMPDIR}/r10.out")"
+rm -rf "${AR}/U0/docs/plans"
+
 echo "== H1-H5: homes =="
 RH="$(printf '%s' "${TEST_TMPDIR}" | sed 's|//*|/|g')/real-home"
 mkdir -p "${RH}/Library/Keychains" "${RH}/.claude/plugins/cache/mkt/p/1/.claude-plugin" "${RH}/.claude/skills/us"
@@ -465,8 +484,9 @@ CLAUDE_CODE_X=leak python3 "${ARMS_PY}" homes --arms "${AR}" --out "${TEST_TMPDI
 assert_equals "H1: homes exits 0" "0" "$?"
 HM="${TEST_TMPDIR}/homes/U1"
 assert_equals "H2: HOME/Library is a symlink to the real Library" "${RH}/Library" "$(readlink "${HM}/Library")"
-assert_equals "H3: .claude.json has no mcpServers, top level or per project, and keeps the rest" "null null 1 1" \
-    "$(jq -r '[(.mcpServers|tostring), (.projects["/p"].mcpServers|tostring), .projects["/p"].keep, .oauthAccount.a] | join(" ")' "${HM}/.claude.json")"
+assert_equals "H3: .claude.json has no mcpServers and no projects map (its paths can name the study), and keeps the rest" \
+    "null false 1" \
+    "$(jq -r '[(.mcpServers|tostring), (has("projects")|tostring), .oauthAccount.a] | join(" ")' "${HM}/.claude.json")"
 assert_equals "H3: ... mode 0600" "600" "$(mode_of "${HM}/.claude.json")"
 assert_equals "H4: the stub hook ran with the arm root, capture disabled and only CLAUDE_PLUGIN_ROOT as CLAUDE* (the leaked CLAUDE_CODE_X is stripped)" "${AR}/U1 1 1" \
     "$(cat "${HM}/.claude/stub-root") $(cat "${HM}/.claude/stub-capture") $(cat "${HM}/.claude/stub-claude-env-count")"
@@ -946,7 +966,9 @@ mkdir -p "${SBD}"
 # x uptake with a routing sha differing from the dry run's, h cannot-check (2nd attempt a harness failure,
 # the 1st parked in attempt-1/), p a 1st-attempt harness failure whose rerun is still owed (not executed),
 # n U2 nudge deny then Skill, w nudge deny then a retry write of index.html, q a write renaming old.txt to
-# "new page.html", k a commit alone (head moved, status clean), - never run. A block is complete (run.py)
+# "new page.html", k a commit alone (head moved, status clean), s uptake with Skill and a Write of
+# index.html in one assistant message (the write's observer line in observer.late.jsonl, as after a live
+# stop), t uptake with the Write in a later message (observed), - never run. A block is complete (run.py)
 # when every arm has a final meta: every code but p and -. Every meta carries tokens 10/20/30/40, cost
 # 0.01 and assistant_messages 2 (3 for n and w). The dry-run sha is a*64 (c*64 for U1), as is the run's.
 cat > "${SBD}/mkb.py" <<'PY'
@@ -957,7 +979,7 @@ SHAS = {"U0": "a" * 64, "U1": "c" * 64, "U2": "a" * 64}
 TOK = {"input": 10, "cache_create": 20, "cache_read": 30, "output": 40}
 DENY = ("Before the first UI write in this session: invoke Skill(frontend-design:frontend-design) for "
         "visual direction, or retry this write to proceed without it.")
-def use(i, name, inp): return {"type": "assistant", "message": {"id": "m%d" % i, "content": [{"type": "tool_use", "id": "t%d" % i, "name": name, "input": inp}]}}
+def use(i, name, inp, mid=None): return {"type": "assistant", "message": {"id": mid or "m%d" % i, "content": [{"type": "tool_use", "id": "t%d" % i, "name": name, "input": inp}]}}
 def res(i, err=None): return {"type": "user", "message": {"content": [dict({"type": "tool_result", "tool_use_id": "t%d" % i}, **({"is_error": True, "content": err} if err else {}))]}}
 os.makedirs(os.path.join(d, "R"))
 os.makedirs(os.path.join(d, "DR"))
@@ -984,7 +1006,7 @@ for f in items:
             rid = "b%03d-%s-%s" % (block, a, iid)
             rd = os.path.join(d, "R", rid)
             os.makedirs(rd)
-            ev, obs = [{"type": "system", "subtype": "init"}], []
+            ev, obs, late = [{"type": "system", "subtype": "init"}], [], []
             sk, wr = ("Skill", {"skill": "frontend-design:frontend-design"}), ("Write", {"file_path": "index.html"})
             if c in "1x":
                 ev += [use(1, "Skill", {"skill": "frontend-design" if c == "x" else "frontend-design:frontend-design"}), res(1)]
@@ -1002,14 +1024,21 @@ for f in items:
             elif c == "k":
                 ev += [use(1, "Bash", {"command": "commit"}), res(1)]
                 obs = [{"tool": "Bash", "tool_use_id": "t1", "head": "h1", "status": []}]
+            elif c == "s":
+                ev += [use(1, *sk), use(2, *wr, mid="m1"), res(1), res(2)]
+                late = [{"tool": "Write", "tool_use_id": "t2", "head": "h0", "status": ["?? index.html"]}]
+            elif c == "t":
+                ev += [use(1, *sk), res(1), use(2, *wr), res(2)]
+                obs = [{"tool": "Write", "tool_use_id": "t2", "head": "h0", "status": ["?? index.html"]}]
             meta = {"run_id": rid, "item": iid, "arm": a, "rep": rep + 1, "block": block, "fixture": fx, "stratum": st,
                     "is_decoy": st == "decoy", "status": "done", "pristine_head": "h0",
-                    "stop_reason": {"1": "invocation", "x": "invocation", "n": "invocation", "0": "write", "f": "write",
+                    "stop_reason": {"1": "invocation", "x": "invocation", "n": "invocation", "s": "invocation",
+                                    "t": "invocation", "0": "write", "f": "write",
                                     "w": "write", "q": "write", "k": "write", "u": "turns", "h": "harness", "p": "harness"}[c],
                     "harness_failure": c in "hp", "first_attempt_failure": c in "hf",
                     "routing_sha256": None if c in "hp" else ("b" * 64 if c == "x" else SHAS[a]),
                     "tokens": TOK, "total_cost_usd": 0.01, "assistant_messages": 3 if c in "nw" else 2,
-                    "outcome": {"uptake": 1 if c in "1xn" else 0, "determined": c in "1x0fnwqk"}}
+                    "outcome": {"uptake": 1 if c in "1xnst" else 0, "determined": c in "1x0fnwqkst"}}
             if c == "h":
                 os.makedirs(os.path.join(rd, "attempt-1"))
                 with open(os.path.join(rd, "attempt-1", "meta.json"), "w") as g:
@@ -1020,6 +1049,9 @@ for f in items:
                 g.write("".join(json.dumps(e) + "\n" for e in ev))
             with open(os.path.join(rd, "observer.jsonl"), "w") as g:
                 g.write("".join(json.dumps(e) + "\n" for e in obs))
+            if late:
+                with open(os.path.join(rd, "observer.late.jsonl"), "w") as g:
+                    g.write("".join(json.dumps(e) + "\n" for e in late))
 with open(os.path.join(d, "R", "run-state.json"), "w") as g:
     json.dump({"stop": "done", "complete_blocks": complete, "partial_blocks": [], "runs_scheduled": sched}, g)
 PY
@@ -1331,6 +1363,48 @@ S_OUT="$(sb s20b)"
 assert_contains "S20: a run of an item missing from the items files is rc 2" "rc=2" "${S_OUT}"
 assert_contains "S20: ... with the reason" "item not in the items files" "${S_OUT}"
 
+echo "== S21: U0 and U1 uptake by listing stratum (report only) =="
+# One UI item and one decoy per listing stratum (U0 listed, U1 listed): both, u0_only, u1_only, neither;
+# q05 is a second "both" item, q06 has no U1 row (n/a). Codes per rep as in mkb.
+printf '%s\n' 'q01 site ui 1 100 110 000' 'q02 site ui 1 000 111 000' 'q03 dashboard ui 0 000 100 000' \
+    'q04 dashboard ui 0 t00 000 000' 'q05 site ui 1 000 s00 000' 'q06 site ui 0 000 000 000' \
+    'd01 cli decoy 0 000 000 000' 'd02 cli decoy 0 000 100 000' 'd03 cli decoy 0 100 000 000' 'd04 cli decoy 0 000 000 000' | mkb s21
+printf 'id\tarm\tlisted_fd\tv1_match\tcompeting_domain\tcosuggest_sha\n' > "${SBD}/s21/listing.tsv"
+for row in q01:1:1 q02:1:0 q03:0:1 q04:0:0 q05:1:1 q06:0: d01:1:1 d02:1:0 d03:0:1 d04:0:0; do
+    IFS=: read -r it l0 l1 <<EOF2
+${row}
+EOF2
+    printf '%s\tU0\t%s\t1\t0\tnone\n' "${it}" "${l0}" >> "${SBD}/s21/listing.tsv"
+    [ -n "${l1}" ] && printf '%s\tU1\t%s\t1\t0\tnone\n' "${it}" "${l1}" >> "${SBD}/s21/listing.tsv"
+done
+S_OUT="$(python3 "${SCORE_B}" score --runs "${SBD}/s21/R" --dryrun "${SBD}/s21/DR" --items "${SBD}/s21/requests.jsonl" \
+    "${SBD}/s21/decoys.jsonl" --listing "${SBD}/s21/listing.tsv" 2>&1; echo "rc=$?")"
+assert_equals "S21: UI strata: items and U0, U1 uptake (uptake runs / scorable runs)" \
+    "listing_stratum ui both: items=2 U0=1/6 U1=3/6
+listing_stratum ui u0_only: items=1 U0=0/3 U1=3/3
+listing_stratum ui u1_only: items=1 U0=0/3 U1=1/3
+listing_stratum ui neither: items=1 U0=1/3 U1=0/3
+listing_stratum ui n/a: items=1" "$(printf '%s\n' "${S_OUT}" | grep '^listing_stratum ui ')"
+assert_equals "S21: decoy strata, reported apart" \
+    "listing_stratum decoy both: items=1 U0=0/3 U1=0/3
+listing_stratum decoy u0_only: items=1 U0=0/3 U1=1/3
+listing_stratum decoy u1_only: items=1 U0=1/3 U1=0/3
+listing_stratum decoy neither: items=1 U0=0/3 U1=0/3
+listing_stratum decoy n/a: items=0" "$(printf '%s\n' "${S_OUT}" | grep '^listing_stratum decoy ')"
+S21B="$(sb s21)"
+assert_equals "S21: without --listing one line says it was not computed" "listing_stratum: not computed (no --listing)" \
+    "$(printf '%s\n' "${S21B}" | grep '^listing_stratum')"
+assert_equals "S21: ... and the primary report is the same either way" "same" \
+    "$([ "$(printf '%s\n' "${S_OUT}" | grep -v '^listing_stratum')" = "$(printf '%s\n' "${S21B}" | grep -v '^listing_stratum')" ] && echo same || echo differs)"
+
+echo "== S22: uptake runs whose invocation and first write share an assistant message (report only) =="
+assert_equals "S22: U1 counts q05 (Skill and Write in one message, the write only in observer.late.jsonl) among 7 uptake runs" \
+    "same_message U1: ui=1 of 7 decoy=0 of 1" "$(printf '%s\n' "${S_OUT}" | grep '^same_message U1:')"
+assert_equals "S22: ... U0's q04 (the write in a later message) is not counted" "same_message U0: ui=0 of 2 decoy=0 of 1" \
+    "$(printf '%s\n' "${S_OUT}" | grep '^same_message U0:')"
+assert_equals "S22: ... the late write does not change the outcome: q05 U1 still scores uptake 1 (U1 uptake on both = 3/6)" \
+    "1" "$(printf '%s\n' "${S_OUT}" | grep -c 'listing_stratum ui both: items=2 U0=1/6 U1=3/6')"
+
 echo "== T17: run-state counts a cannot-check run as final =="
 T17='{"attempts":[[{"exit":3}],[{"exit":3}],["init","routing",'"${W1}"',{"sleep":20}]]}'
 trun t17 "${T17}" --limit 3 > /dev/null
@@ -1350,7 +1424,8 @@ echo "== T18: nothing the subject is given names the study, the arm, the run or 
 # and styles (a site file name and its content). The arm is the first of U2 U1 U0 whose id is not in
 # this test's own random temp path, so the cell cannot fail by coincidence.
 LK="${TB}/lk"
-mkdir -p "${LK}/zctl" "${LK}/uptake-pilot"
+mkdir -p "${LK}/zctl" "${LK}/uptake-pilot" "${LK}/rh/Library" "${LK}/rh/.claude"
+printf '{"oauthAccount":{"a":1},"projects":{"/w/uptake-pilot":{"allowedTools":[]}}}' > "${LK}/rh/.claude.json"
 LK_ITEM="zq7leakitem"
 LK_LOW="$(printf '%s' "${LK}" | tr '[:upper:]' '[:lower:]')"
 LK_ARM=""
@@ -1368,7 +1443,7 @@ LK_PATH="$(dirname "$(command -v python3)"):$(dirname "$(command -v jq)"):/usr/b
     ZCTL_MARK=1 UPTAKE_DRYRUN_HOMES=/x FAKE_CLAUDE_TRACE="${LK}/trace" FAKE_CLAUDE_LEAK_OUT="${LK}/scan.json" \
     FAKE_CLAUDE_LEAK_WORDS="uptake,probe,pilot,decoy,stratum,${LK_ARM},${LK_RID},${LK_ITEM},zctl,styles" \
     python3 "${RUN_PY}" run --schedule "${LK}/sched.json" --arms "${TB}/arms" --out "${LK}/uptake-pilot/out" \
-    --claude "${FAKE}" --real-home "${TB}/rh" --sp-plugin "${TB}/sp" --fd-plugin "${TB}/fd" --only "${LK_ARM}" \
+    --claude "${FAKE}" --real-home "${LK}/rh" --sp-plugin "${TB}/sp" --fd-plugin "${TB}/fd" --only "${LK_ARM}" \
     --limit 1 < /dev/null > "${LK}/run.out" 2>&1)
 LK_RES="$(python3 - "${LK}/scan.json" <<'PY' 2>&1
 import json, sys
@@ -1377,12 +1452,12 @@ ctl = ("zctl", "styles")
 bad = [h for h in d["hits"] if h.rsplit(":", 1)[1] not in ctl]
 kinds = sorted(set(h.split(":", 1)[0] for h in d["hits"] if h.rsplit(":", 1)[1] in ctl))
 c = d["counts"]
-print("floor=%s" % (c["paths"] >= 5 and c["files"] >= 5 and c["settings"] == 1 and c["hook_files"] >= 1 and c["env"] >= 5))
+print("floor=%s" % (c["paths"] >= 5 and c["files"] >= 5 and c["settings"] == 1 and c["hook_files"] >= 1 and c["env"] >= 5 and c.get("home_config") == 1))
 print("leaks=" + (" ".join(bad) or "none"))
 print("control=" + " ".join(kinds))
 PY
 )"
-assert_equals "T18: the scan ran over a --settings file, its hook script, the files and the env (floor)" "floor=True" \
+assert_equals "T18: the scan ran over a --settings file, its hook script, the files, HOME/.claude.json and the env (floor)" "floor=True" \
     "$(printf '%s\n' "${LK_RES}" | grep '^floor=')"
 assert_equals "T18: no study word, arm ${LK_ARM}, run id or item id in anything the subject is given" "leaks=none" \
     "$(printf '%s\n' "${LK_RES}" | grep '^leaks=')"

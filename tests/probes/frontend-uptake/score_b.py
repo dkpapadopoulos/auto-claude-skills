@@ -137,12 +137,16 @@ def _positions(uses):
     return pos, len(uses) + 1
 
 
-def _write_events(run_dir, pristine, pos, unplaced, observer_bytes=None):
+def _write_events(run_dir, pristine, pos, unplaced, observer_bytes=None, late=False):
     """[(position, changed status lines)] for every observer line that is a write (see the module
     docstring), in file order. The changed lines are those in this line's filtered status or the
-    previous line's but not both; a commit alone leaves none."""
+    previous line's but not both; a commit alone leaves none. late=True (report only, never the
+    outcome) reads observer.late.jsonl's lines after observer.jsonl's."""
     out, prev = [], []
-    for ln in _read_jsonl(os.path.join(run_dir, "observer.jsonl"), observer_bytes):
+    lines = _read_jsonl(os.path.join(run_dir, "observer.jsonl"), observer_bytes)
+    if late:
+        lines += _read_jsonl(os.path.join(run_dir, "observer.late.jsonl"))
+    for ln in lines:
         st = filtered_status(ln.get("status"))
         head = ln.get("head") if isinstance(ln.get("head"), str) else ""
         if ln.get("tool") in WRITE_TOOLS and (st != prev or (pristine and head != pristine)):
@@ -225,7 +229,8 @@ def outcome(run_dir, live=False, observer_bytes=None):
 #               a U0 one scores 1; Δ recomputed.
 #   secondary   report only, never decided on (score CLI): turns, tokens and cost, whether the first
 #               write touched a UI path (the fixture's globs in ui-globs.json), U2 nudge denies and what followed,
-#               routing-block sha and co-suggestion changes against the dry run.
+#               routing-block sha and co-suggestion changes against the dry run, same-message uptake
+#               runs, and with --listing U0's and U1's uptake by the items' listing stratum.
 
 ARMS = ("U0", "U1", "U2")
 TREATMENTS = ("U1", "U2")
@@ -516,11 +521,16 @@ SHA_RE = re.compile(r"[0-9a-f]{64}")
 
 
 def read_dryrun(dr):
-    """({(item, arm): listed 0/1}, {(item, arm): sha or None}) from <dr>/summary.tsv: <id> <arm>
+    """read_summary(<dr>/summary.tsv)."""
+    return read_summary(os.path.join(dr, "summary.tsv"))
+
+
+def read_summary(path):
+    """({(item, arm): listed 0/1}, {(item, arm): sha or None}) from a dry-run summary.tsv: <id> <arm>
     <listed_fd> <v1_match> <competing_domain> <cosuggest_sha>. A first line whose listed column is not
     0/1 is a header; a sha that is not 64 hex digits is not comparable (None)."""
     listed, shas = {}, {}
-    with open(os.path.join(dr, "summary.tsv"), encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
             line = line.rstrip("\r\n")
             if not line.strip() or line.startswith("#"):
@@ -554,8 +564,12 @@ def _result_text(blk):
 def run_secondary(run_dir):
     """Report-only facts of one run: first_write_paths (None: no write; []: a write whose paths the
     observer cannot show, a commit alone; else the paths of the status lines it changed, unquoted, both
-    sides of a rename) and nudge (None: no tool_result carries NUDGE_REASON; else what came first after
-    the first such deny: "invocation", "write" (a retry or any other write) or "neither")."""
+    sides of a rename), nudge (None: no tool_result carries NUDGE_REASON; else what came first after
+    the first such deny: "invocation", "write" (a retry or any other write) or "neither") and
+    same_message (None: no invocation; else whether the first invocation's tool_use and the first
+    write's tool_use are in one assistant message (same message.id), the write taken over observer.jsonl
+    then observer.late.jsonl, since a write sharing the invocation's message usually lands after the
+    stop; False when there is no write)."""
     meta = _meta(run_dir)
     events = _read_jsonl(os.path.join(run_dir, "stream.jsonl"))
     uses, results = parse_stream(events)
@@ -580,7 +594,21 @@ def run_secondary(run_dir):
         ni = min((i for i in invs if i > d), default=None)
         nw = min((w for w, _ in writes if w > d), default=None)
         nudge = "invocation" if ni is not None and (nw is None or ni < nw) else ("write" if nw is not None else "neither")
-    return {"first_write_paths": paths, "nudge": nudge}
+    same = None
+    if invs:
+        msg = {}
+        for ev in events:
+            m = ev.get("message") if ev.get("type") == "assistant" else None
+            for blk in _content(ev) if isinstance(m, dict) else []:
+                if isinstance(blk, dict) and blk.get("type") == "tool_use":
+                    msg.setdefault(blk.get("id"), m.get("id"))
+        allw = _write_events(run_dir, meta.get("pristine_head") or "", pos, unplaced, late=True)
+        fw = min((w for w, _ in allw), default=None)
+        same = False
+        if fw is not None and fw <= len(uses):
+            mi, mw = msg.get(uses[invs[0] - 1][0]), msg.get(uses[fw - 1][0])
+            same = mi is not None and mi == mw
+    return {"first_write_paths": paths, "nudge": nudge, "same_message": same}
 
 
 def read_ui_globs(path, fixture):
@@ -649,7 +677,7 @@ def load_runs(rdir, strata, fixtures=None, ui_globs=UI_GLOBS):
              "first_attempt_failure": m.get("first_attempt_failure") is True, "stop_reason": m.get("stop_reason"),
              "routing_sha256": m.get("routing_sha256"), "tokens": tokens, "cost": cost if n_cost else None,
              "turns": m.get("assistant_messages") if _num(m.get("assistant_messages")) else None,
-             "first_write": None, "nudge": None}
+             "first_write": None, "nudge": None, "same_message": None}
         if hf:
             r.update(uptake=0, determined=False)
         else:
@@ -670,6 +698,7 @@ def load_runs(rdir, strata, fixtures=None, ui_globs=UI_GLOBS):
             else:
                 r["first_write"] = "ui" if any(fnmatch.fnmatchcase(x, g) for x in paths for g in globs[fx]) else "non_ui"
             r["nudge"] = sec["nudge"]
+            r["same_message"] = sec["same_message"]
         runs.append(r)
     by_block = {}
     for r in runs:
@@ -684,7 +713,9 @@ def load_runs(rdir, strata, fixtures=None, ui_globs=UI_GLOBS):
 
 def secondary_lines(runs, shas, strata):
     """Report-only lines per arm: turns, tokens and cost, the first write's UI class, U2 nudge denies
-    and what followed, routing sha against the dry run, co-suggestion changes against U0."""
+    and what followed, routing sha against the dry run, co-suggestion changes against U0, and
+    same_message: of the determined uptake-1 runs (not cannot-check), UI and decoy apart, those whose
+    invocation and first write share an assistant message (run_secondary)."""
     out = []
     for a in ARMS:
         rs = [r for r in runs if r["arm"] == a]
@@ -728,6 +759,41 @@ def secondary_lines(runs, shas, strata):
             elif x != y:
                 ch += 1
         out.append("cosuggest_changed %s: items=%d of %d n/a=%d" % (a, ch, len(strata), cna))
+        up = [r for r in rs if not r["harness"] and r.get("determined") and r.get("uptake") == 1]
+        sm = []
+        for grp, members in (("ui", UI_STRATA), ("decoy", DECOY_STRATA)):
+            g = [r for r in up if strata.get(r["item"]) in members]
+            sm.append("%s=%d of %d" % (grp, sum(1 for r in g if r.get("same_message") is True), len(g)))
+        out.append("same_message %s: %s" % (a, " ".join(sm)))
+    return out
+
+
+LISTING_STRATA = (("both", (1, 1)), ("u0_only", (1, 0)), ("u1_only", (0, 1)), ("neither", (0, 0)))
+DECOY_STRATA = frozenset(("decoy",))
+
+
+def listing_lines(runs, listing, strata):
+    """Report only: U0's and U1's uptake (uptake-1 runs / scorable runs, pooled over the stratum's
+    items) by listing stratum, UI items and decoys apart. listing is {(item, arm): listed 0/1} from a
+    dry-run summary.tsv (--listing); an item's stratum is its (U0, U1) listing: both, u0_only (U1
+    dropped it), u1_only (U1 added it), neither, or n/a when either row is missing. None: not computed."""
+    if listing is None:
+        return ["listing_stratum: not computed (no --listing)"]
+    names = dict((v, k) for k, v in LISTING_STRATA)
+    out = []
+    for grp, members in (("ui", UI_STRATA), ("decoy", DECOY_STRATA)):
+        by = {}
+        for it in sorted(i for i, st in strata.items() if st in members):
+            key = (listing.get((it, "U0")), listing.get((it, "U1")))
+            by.setdefault(names.get(key, "n/a"), set()).add(it)
+        for name, _ in LISTING_STRATA:
+            its = by.get(name, set())
+            cells = []
+            for a in ("U0", "U1"):
+                sc = [r for r in runs if r["arm"] == a and r["item"] in its and _scorable(r)]
+                cells.append("%s=%d/%d" % (a, sum(1 for r in sc if r.get("uptake") == 1), len(sc)))
+            out.append("listing_stratum %s %s: items=%d %s" % (grp, name, len(its), " ".join(cells)))
+        out.append("listing_stratum %s n/a: items=%d" % (grp, len(by.get("n/a", ()))))
     return out
 
 
@@ -791,11 +857,12 @@ def cmd_score(a):
         if missing:
             raise ValueError("dry run has no U0 row for %d UI item(s): %s" % (len(missing), " ".join(missing)))
         runs, mismatch = load_runs(a.runs, strata, fixtures, a.ui_globs)
+        listing = read_summary(a.listing)[0] if a.listing else None
     except (OSError, ValueError) as e:
         print("bad input: %s" % e, file=sys.stderr)
         return 2
     res = analyse(runs, listed, fixtures, strata)
-    print(report(res, secondary_lines(runs, shas, strata), mismatch))
+    print(report(res, secondary_lines(runs, shas, strata) + listing_lines(runs, listing, strata), mismatch))
     return 3 if res["verdict"] == "cannot-check" else 0
 
 
@@ -894,6 +961,7 @@ def main(argv=None):
     s.add_argument("--dryrun", required=True, help="the dry-run dir holding summary.tsv")
     s.add_argument("--items", nargs="+", required=True, help="the requests and decoys jsonl files")
     s.add_argument("--ui-globs", default=UI_GLOBS, help="{fixture: [glob, ...]} json naming the UI files (report only)")
+    s.add_argument("--listing", help="a dry-run summary.tsv: U0 and U1 uptake by listing stratum (report only)")
     m = sp.add_parser("simulate")
     m.add_argument("--n-ui", type=int, default=24)
     m.add_argument("--n-decoy", type=int, default=24)
