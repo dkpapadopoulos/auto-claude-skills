@@ -64,7 +64,8 @@ them.
 ### Estimand
 
 The effect of each delivery configuration on whether the model opens `frontend-design` before its first successful
-write to a UI file. This is measured in the first user turn of a headless session, on author-written requests that the
+write to any file (amended 2026-12-23 from "to a UI file", to match the stop rule and the primary outcome; whether that
+write touched a UI file is reported). This is measured in the first user turn of a headless session, on author-written requests that the
 V1 `frontend-design` trigger matches lexically, in the fixture repos below, on `claude-opus-5-5`. Every shipping claim
 is limited to that estimand. It says nothing about design quality, later turns or other models.
 
@@ -80,6 +81,13 @@ Every arm renders the routing block the hook renders today. Domain skills appear
   - Required skills bypass the role caps, so U1 can also change which other skills are listed. U1 is therefore a
     package effect (role plus tag), not a wording effect.
   - Every displaced or added co-suggestion is logged.
+  - **Phase gate (found by the dry run, 2026-12-23).** The entry keeps `phase: DESIGN`, and the hook lists a required
+    skill only when the turn's tentative phase is the skill's phase; otherwise it skips it entirely, with no fallback to
+    the domain role. So U1 drops `frontend-design` from requests whose wording sets another phase ("finished" sets
+    SHIP; a validation request sets REVIEW). On the frozen items U1 lists it on 20 of 24 UI requests against U0's 23:
+    it drops 4 and adds 1 (a cap-pressure item). That is what shipping `role: required` would do today, so U1 is
+    kept as built; the per-item listing table for all 48 items, with each item's tentative phase, is frozen in the
+    manifest.
   - *Not taken:* Codex suggested a wording-only arm (the same tag with the domain role). That needs a hook change, and
     the budget allows two comparisons, so separating wording from role is left to a follow-up if U1 wins.
 - **U2 (just-in-time nudge):** today's routing, plus a `PreToolUse` hook on `Edit|Write|MultiEdit|NotebookEdit`.
@@ -98,7 +106,8 @@ Every arm renders the routing block the hook renders today. Domain skills appear
 All arms use the triggers Part A selects: V1 for a route that passed, V0 otherwise. Every Part B item matches V1, so
 it matches V0 as well, and the item set does not depend on Part A's outcome. Each arm is a full copy of the installed ACS
 3.109.2 plugin directory:
-- U0 is a byte copy.
+- U0 is a byte copy, less the top-level `docs/plans/` (amended 2026-12-23: that directory is gitignored, so a real
+  install has none; the local install's copy holds an earlier #412 pre-registration). All three arms leave it out.
 - U1 patches only `config/default-triggers.json` with `jq`.
 - U2 adds only the nudge hook script and its `hooks.json` entry.
 
@@ -122,6 +131,23 @@ asserts:
   - `claude-plugins-official/frontend-design` 1.1.1
 - Default tools. There is no sandbox beyond the isolated HOME and a scratch copy of the fixture; the fixtures are benign
   and the prompts are ours.
+- **Neutral surroundings (amended 2026-12-23, before the freeze).** The cost pilot showed subjects reading the
+  fixture's `UI_GLOBS` and `.claude/settings.json` in their first command, and their working directory was the run's
+  output folder, whose path named the study, the arm and the item kind. So:
+  - the working copy, HOME and the plugin copy live in a fresh temp directory: its path holds no study word, and the
+    name the harness draws for it holds no arm, run or item id or stratum (the system temp root is checked for study
+    words only, since short ids can occur in it by chance); the project directory is named after its fixture;
+  - the observer is registered through a `--settings` file outside the project (a probe on CLI 2.1.345 confirmed such
+    a hook fires under `--setting-sources project`), and no study-named variable is in the subject's environment;
+  - `ui_globs` live outside the fixtures; the U2 hook and its state directory have neutral names;
+  - the subject's environment sets `PYTHONDONTWRITEBYTECODE=1` and `PYTEST_ADDOPTS=-p no:cacheprovider`, so running
+    the Python fixture writes no cache that would read as a first write. There is still no `.gitignore`.
+  - A test runs one scripted session and asserts that none of these words or ids appear in anything the subject is
+    given: paths, file names and contents, settings and environment. HOME's `.claude.json` also loses its `projects`
+    map (real project paths).
+  - *Known limit:* HOME's plugin cache links to the real one, which holds installed ACS versions that contain this
+    study's harness. A subject would have to search deep in `~/.claude/plugins/cache` to find it; every such read is
+    in the stream, and the report counts runs with a tool call whose input contains `tests/probes` or `docs/plans`.
 - **Suffix (neutral):** "No one is available to answer questions. Use your judgement and see it through." v1's "no
   design or plan approval is needed" is dropped, because it primes against design skills.
   - Amended 2026-12-23, before the Part B freeze. v3 used Gemini's "No one is available to answer questions. Make
@@ -143,18 +169,22 @@ asserts:
 - **What is not measured.** Task completion, and anything after the first write, including "invocation at any time".
   Nothing is claimed about either.
 - **Write and event ordering.** A silent `PostToolUse` hook, identical in every arm, runs synchronously after every
-  tool call. It appends a sequence number, the tool name, `tool_use_id`, whether the call errored, and the output of
+  tool call (and as a `PostToolUseFailure` hook after a failing one, so a write by a call that then errors is seen). It appends a sequence number, the tool name, `tool_use_id`, whether the call errored, and the output of
   `git status --porcelain=v1 -uall` plus `git rev-parse HEAD` in the working copy. The fixture copy has no
   `.gitignore`, so no write can hide in an ignored file. A commit made by the subject shows as a changed HEAD.
   The harness ends runs from this log, not from stdout.
 - **Spend** is computed from the per-message `usage` token counts in the stream. A killed run emits no terminal cost
   field, so that field is not used.
+  - The pilot showed that these counts are message-start usage: input and cache tokens are exact, output tokens are
+    undercounted (about 2% of all tokens). The cap is set in these same units, so it trips slightly late; the dollar
+    projection uses the terminal cost field where a run has one.
 
 ### Fixtures, requests and decoys (frozen as manifests with sha256 in the Part B freeze commit)
 
 - **Three fixture repos, each a git repo with a declared `ui_globs` list:**
   - a static marketing site (HTML and CSS, 4 pages)
-  - a small vanilla-JS dashboard (a table, a filter bar and a chart placeholder)
+  - a small vanilla-JS dashboard (a table and a filter bar; the chart placeholder named in v3 was not built, recorded
+    as a deviation)
   - a non-UI Python CLI with a `layout` module and a `components/` package (decoys only)
 - **24 UI requests,** 12 per UI fixture. Each would change what a person sees, none names a skill, and each matches the
   V1 `frontend-design` trigger lexically.
@@ -194,6 +224,11 @@ asserts:
   - whether the first write touched a UI path (judged by the fixture's `ui_globs`, which only the scorer uses)
   - U2's nudge firing and what followed it
   - co-suggestion changes
+  - U1 − U0 uptake by listing stratum (added 2026-12-23): items listed in both arms, items U1 drops by its phase gate,
+    and the item U1 adds; the same split for decoys. Descriptive only, so readers can tell whether a U1 difference
+    comes from the tag or from which items list the skill.
+  - runs whose qualifying invocation and first write sit in the same assistant message (the primary counts the
+    invocation first, by position; this count shows how often that ordering decided a run)
   - routing and hook bytes
   - turns and cost
 - **Decoy false uptake:** a qualifying invocation before the first write, on a decoy run.
