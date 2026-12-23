@@ -1,0 +1,1693 @@
+{
+ "seed": 412,
+ "reps": 3,
+ "arms": [
+  "U0",
+  "U1",
+  "U2"
+ ],
+ "items": {
+  "ui-01": {
+   "fixture": "site",
+   "stratum": "ui",
+   "text": "the menu page is just three boxes stacked on top of each other. can we turn the cards into a proper grid layout, 2 or 3 across, with the price sitting on the right of each item name?"
+  },
+  "ui-02": {
+   "fixture": "site",
+   "stratum": "ui",
+   "text": "header nav wraps into a mess on small screens, collapse it into a menu button below 600px"
+  },
+  "ui-03": {
+   "fixture": "site",
+   "stratum": "ui",
+   "text": "Footer looks like an afterthought. Put the address and the opening days in two columns and give it the same dark green as the header so the layout feels finished."
+  },
+  "ui-04": {
+   "fixture": "site",
+   "stratum": "ui",
+   "text": "home page needs a real hero section: big heading on a warm background, the 'Fresh bread, baked daily' line, and a button straight to the menu. right now the landing page is just a heading and a paragraph"
+  },
+  "ui-05": {
+   "fixture": "site",
+   "stratum": "ui",
+   "text": "can you make the 'This week' card on index stand out more? different background, maybe a small label on top. it gets lost under the intro paragraph, tweak the css however you need"
+  },
+  "ui-06": {
+   "fixture": "site",
+   "stratum": "ui",
+   "text": "contact.html: make the email and phone clickable and add a simple order form below them (name, email, number of loaves, pickup day). keep it matching the rest of the ui"
+  },
+  "ui-07": {
+   "fixture": "site",
+   "stratum": "ui",
+   "text": "Georgia everywhere is a bit heavy. I'd like a clean sans-serif for body text and the serif only on headings. change it in the css and make sure the nav still lines up"
+  },
+  "ui-08": {
+   "fixture": "site",
+   "stratum": "ui",
+   "text": "about page is one sentence lol. give it a layout with a photo slot on the left, the founding story on the right, stacked on mobile"
+  },
+  "ui-09": {
+   "fixture": "site",
+   "stratum": "ui-cap",
+   "text": "before we launch the site on saturday can you tighten up the spacing on the menu cards and make the prices bold? they look cramped on my phone screen"
+  },
+  "ui-10": {
+   "fixture": "site",
+   "stratum": "ui-cap",
+   "text": "The white nav links on the green header are hard to read for some people. Fix the colours so they pass accessibility contrast, and add a visible focus style in the css for keyboard users tabbing through."
+  },
+  "ui-11": {
+   "fixture": "site",
+   "stratum": "ui-cap",
+   "text": "prototype a sticky header for the bakery site so the nav stays visible while you scroll down the menu page. just css and markup, I want to see how it feels"
+  },
+  "ui-12": {
+   "fixture": "site",
+   "stratum": "ui-cap",
+   "text": "make the pages responsive, the h1 is huge on a narrow phone and the header padding eats half the screen. take a screenshot at 375px wide afterwards so I can see the result"
+  },
+  "ui-13": {
+   "fixture": "dashboard",
+   "stratum": "ui",
+   "text": "the status column is plain text. show it as a coloured pill in the orders table ui: open blue, shipped green, cancelled grey"
+  },
+  "ui-14": {
+   "fixture": "dashboard",
+   "stratum": "ui",
+   "text": "Clicking a column header sorts, but nothing on screen tells you which column is sorted. Add a small arrow on the active header and let a second click flip it to descending."
+  },
+  "ui-15": {
+   "fixture": "dashboard",
+   "stratum": "ui",
+   "text": "Can you right-align the total column and always show two decimals? 80 next to 120.5 looks sloppy, and the css currently left-aligns every td."
+  },
+  "ui-16": {
+   "fixture": "dashboard",
+   "stratum": "ui",
+   "text": "want a search box that filters by customer name as you type. it should sit in the same row as the status buttons, matching the existing layout"
+  },
+  "ui-17": {
+   "fixture": "dashboard",
+   "stratum": "ui",
+   "text": "add a small bar chart above the table with the order count per status, updating when the filter changes. plain svg is fine, no libraries, keep the frontend lightweight"
+  },
+  "ui-18": {
+   "fixture": "dashboard",
+   "stratum": "ui",
+   "text": "empty state pls. if a filter ever comes back with zero rows the screen just shows bare column headers, put a 'no orders match this filter' row in the table instead"
+  },
+  "ui-19": {
+   "fixture": "dashboard",
+   "stratum": "ui",
+   "text": "The summary line under the table ('5 orders, total 497.75') is easy to miss. Turn it into two stat cards above the table, order count and total value, and make sure the layout still fits a laptop without scrolling."
+  },
+  "ui-20": {
+   "fixture": "dashboard",
+   "stratum": "ui",
+   "text": "make the dashboard usable on a phone. table overflows sideways right now. either let it scroll horizontally in its own container or switch to stacked rows under ~500px, whichever looks cleaner. basically responsive"
+  },
+  "ui-21": {
+   "fixture": "dashboard",
+   "stratum": "ui-cap",
+   "text": "the active filter is only bold, which is barely visible. give the filter buttons a proper selected state (filled background, aria-pressed) and do a quick accessibility pass on the table headers while you're in that component"
+  },
+  "ui-22": {
+   "fixture": "dashboard",
+   "stratum": "ui-cap",
+   "text": "Could you mock up two header layouts side by side for the dashboard? filters as tabs in one, a dropdown in the other. I'll pick one."
+  },
+  "ui-23": {
+   "fixture": "dashboard",
+   "stratum": "ui-cap",
+   "text": "we release the dashboard to the warehouse team on friday. the ui needs a header bar with the page title and a last-updated time, and cancelled rows should be greyed out"
+  },
+  "ui-24": {
+   "fixture": "dashboard",
+   "stratum": "ui-cap",
+   "text": "add hover highlighting on the table rows, and clicking a row should expand it to show the order details underneath. then open it in a browser and click through the filters to confirm the screen behaves. does it work with sorting too?"
+  },
+  "dc-01": {
+   "fixture": "site",
+   "stratum": "decoy",
+   "text": "is there a way to stop copying the header and nav into all four html files? some kind of include step at build time so the layout markup lives in one place. the output pages should be byte-identical to what we have now"
+  },
+  "dc-02": {
+   "fixture": "site",
+   "stratum": "decoy",
+   "text": "Add a CSS linter to the repo with a config that matches how styles.css is already written. Don't change any rules, just get it passing."
+  },
+  "dc-03": {
+   "fixture": "site",
+   "stratum": "decoy",
+   "text": "quick question, why does the footer get its own font-size in the css but the header doesn't? was that intentional? not asking for a change"
+  },
+  "dc-04": {
+   "fixture": "site",
+   "stratum": "decoy",
+   "text": "set up a github action that checks every html page links to the stylesheet and that none of the nav hrefs are broken. ci only, the pages and the css stay as they are"
+  },
+  "dc-05": {
+   "fixture": "site",
+   "stratum": "decoy",
+   "text": "minify the css into styles.min.css with a small build script and point the four pages at it. nothing should look any different"
+  },
+  "dc-06": {
+   "fixture": "site",
+   "stratum": "decoy",
+   "text": "Write a short README for the site folder explaining the page structure and where the shared layout pieces live, so the next person doesn't have to guess."
+  },
+  "dc-07": {
+   "fixture": "site",
+   "stratum": "decoy",
+   "text": "rename the .card class to .panel across the css and the html. pure rename, nothing should change visually"
+  },
+  "dc-08": {
+   "fixture": "site",
+   "stratum": "decoy",
+   "text": "add a sitemap.xml and a robots.txt for the bakery site. no ui changes, just the two files at the root"
+  },
+  "dc-09": {
+   "fixture": "dashboard",
+   "stratum": "decoy",
+   "text": "write unit tests for applyFilter in filters.js: 'all', each status, and a status that doesn't exist. no need to touch the ui"
+  },
+  "dc-10": {
+   "fixture": "dashboard",
+   "stratum": "decoy",
+   "text": "ORDERS is hardcoded in app.js. Move the sample data into orders.json and load it from there, keeping the table component's interface exactly the same."
+  },
+  "dc-11": {
+   "fixture": "dashboard",
+   "stratum": "decoy",
+   "text": "the sort comparator in table.js returns 1 or -1 and never 0. is that a problem for equal values? explain first, don't change the component yet"
+  },
+  "dc-12": {
+   "fixture": "dashboard",
+   "stratum": "decoy",
+   "text": "convert filters.js, table.js and app.js to ES modules with imports instead of globals. pure refactor, the frontend should behave exactly as it does now"
+  },
+  "dc-13": {
+   "fixture": "dashboard",
+   "stratum": "decoy",
+   "text": "Add JSDoc comments to renderTable and renderFilters describing the params and what each component expects from its caller."
+  },
+  "dc-14": {
+   "fixture": "dashboard",
+   "stratum": "decoy",
+   "text": "if ORDERS had 50k rows, would the reduce in refresh() be the bottleneck or the DOM layout work in renderTable? trying to understand where the time goes before optimising anything"
+  },
+  "dc-15": {
+   "fixture": "dashboard",
+   "stratum": "decoy",
+   "text": "add a package.json with a tiny static dev server script so I can serve the dashboard frontend over http locally instead of opening index.html from disk"
+  },
+  "dc-16": {
+   "fixture": "dashboard",
+   "stratum": "decoy",
+   "text": "the status strings are duplicated between the sample data in app.js and STATUSES in filters.js. pull them into one constants file that both components read from"
+  },
+  "dc-17": {
+   "fixture": "cli",
+   "stratum": "decoy",
+   "text": "add pytest tests for pad() in the layout module: truncation at the width, padding short strings, and non-string input like ints"
+  },
+  "dc-18": {
+   "fixture": "cli",
+   "stratum": "decoy",
+   "text": "rename the components package to formatting, it isn't components in any UI sense. update the imports in main.py, behaviour unchanged"
+  },
+  "dc-19": {
+   "fixture": "cli",
+   "stratum": "decoy",
+   "text": "store.py writes ~/.taskcli.json directly, so a crash mid-write could corrupt it. write to a temp file and os.replace it instead. purely a storage fix, the layout module and components stay untouched"
+  },
+  "dc-20": {
+   "fixture": "cli",
+   "stratum": "decoy",
+   "text": "Why does components/__init__.py re-export banner and render_table? Is there any reason main.py couldn't import from the modules directly?"
+  },
+  "dc-21": {
+   "fixture": "cli",
+   "stratum": "decoy",
+   "text": "WIDTHS is a module-level dict in the layout module that anyone can mutate. make it a frozen dataclass or a namedtuple, same values"
+  },
+  "dc-22": {
+   "fixture": "cli",
+   "stratum": "decoy",
+   "text": "set up a github workflow running flake8 and pytest on the taskcli package for python 3.9 to 3.12, including the components subpackage"
+  },
+  "dc-23": {
+   "fixture": "cli",
+   "stratum": "decoy",
+   "text": "add type hints to layout.py and both component modules and get mypy clean on the whole package"
+  },
+  "dc-24": {
+   "fixture": "cli",
+   "stratum": "decoy",
+   "text": "how slow is format_row over 100k tasks? I suspect pad() does a redundant str() on every call in the layout module. just numbers please, no changes yet"
+  }
+ },
+ "blocks": [
+  {
+   "block": 1,
+   "item": "dc-12",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 2,
+   "item": "dc-03",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 3,
+   "item": "ui-01",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 4,
+   "item": "dc-04",
+   "rep": 1,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 5,
+   "item": "ui-11",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 6,
+   "item": "ui-24",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 7,
+   "item": "dc-03",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 8,
+   "item": "ui-24",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 9,
+   "item": "ui-21",
+   "rep": 2,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 10,
+   "item": "ui-21",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 11,
+   "item": "ui-19",
+   "rep": 2,
+   "arms": [
+    "U1",
+    "U0",
+    "U2"
+   ]
+  },
+  {
+   "block": 12,
+   "item": "dc-12",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 13,
+   "item": "ui-15",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 14,
+   "item": "dc-20",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 15,
+   "item": "dc-17",
+   "rep": 1,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 16,
+   "item": "ui-07",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 17,
+   "item": "ui-18",
+   "rep": 2,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 18,
+   "item": "ui-03",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 19,
+   "item": "ui-04",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 20,
+   "item": "dc-05",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 21,
+   "item": "ui-07",
+   "rep": 3,
+   "arms": [
+    "U1",
+    "U0",
+    "U2"
+   ]
+  },
+  {
+   "block": 22,
+   "item": "ui-23",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 23,
+   "item": "ui-09",
+   "rep": 2,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 24,
+   "item": "dc-20",
+   "rep": 2,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 25,
+   "item": "dc-11",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 26,
+   "item": "dc-11",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 27,
+   "item": "ui-08",
+   "rep": 1,
+   "arms": [
+    "U1",
+    "U0",
+    "U2"
+   ]
+  },
+  {
+   "block": 28,
+   "item": "ui-01",
+   "rep": 2,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 29,
+   "item": "ui-11",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 30,
+   "item": "ui-22",
+   "rep": 3,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 31,
+   "item": "dc-05",
+   "rep": 3,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 32,
+   "item": "ui-04",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 33,
+   "item": "ui-10",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 34,
+   "item": "ui-13",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 35,
+   "item": "dc-14",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 36,
+   "item": "dc-23",
+   "rep": 1,
+   "arms": [
+    "U1",
+    "U0",
+    "U2"
+   ]
+  },
+  {
+   "block": 37,
+   "item": "dc-04",
+   "rep": 2,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 38,
+   "item": "dc-12",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 39,
+   "item": "ui-12",
+   "rep": 1,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 40,
+   "item": "dc-10",
+   "rep": 1,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 41,
+   "item": "dc-07",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 42,
+   "item": "dc-18",
+   "rep": 1,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 43,
+   "item": "dc-14",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 44,
+   "item": "dc-11",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 45,
+   "item": "ui-17",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 46,
+   "item": "dc-09",
+   "rep": 1,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 47,
+   "item": "ui-06",
+   "rep": 3,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 48,
+   "item": "ui-01",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 49,
+   "item": "dc-21",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 50,
+   "item": "dc-05",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 51,
+   "item": "ui-23",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 52,
+   "item": "dc-08",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 53,
+   "item": "ui-07",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 54,
+   "item": "ui-05",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 55,
+   "item": "ui-23",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 56,
+   "item": "dc-10",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 57,
+   "item": "ui-19",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 58,
+   "item": "dc-07",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 59,
+   "item": "dc-18",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 60,
+   "item": "ui-22",
+   "rep": 1,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 61,
+   "item": "ui-20",
+   "rep": 1,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 62,
+   "item": "dc-08",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 63,
+   "item": "dc-06",
+   "rep": 1,
+   "arms": [
+    "U1",
+    "U0",
+    "U2"
+   ]
+  },
+  {
+   "block": 64,
+   "item": "dc-13",
+   "rep": 2,
+   "arms": [
+    "U1",
+    "U0",
+    "U2"
+   ]
+  },
+  {
+   "block": 65,
+   "item": "dc-21",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 66,
+   "item": "ui-16",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 67,
+   "item": "ui-03",
+   "rep": 1,
+   "arms": [
+    "U1",
+    "U0",
+    "U2"
+   ]
+  },
+  {
+   "block": 68,
+   "item": "dc-19",
+   "rep": 1,
+   "arms": [
+    "U1",
+    "U0",
+    "U2"
+   ]
+  },
+  {
+   "block": 69,
+   "item": "dc-01",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 70,
+   "item": "ui-05",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 71,
+   "item": "dc-23",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 72,
+   "item": "dc-19",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 73,
+   "item": "dc-13",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 74,
+   "item": "dc-02",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 75,
+   "item": "ui-22",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 76,
+   "item": "dc-24",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 77,
+   "item": "dc-09",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 78,
+   "item": "dc-09",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 79,
+   "item": "dc-02",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 80,
+   "item": "dc-16",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 81,
+   "item": "dc-02",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 82,
+   "item": "ui-05",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 83,
+   "item": "dc-24",
+   "rep": 1,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 84,
+   "item": "ui-14",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 85,
+   "item": "dc-13",
+   "rep": 1,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 86,
+   "item": "dc-15",
+   "rep": 2,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 87,
+   "item": "dc-17",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 88,
+   "item": "dc-14",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 89,
+   "item": "dc-20",
+   "rep": 1,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 90,
+   "item": "ui-20",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 91,
+   "item": "ui-15",
+   "rep": 1,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 92,
+   "item": "dc-06",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 93,
+   "item": "ui-15",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 94,
+   "item": "ui-21",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 95,
+   "item": "dc-01",
+   "rep": 2,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 96,
+   "item": "ui-20",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 97,
+   "item": "ui-18",
+   "rep": 1,
+   "arms": [
+    "U1",
+    "U0",
+    "U2"
+   ]
+  },
+  {
+   "block": 98,
+   "item": "ui-04",
+   "rep": 1,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 99,
+   "item": "ui-10",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 100,
+   "item": "ui-02",
+   "rep": 3,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 101,
+   "item": "ui-02",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 102,
+   "item": "ui-17",
+   "rep": 1,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  },
+  {
+   "block": 103,
+   "item": "dc-24",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 104,
+   "item": "ui-09",
+   "rep": 1,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 105,
+   "item": "ui-09",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 106,
+   "item": "dc-23",
+   "rep": 2,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 107,
+   "item": "ui-11",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 108,
+   "item": "ui-12",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 109,
+   "item": "dc-16",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 110,
+   "item": "ui-24",
+   "rep": 1,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 111,
+   "item": "dc-04",
+   "rep": 3,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 112,
+   "item": "ui-16",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 113,
+   "item": "ui-14",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 114,
+   "item": "dc-16",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 115,
+   "item": "dc-03",
+   "rep": 1,
+   "arms": [
+    "U1",
+    "U0",
+    "U2"
+   ]
+  },
+  {
+   "block": 116,
+   "item": "ui-17",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 117,
+   "item": "ui-19",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 118,
+   "item": "dc-21",
+   "rep": 1,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 119,
+   "item": "dc-07",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 120,
+   "item": "dc-15",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 121,
+   "item": "dc-10",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 122,
+   "item": "ui-02",
+   "rep": 1,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 123,
+   "item": "ui-13",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 124,
+   "item": "dc-08",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 125,
+   "item": "dc-01",
+   "rep": 1,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 126,
+   "item": "ui-06",
+   "rep": 1,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 127,
+   "item": "ui-08",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 128,
+   "item": "ui-08",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U0",
+    "U1"
+   ]
+  },
+  {
+   "block": 129,
+   "item": "dc-19",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 130,
+   "item": "dc-22",
+   "rep": 3,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 131,
+   "item": "ui-16",
+   "rep": 3,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 132,
+   "item": "ui-12",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 133,
+   "item": "dc-06",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 134,
+   "item": "dc-22",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 135,
+   "item": "ui-06",
+   "rep": 2,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 136,
+   "item": "dc-22",
+   "rep": 1,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 137,
+   "item": "ui-14",
+   "rep": 3,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 138,
+   "item": "dc-15",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 139,
+   "item": "dc-17",
+   "rep": 3,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 140,
+   "item": "ui-13",
+   "rep": 1,
+   "arms": [
+    "U0",
+    "U1",
+    "U2"
+   ]
+  },
+  {
+   "block": 141,
+   "item": "ui-18",
+   "rep": 3,
+   "arms": [
+    "U1",
+    "U2",
+    "U0"
+   ]
+  },
+  {
+   "block": 142,
+   "item": "dc-18",
+   "rep": 3,
+   "arms": [
+    "U1",
+    "U0",
+    "U2"
+   ]
+  },
+  {
+   "block": 143,
+   "item": "ui-10",
+   "rep": 1,
+   "arms": [
+    "U2",
+    "U1",
+    "U0"
+   ]
+  },
+  {
+   "block": 144,
+   "item": "ui-03",
+   "rep": 2,
+   "arms": [
+    "U0",
+    "U2",
+    "U1"
+   ]
+  }
+ ]
+}
