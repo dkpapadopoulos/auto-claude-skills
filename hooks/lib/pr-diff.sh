@@ -171,9 +171,12 @@ pr_changed_files() {
     # caller's, and a cancel kills its sleep too, via the TERM trap (killing
     # only the subshell left the sleep running the full timeout; measured: 10 s
     # added to every `gh pr merge` at the push gate). bash 3.2's `wait` returns
-    # when a trapped signal arrives, so the trap runs at once.
+    # when a trapped signal arrives, so the trap runs at once. The trap kills
+    # `jobs -p`, not `$_sleep_pid`: a TERM landing between the fork and that
+    # assignment would otherwise kill nothing (review: 1-2% of calls under heavy
+    # load), and never `$!`, which in this subshell can still name gh.
     (
-        trap 'kill "${_sleep_pid}" 2>/dev/null; exit 0' TERM
+        trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM
         sleep "${_timeout}" &
         _sleep_pid=$!
         wait "${_sleep_pid}" && kill "${_gh_pid}" 2>/dev/null
