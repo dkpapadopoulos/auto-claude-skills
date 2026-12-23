@@ -164,9 +164,23 @@ pr_changed_files() {
     _gh_pid=$!
 
     # Watchdog: after _timeout seconds, kill the gh process if it's still
-    # running. Cancelled below once the primary wait returns, so it never
-    # outlives this function on the (common) fast path.
-    ( sleep "${_timeout}"; kill "${_gh_pid}" 2>/dev/null ) &
+    # running. Cancelled below once the primary wait returns. Two things keep
+    # the cancel from leaving a process behind that holds the CALLER's stdout,
+    # which a capturing caller (the guard's $( ), and Claude Code reading the
+    # hook to EOF) waits on: the watchdog's own fds are detached from the
+    # caller's, and a cancel kills its sleep too, via the TERM trap (killing
+    # only the subshell left the sleep running the full timeout; measured: 10 s
+    # added to every `gh pr merge` at the push gate). bash 3.2's `wait` returns
+    # when a trapped signal arrives, so the trap runs at once. The trap kills
+    # `jobs -p`, not `$_sleep_pid`: a TERM landing between the fork and that
+    # assignment would otherwise kill nothing (review: 1-2% of calls under heavy
+    # load), and never `$!`, which in this subshell can still name gh.
+    (
+        trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM
+        sleep "${_timeout}" &
+        _sleep_pid=$!
+        wait "${_sleep_pid}" && kill "${_gh_pid}" 2>/dev/null
+    ) </dev/null >/dev/null 2>&1 &
     _watchdog_pid=$!
 
     wait "${_gh_pid}" 2>/dev/null

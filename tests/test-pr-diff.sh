@@ -163,6 +163,53 @@ assert_equals "slow gh is cut off promptly, not left to hang" "1" \
     "$( [ "${_elapsed}" -le 3 ] && echo 1 || echo 0 )"
 rm -rf "${_STUB_SLOW}"
 
+# --- a FAST gh returns at once, even when the caller captures the output ------
+# The guard calls this inside $( ), and Claude Code reads the hook's stdout to
+# EOF, so any process left holding stdout delays the caller until it exits.
+# The watchdog's `sleep` used to be that process: killing the watchdog subshell
+# left its sleep child running with the caller's stdout, so every capture waited
+# the full timeout (measured: 10 s per `gh pr merge` at the push gate; eight
+# cells of tests/test-push-gate-implement-leg.sh took ~11 s each). Measured with
+# the capture, not with a redirect to a file, because only the capture waits.
+_STUB_FAST="$(mktemp -d /tmp/prdiff-fast-XXXXXX)"
+printf '#!/bin/bash\nprintf "src/app.py\\n"\n' > "${_STUB_FAST}/gh"
+chmod +x "${_STUB_FAST}/gh"
+SECONDS=0
+_out="$(PATH="${_STUB_FAST}:$PATH" PR_DIFF_GH_TIMEOUT=6 pr_changed_files 7 "$PWD")"
+_elapsed="${SECONDS}"
+assert_equals "fast gh: its output is returned" "src/app.py" "${_out}"
+assert_equals "fast gh: a capturing caller gets it well before the timeout (took ${_elapsed}s of 6)" "1" \
+    "$( [ "${_elapsed}" -le 2 ] && echo 1 || echo 0 )"
+# Either half of the fix (the watchdog's fds detached, its sleep killed on cancel)
+# ends that wait on its own, so the cell above pins neither. This one pins the
+# second half: a cancelled watchdog leaves no sleep running. The timeout is an
+# unusual number so a foreign `sleep` is unlikely to match, and the count is
+# taken before and after so one that does match cancels out. The output goes to
+# a FILE, never a capture: under the defect a capture waits the whole timeout,
+# which here would hang the suite for over an hour instead of failing a cell.
+_T=4713
+_n_sleep() { pgrep -f "^sleep ${_T}\$" 2>/dev/null | wc -l | tr -d ' '; }
+# Positive control: the counter must SEE such a sleep, or the cell below passes
+# with both counts 0 (no pgrep, or a process title it does not match).
+_ctl_before="$(_n_sleep)"
+sleep "${_T}" &
+_ctl_pid=$!
+_ctl_after="$(_n_sleep)"
+kill "${_ctl_pid}" 2>/dev/null; wait "${_ctl_pid}" 2>/dev/null
+assert_equals "control: the sleep counter sees one more sleep ${_T}" "$((_ctl_before + 1))" "${_ctl_after}"
+_before="$(_n_sleep)"
+PATH="${_STUB_FAST}:$PATH" PR_DIFF_GH_TIMEOUT=${_T} pr_changed_files 7 "$PWD" > "${_STUB_FAST}/out.txt"
+_after="$(_n_sleep)"
+assert_equals "fast gh: the cancelled watchdog leaves no sleep behind" "${_before}" "${_after}"
+pkill -f "^sleep ${_T}\$" 2>/dev/null || true
+rm -rf "${_STUB_FAST}"
+
+# The other half, the watchdog's fds detached from the caller's, matters only in
+# windows too narrow to hit on purpose, so it is pinned statically: the watchdog
+# subshell's closing line must redirect all three fds.
+assert_equals "the watchdog subshell is started with stdin, stdout and stderr detached" "1" \
+    "$(grep -c '^    ) </dev/null >/dev/null 2>&1 &$' "${PROJECT_ROOT}/hooks/lib/pr-diff.sh")"
+
 rm -rf "${_STUB}" "${_EMPTY}"
 print_summary
 exit $?
