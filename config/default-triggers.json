@@ -393,8 +393,7 @@
       "phase": "REVIEW",
       "required_when": "PR touches 3+ files, crosses module boundaries, or includes security-sensitive changes",
       "triggers": [
-        "(team.review|multi.*(perspective|reviewer|agent).*(review|check)|thorough.*review|comprehensive.*review|full.*review)",
-        "((^|[^a-z])review|pull.?request|code.?review|check.*(code|changes|diff)|code.?quality|(^|[^a-z])pr($|[^a-z]))"
+        "(team.review|multi.*(perspective|reviewer|agent).*(review|check)|thorough.*review|comprehensive.*review|full.*review|review.*specialist|specialist.*review)"
       ],
       "keywords": [],
       "trigger_mode": "regex",
