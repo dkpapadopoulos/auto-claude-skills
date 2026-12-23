@@ -90,7 +90,12 @@ _JSON="$(printf '%s' "$BLOCK" | jq -Rs .)" || exit 0
 printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":%s}}\n' \
     "$_JSON"
 
-# Telemetry: same log the auto-compact drift was detected in.
-printf '%s event=post_compact_prompt trigger=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${_TRIGGER:-unknown}" \
+# Telemetry: same log the auto-compact drift was detected in. path= names this
+# session's transcript, so scripts/compaction-pairing.sh closes THIS session's
+# compaction rather than guessing the oldest open one; cc= as in
+# pre-compact-hook.sh (lib loaded inside the subshell, away from the ERR trap).
+_CC_VER="$( { . "${PLUGIN_ROOT}/hooks/lib/credited-skills.sh" && acs_cc_version; } 2>/dev/null )" || _CC_VER=""
+printf '%s event=post_compact_prompt trigger=%s%s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${_TRIGGER:-unknown}" \
+    "${TRANSCRIPT_PATH:+ path=${TRANSCRIPT_PATH}}" "${_CC_VER:+ cc=${_CC_VER}}" \
     >> "${HOME}/.claude/.compact-events.log" 2>/dev/null || true
 exit 0

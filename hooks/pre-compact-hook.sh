@@ -17,25 +17,45 @@ set -o pipefail
 INPUT="$(cat)" || INPUT=""
 TRANSCRIPT_PATH=""
 TRIGGER="unknown"
+AGENT_ID=""
 if command -v jq >/dev/null 2>&1; then
-    # Single jq fork: join transcript_path + trigger on \x1f, split in bash.
-    _JQ_OUT="$(printf '%s' "$INPUT" | jq -r '[.transcript_path // "", .trigger // "unknown"] | join("\u001f")' 2>/dev/null)" || _JQ_OUT=""
+    # Single jq fork: join transcript_path, trigger and agent_id on \x1f, split in bash.
+    _JQ_OUT="$(printf '%s' "$INPUT" | jq -r '[.transcript_path // "", .trigger // "unknown", (.agent_id // "" | tostring)] | join("\u001f")' 2>/dev/null)" || _JQ_OUT=""
     if [ -n "$_JQ_OUT" ]; then
         TRANSCRIPT_PATH="${_JQ_OUT%%$'\x1f'*}"
-        TRIGGER="${_JQ_OUT#*$'\x1f'}"
+        _JQ_REST="${_JQ_OUT#*$'\x1f'}"
+        TRIGGER="${_JQ_REST%%$'\x1f'*}"
+        AGENT_ID="${_JQ_REST#*$'\x1f'}"
+        [ "$AGENT_ID" = "$_JQ_REST" ] && AGENT_ID=""
     fi
 fi
+# Only a plain id is logged: anything else would break the space-separated line.
+case "$AGENT_ID" in *[!A-Za-z0-9_-]*) AGENT_ID="" ;; esac
 
-# --- Log compaction event (for future adaptive calibration) ---
+_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+
+# --- Log compaction event (read by scripts/compaction-pairing.sh) ---
+# cc=<x.y.z> is the Claude Code version from acs_cc_version, the one parser of
+# AI_AGENT, so the pairing report can split recoveries by version. Loaded in a
+# subshell so a lib that fails while loading cannot touch this hook; omitted,
+# never written empty, when the version or the lib is unavailable. Same form in
+# compact-recovery-hook.sh and compact-recovery-prompt-hook.sh.
+# agent=<id> is the payload's agent_id, present when the hook fired inside a
+# subagent. Recorded because in 2026-12 21 PreCompact events were followed by no
+# compact_boundary in any transcript, and each still armed the marker of the
+# session its transcript_path named, so the carrier injected a recovery into a
+# session that had not compacted; whether those events came from subagents is
+# the open question this field answers.
 LOG_FILE="$HOME/.claude/.compact-events.log"
 if [ -n "$TRANSCRIPT_PATH" ] && [ -f "$TRANSCRIPT_PATH" ]; then
     FILE_SIZE=$(stat -f%z "$TRANSCRIPT_PATH" 2>/dev/null || stat -c%s "$TRANSCRIPT_PATH" 2>/dev/null || echo "unknown")
-    printf '%s trigger=%s size_bytes=%s path=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TRIGGER" "$FILE_SIZE" "$TRANSCRIPT_PATH" >> "$LOG_FILE" 2>/dev/null
+    _CC_VER="$( { . "${_PLUGIN_ROOT}/hooks/lib/credited-skills.sh" && acs_cc_version; } 2>/dev/null )" || _CC_VER=""
+    printf '%s trigger=%s size_bytes=%s path=%s%s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TRIGGER" "$FILE_SIZE" "$TRANSCRIPT_PATH" \
+        "${AGENT_ID:+ agent=${AGENT_ID}}" "${_CC_VER:+ cc=${_CC_VER}}" >> "$LOG_FILE" 2>/dev/null
 fi
 
 # --- Arm the post-compaction recovery marker (prompt-carrier) ---
 # Payload-first token resolution (issue #51); singleton fallback.
-_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 _SESSION_TOKEN=""
 # Payload-first (issue #51): derive the token from THIS payload's own
 # transcript_path. The shared singleton (~/.claude/.skill-session-token) has

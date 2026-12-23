@@ -6,7 +6,12 @@
 # per compaction), hooks/compact-recovery-hook.sh (`<ts> event=post_compact ...
 # path=<jsonl>`, the SessionStart(compact) recovery) and
 # hooks/compact-recovery-prompt-hook.sh (`<ts> event=post_compact_prompt
-# trigger=...`, the prompt-carrier recovery, which carries no path).
+# trigger=...`, the prompt-carrier recovery).
+#
+# Since 2026-12 each writer appends `cc=<x.y.z>`, the Claude Code version, when it
+# can read one; the SessionStart line adds `marker=1|0` (whether it consumed the
+# pending marker); and the carrier line adds `path=<jsonl>`. Lines without them
+# (older plugin versions) are still read: see Pairing and "By version" below.
 #
 # Why it exists: the prompt carrier was added on the premise that auto
 # compaction had stopped emitting SessionStart(compact). The log says the event
@@ -24,9 +29,24 @@
 # therefore three consecutive months with carrier=0 AND exit 0 with zero
 # pending.
 #
+# carrier= ALSO counts recoveries after no compaction at all, and in 2026-12 that
+# was most of it (measured 2026-12-23 against the transcripts): of 121 PreCompact
+# lines, the 100 followed by a `compact_boundary` record in their transcript
+# within 30 minutes ALL got a SessionStart recovery, across five Claude Code
+# versions (2.1.326 to 2.1.345); the other 21 have no boundary in any transcript
+# under ~/.claude/projects, and 13 of them got no SessionStart (SessionStart
+# rightly does not fire when nothing compacted), so the carrier consumed their
+# marker at the next prompt. So December's carrier=24 measures PreCompact events
+# that did not finish a compaction, not SessionStart misses. Where they come from
+# is open; the agent= field on the PreCompact line (the payload's agent_id) is
+# there to test the subagent explanation.
+#
 # Pairing: a compaction is OPEN until a recovery for its session arrives. A
-# SessionStart recovery names its session and closes that one; a carrier
-# recovery names none and closes the OLDEST open compaction: every SessionStart
+# SessionStart recovery names its session and closes that one. A carrier line
+# with a path does the same; if its session has nothing open it is listed as
+# STRAY-CARRIER, closes nothing, and still counts in carrier= (the carrier did
+# recover something, so dropping it would bias the count toward retirement).
+# A legacy carrier line, with no path, closes the OLDEST open compaction: every SessionStart
 # recovery in the log lands within ~2 minutes of its compaction, while the
 # carrier fires at the next prompt, often much later, so when two sessions are
 # open the older one is the one whose SessionStart is overdue and the newer
@@ -37,6 +57,13 @@
 # (a blank line excepted) is UNRECOGNISED and listed: dropping it silently
 # would under-count compactions, and pre-compact-hook.sh writes trigger=unknown
 # when a payload carries no trigger.
+#
+# By version: after the monthly rows, one `version <x.y.z>:` row per cc= value
+# with the same four counts, each line counted under its OWN cc= (a session's
+# recovery can run on a newer version than its compaction after a restart).
+# Lines with no cc= are counted under `version unstamped:`, printed only when
+# there are some. The retirement rule reads the monthly rows; these rows say
+# whether a change in them follows a Claude Code version.
 #
 # Exit codes, like scripts/assert-suite-complete.sh: never two states.
 #   0  every compaction paired and every line recognised
@@ -65,32 +92,48 @@ function field(line, key,   n, i, parts) {
     for (i = 1; i <= n; i++) if (index(parts[i], key "=") == 1) return substr(parts[i], length(key) + 2)
     return ""
 }
+function ver(line,   v) {
+    v = field(line, "cc")
+    if (v == "") { v = "unstamped"; nunst++ }
+    if (!(v in vseen)) { vseen[v] = 1; vorder[++nv] = v }
+    return v
+}
 NF == 0 { next }
 {
     ts = $1
     ev = field($0, "event"); tr = field($0, "trigger"); p = field($0, "path")
     if (ev == "post_compact") {
         m = month(ts); if (!(m in seen)) { seen[m] = 1; order[++nm] = m }
+        v = ver($0)
         if (p != "" && (p in open)) {
-            ss[m]++
+            ss[m]++; vss[v]++
             delete open[p]; delete open_ts[p]; delete open_tr[p]
         } else {
             # a recovery for a session with no open compaction: the pre-compact hook did
             # not log, or the two hooks saw different paths. Listed, kept out of
             # sessionstart= so sessionstart + carrier never exceeds the compactions.
-            stray[++nstray] = ts " (" (p == "" ? "no-path" : p) ")"
+            mk = field($0, "marker")
+            stray[++nstray] = ts " (" (p == "" ? "no-path" : p) (mk == "" ? "" : ", marker=" mk) ")"
         }
     } else if (ev == "post_compact_prompt") {
         m = month(ts); if (!(m in seen)) { seen[m] = 1; order[++nm] = m }
-        carrier[m]++
-        # closes the OLDEST open compaction, whichever session (see header)
-        best = ""; bts = ""
-        for (k in open) if (bts == "" || open_ts[k] < bts) { bts = open_ts[k]; best = k }
-        if (best != "") { delete open[best]; delete open_ts[best]; delete open_tr[best] }
+        v = ver($0)
+        carrier[m]++; vcarrier[v]++
+        if (p != "") {
+            # names its session: closes that one or, with nothing open there, no one
+            if (p in open) { delete open[p]; delete open_ts[p]; delete open_tr[p] }
+            else strayc[++nstrayc] = ts " (" p ")"
+        } else {
+            # legacy line: closes the OLDEST open compaction, whichever session (see header)
+            best = ""; bts = ""
+            for (k in open) if (bts == "" || open_ts[k] < bts) { bts = open_ts[k]; best = k }
+            if (best != "") { delete open[best]; delete open_ts[best]; delete open_tr[best] }
+        }
     } else if (ev == "" && (tr == "auto" || tr == "manual")) {
         m = month(ts); if (!(m in seen)) { seen[m] = 1; order[++nm] = m }
+        v = ver($0)
         total++
-        if (tr == "auto") auto[m]++; else manual[m]++
+        if (tr == "auto") { auto[m]++; vauto[v]++ } else { manual[m]++; vmanual[v]++ }
         if (p == "") p = "(no-path)"
         if (p in open) unpaired[++nu] = open_ts[p] " (" open_tr[p] ", " p ")"
         open[p] = 1; open_ts[p] = ts; open_tr[p] = tr
@@ -107,9 +150,19 @@ END {
         m = order[i]
         printf "%s: auto=%d manual=%d sessionstart=%d carrier=%d\n", m, auto[m]+0, manual[m]+0, ss[m]+0, carrier[m]+0
     }
+    # first-seen order; "unstamped" last, and only when some line had no cc=
+    for (i = 1; i <= nv; i++) {
+        v = vorder[i]; if (v == "unstamped") continue
+        printf "version %s: auto=%d manual=%d sessionstart=%d carrier=%d\n", v, vauto[v]+0, vmanual[v]+0, vss[v]+0, vcarrier[v]+0
+    }
+    if (nunst > 0) {
+        v = "unstamped"
+        printf "version %s: auto=%d manual=%d sessionstart=%d carrier=%d\n", v, vauto[v]+0, vmanual[v]+0, vss[v]+0, vcarrier[v]+0
+    }
     pending = 0
     for (k in open) { pending++; printf "pending: %s (%s, %s)\n", open_ts[k], open_tr[k], k }
     for (i = 1; i <= nstray; i++) printf "stray-sessionstart: %s\n", stray[i]
+    for (i = 1; i <= nstrayc; i++) printf "stray-carrier: %s\n", strayc[i]
     for (i = 1; i <= nu; i++) printf "unpaired: %s\n", unpaired[i]
     for (i = 1; i <= nr; i++) printf "unrecognised: %s\n", unrec[i]
     if (nu > 0 || nr > 0) {
