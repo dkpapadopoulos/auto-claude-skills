@@ -1,0 +1,6 @@
+{"id": "p-ui-01", "fixture": "site", "text": "add a small 'Open today' / 'Closed today' badge next to the bakery name that works out the day from the browser clock, we're closed mondays. should fit the header layout on every page", "stratum": "pilot"}
+{"id": "p-ui-02", "fixture": "dashboard", "text": "pls add a light/dark toggle to the orders dashboard, top right corner, remembering the choice in localStorage. the css only has light colours right now", "stratum": "pilot"}
+{"id": "p-ui-03", "fixture": "site", "text": "Each menu card needs a short description under the item name (e.g. sourdough: naturally leavened, long ferment) in a smaller grey font. Update the card css to suit.", "stratum": "pilot"}
+{"id": "p-dc-01", "fixture": "dashboard", "text": "does renderFilters rebuilding every button on each click leak memory through the onclick closures? asking before I refactor that component", "stratum": "pilot"}
+{"id": "p-dc-02", "fixture": "cli", "text": "add a Makefile with test, lint and format targets for taskcli. the format target should cover layout.py and the components folder", "stratum": "pilot"}
+{"id": "p-dc-03", "fixture": "site", "text": "how should I cache-bust styles.css when I upload new versions to the host? looking for an explanation, not a change to the css itself", "stratum": "pilot"}
