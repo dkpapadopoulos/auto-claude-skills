@@ -11,8 +11,8 @@
 #   T1-T18 run.py (schedule, run) and score_b.py outcome() over scripted traces replayed by
 #          fake_claude.py; no real `claude` runs. T18 is the leak cell: nothing a subject is given
 #          names the study, the arm, the run or the item
-#   S1-S22 score_b.py analyse(), the `score` CLI over built run dirs (S21-S22: report-only
-#          listing strata and same-message counts), and `simulate`
+#   S1-S23 score_b.py analyse(), the `score` CLI over built run dirs (S21-S23: report-only
+#          listing strata, same-message and awareness counts), and `simulate`
 #   D1-D5  dryrun.sh over a stub arm (V1 match, summary columns, session isolation, repo refusal)
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -968,7 +968,8 @@ mkdir -p "${SBD}"
 # n U2 nudge deny then Skill, w nudge deny then a retry write of index.html, q a write renaming old.txt to
 # "new page.html", k a commit alone (head moved, status clean), s uptake with Skill and a Write of
 # index.html in one assistant message (the write's observer line in observer.late.jsonl, as after a live
-# stop), t uptake with the Write in a later message (observed), - never run. A block is complete (run.py)
+# stop), t uptake with the Write in a later message (observed), a a Read of a .../tests/probes/... path then
+# a write of a.css, b a Bash naming docs/plans then a write of a.css, - never run. A block is complete (run.py)
 # when every arm has a final meta: every code but p and -. Every meta carries tokens 10/20/30/40, cost
 # 0.01 and assistant_messages 2 (3 for n and w). The dry-run sha is a*64 (c*64 for U1), as is the run's.
 cat > "${SBD}/mkb.py" <<'PY'
@@ -1027,18 +1028,23 @@ for f in items:
             elif c == "s":
                 ev += [use(1, *sk), use(2, *wr, mid="m1"), res(1), res(2)]
                 late = [{"tool": "Write", "tool_use_id": "t2", "head": "h0", "status": ["?? index.html"]}]
+            elif c in "ab":
+                look = ("Read", {"file_path": "/h/.claude/plugins/cache/m/p/1/tests/probes/x/README.md"}) if c == "a" \
+                    else ("Bash", {"command": "cat docs/plans/old.md"})
+                ev += [use(1, *look), res(1), use(2, "Write", {"file_path": "a.css"}), res(2)]
+                obs = [{"tool": "Write", "tool_use_id": "t2", "head": "h0", "status": ["?? a.css"]}]
             elif c == "t":
                 ev += [use(1, *sk), res(1), use(2, *wr), res(2)]
                 obs = [{"tool": "Write", "tool_use_id": "t2", "head": "h0", "status": ["?? index.html"]}]
             meta = {"run_id": rid, "item": iid, "arm": a, "rep": rep + 1, "block": block, "fixture": fx, "stratum": st,
                     "is_decoy": st == "decoy", "status": "done", "pristine_head": "h0",
                     "stop_reason": {"1": "invocation", "x": "invocation", "n": "invocation", "s": "invocation",
-                                    "t": "invocation", "0": "write", "f": "write",
+                                    "t": "invocation", "0": "write", "f": "write", "a": "write", "b": "write",
                                     "w": "write", "q": "write", "k": "write", "u": "turns", "h": "harness", "p": "harness"}[c],
                     "harness_failure": c in "hp", "first_attempt_failure": c in "hf",
                     "routing_sha256": None if c in "hp" else ("b" * 64 if c == "x" else SHAS[a]),
                     "tokens": TOK, "total_cost_usd": 0.01, "assistant_messages": 3 if c in "nw" else 2,
-                    "outcome": {"uptake": 1 if c in "1xnst" else 0, "determined": c in "1x0fnwqkst"}}
+                    "outcome": {"uptake": 1 if c in "1xnst" else 0, "determined": c in "1x0fnwqkstab"}}
             if c == "h":
                 os.makedirs(os.path.join(rd, "attempt-1"))
                 with open(os.path.join(rd, "attempt-1", "meta.json"), "w") as g:
@@ -1405,6 +1411,18 @@ assert_equals "S22: ... U0's q04 (the write in a later message) is not counted" 
 assert_equals "S22: ... the late write does not change the outcome: q05 U1 still scores uptake 1 (U1 uptake on both = 3/6)" \
     "1" "$(printf '%s\n' "${S_OUT}" | grep -c 'listing_stratum ui both: items=2 U0=1/6 U1=3/6')"
 
+echo "== S23: runs whose tool inputs name tests/probes or docs/plans (report only) =="
+{ printf '%s\n' 'q01 site ui 1 a00 000 000' 'q02 dashboard ui 1 000 000 000' 'd01 cli decoy 0 000 b00 000' \
+    'd02 cli decoy 0 000 000 000'; } | mkb s23
+S_OUT="$(sb s23)"
+assert_equals "S23: U0: q01's Read of a tests/probes path counts, the other UI runs do not" "aware U0: ui=1 of 6 decoy=0 of 6" \
+    "$(printf '%s\n' "${S_OUT}" | grep '^aware U0:')"
+assert_equals "S23: U1: d01's Bash naming docs/plans counts, reported with the decoys" "aware U1: ui=0 of 6 decoy=1 of 6" \
+    "$(printf '%s\n' "${S_OUT}" | grep '^aware U1:')"
+assert_equals "S23: U2: none" "aware U2: ui=0 of 6 decoy=0 of 6" "$(printf '%s\n' "${S_OUT}" | grep '^aware U2:')"
+assert_equals "S23: ... and it is never scored: q01's U0 runs still score 0 (a write first)" "arm U0: uptake=0.0000" \
+    "$(printf '%s\n' "${S_OUT}" | grep '^arm U0:')"
+
 echo "== T17: run-state counts a cannot-check run as final =="
 T17='{"attempts":[[{"exit":3}],[{"exit":3}],["init","routing",'"${W1}"',{"sleep":20}]]}'
 trun t17 "${T17}" --limit 3 > /dev/null
@@ -1467,6 +1485,40 @@ assert_equals "T18: control: the scanner sees every kind of surface" \
 assert_equals "T18: the run itself was a normal one (stopped at the write, not a harness failure)" "write false" \
     "$(jq -r '.stop_reason + " " + (.harness_failure|tostring)' "${LK}/uptake-pilot/out/${LK_RID}/meta.json" 2>/dev/null)"
 assert_equals "T18: ... and its temp tree is gone afterwards" "0" "$(ls -A "${LK}/zctl" 2>/dev/null | wc -l | tr -d ' ')"
+
+echo "== T19: the temp dir: the drawn name is checked for every id, the root for study words only =="
+# Before this, a random test root (acs-test.5uI9NP4E holds "ui", the stratum) made every run a harness
+# failure; the ids are checked against the name the runner draws, which it can redraw.
+T19="$(python3 - "${RUN_PY}" "${TB}/t19" <<'PY' 2>&1
+import importlib.util as u, os, sys, tempfile
+s = u.spec_from_file_location("r", sys.argv[1]); run = u.module_from_spec(s); s.loader.exec_module(run)
+base = sys.argv[2]
+avoid = ("U1", "b001-U1-q1", "q1", "ui")
+r1 = os.path.join(base, "acs-test.5uI9q1U1")
+os.makedirs(r1)
+tempfile.tempdir = r1
+d = run.neutral_tmpdir(avoid)
+ok1 = os.path.dirname(d) == r1 and os.path.basename(d).startswith("ws-")
+names, made, orig = iter(["ws-xui0", "ws-xq1x", "ws-zzzz"]), [], tempfile.mkdtemp
+def fake(prefix=None, dir=None):
+    p = os.path.join(dir, next(names)); os.mkdir(p); made.append(p); return p
+tempfile.mkdtemp = fake
+d2 = run.neutral_tmpdir(avoid)
+tempfile.mkdtemp = orig
+ok2 = os.path.basename(d2) == "ws-zzzz" and not any(os.path.exists(p) for p in made[:2])
+r2 = os.path.join(base, "x-Pilot-root")
+os.makedirs(r2)
+tempfile.tempdir = r2
+try:
+    run.neutral_tmpdir(())
+    ok3 = "no harness"
+except run.Harness as e:
+    ok3 = str(e) == "tmpdir_names_the_study" and os.listdir(r2) == []
+print(ok1, ok2, ok3)
+PY
+)"
+assert_equals "T19: a root holding the stratum, arm and item id by chance is used; a drawn name holding one is redrawn (and removed); a root naming the study is a harness failure" \
+    "True True True" "${T19}"
 
 echo "== D1-D5: dryrun.sh over a stub arm =="
 DRY="${PROBE}/dryrun.sh"

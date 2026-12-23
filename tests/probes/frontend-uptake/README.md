@@ -118,9 +118,11 @@ Each run keeps `stream.jsonl`, `observer.jsonl`, `meta.json`, `routing.txt` and 
 `<out>/<run_id>/`. Everything the subject is given lives in a fresh `tempfile.mkdtemp(prefix="ws-")` in the
 system temp dir, never under `<out>` (whose path names the study, the arm and the item): `plugin/` (the arm
 copy), `home/`, `<fixture>/` (the git repo, the subject's cwd), `settings.json`, `post-tool.sh`,
-`events.jsonl`. A draw whose path holds a study word (`uptake probe pilot decoy stratum`), the arm, run or
-item id or the stratum is redrawn; a temp root that names one, or an `<out>` on another filesystem than the
-temp dir (the hard link fails), is a harness failure, so set `TMPDIR`. The temp dir is deleted after the
+`events.jsonl`. A drawn name (the mkdtemp basename) holding a study word (`uptake probe pilot decoy
+stratum`), the arm, run or item id or the stratum is redrawn. The temp root is checked for study words only
+(a two-letter id such as `ui` turns up by chance in a random root and says nothing); a root that names the
+study, or an `<out>` on another filesystem than the temp dir (the hard link fails), is a harness failure,
+so set `TMPDIR`. The temp dir is deleted after the
 run, as on a harness failure or an interrupt. `stop_reason` is `invocation`, `write`,
 `turns` (an 11th top-level assistant message), `wall` (480 s), `exit` (the subject ended undetermined) or
 `harness`. Observer lines that land after the runner decided to stop move to `observer.late.jsonl`, so the

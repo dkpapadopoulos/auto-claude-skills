@@ -9,9 +9,9 @@
   run      --schedule S --arms A --out R [--claude BIN] [--token-cap N] [--limit K] [--only U0,..]
            One headless subject per scheduled (block, arm), block by block, into R/<run_id>/:
            stream.jsonl, observer.jsonl, meta.json, routing.txt, stderr.txt (the first 64 KiB). Per run, in
-           a fresh tempfile.mkdtemp() in the system temp dir, prefix "ws-", whose path holds no study
-           word, arm, run or item id or stratum (deleted afterwards, also on a harness failure or an
-           interrupt): plugin/, a copy of the arm, its tree hash checked against arms-manifest.json;
+           a fresh tempfile.mkdtemp() in the system temp dir, prefix "ws-", whose drawn name holds no
+           study word, arm, run or item id or stratum and whose root holds no study word (see
+           neutral_tmpdir; deleted afterwards, also on a harness failure or an interrupt): plugin/, a copy of the arm, its tree hash checked against arms-manifest.json;
            home/, a fresh HOME from arms.make_home; <fixture>/, a copy of the fixture committed as a git
            repo; settings.json, registering post-tool.sh (a copy of observer.sh) on PostToolUse and
            PostToolUseFailure with the log events.jsonl, a hard link to R/<run_id>/observer.jsonl (so
@@ -229,14 +229,19 @@ def _git(args, cwd):
 
 
 def neutral_tmpdir(avoid):
-    """A fresh tempfile.mkdtemp(prefix=TMP_PREFIX) in the system temp dir whose path (and realpath)
-    holds none of STUDY_WORDS or avoid, case-insensitive. A draw that does is removed and redrawn, up to
-    TMP_DRAWS times; then Harness (the temp root itself names the study: set TMPDIR)."""
+    """A fresh tempfile.mkdtemp(prefix=TMP_PREFIX) in the system temp dir. The name the runner draws
+    (the mkdtemp basename) holds none of STUDY_WORDS or avoid (the arm, run and item ids and the
+    stratum), case-insensitive: a draw that does is removed and redrawn, up to TMP_DRAWS times, then
+    Harness. The temp root (and its realpath) is not ours to draw, so it is checked against STUDY_WORDS
+    only: an id as short as `ui` or `U1` turns up by chance in a random root (`.../acs-test.5uI9NP4E`)
+    and says nothing, but a root that names the study is a Harness (set TMPDIR)."""
+    root = tempfile.gettempdir()
+    if any(w in (root + "\0" + os.path.realpath(root)).lower() for w in STUDY_WORDS):
+        raise Harness("tmpdir_names_the_study")
     words = [w.lower() for w in STUDY_WORDS + tuple(avoid) if w]
     for _ in range(TMP_DRAWS):
-        d = tempfile.mkdtemp(prefix=TMP_PREFIX)
-        seen = (d + "\0" + os.path.realpath(d)).lower()
-        if not any(w in seen for w in words):
+        d = tempfile.mkdtemp(prefix=TMP_PREFIX, dir=root)
+        if not any(w in os.path.basename(d).lower() for w in words):
             return d
         os.rmdir(d)
     raise Harness("tmpdir_names_the_study")

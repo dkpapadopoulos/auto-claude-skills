@@ -561,15 +561,22 @@ def _result_text(blk):
     return ""
 
 
+AWARE_MARKS = ("tests/probes", "docs/plans")
+
+
 def run_secondary(run_dir):
     """Report-only facts of one run: first_write_paths (None: no write; []: a write whose paths the
     observer cannot show, a commit alone; else the paths of the status lines it changed, unquoted, both
     sides of a rename), nudge (None: no tool_result carries NUDGE_REASON; else what came first after
-    the first such deny: "invocation", "write" (a retry or any other write) or "neither") and
+    the first such deny: "invocation", "write" (a retry or any other write) or "neither"),
     same_message (None: no invocation; else whether the first invocation's tool_use and the first
     write's tool_use are in one assistant message (same message.id), the write taken over observer.jsonl
     then observer.late.jsonl, since a write sharing the invocation's message usually lands after the
-    stop; False when there is no write)."""
+    stop; False when there is no write). same_message is a lower bound: the runner kills the subject
+    once the run is determined, so a write in the invocation's message that never executed has no
+    observer line, and that run counts False. aware: some tool_use's JSON-serialised input contains one
+    of AWARE_MARKS (HOME's plugin cache links to installed versions holding the study harness, so a
+    run that looked there could have learned it is in a study)."""
     meta = _meta(run_dir)
     events = _read_jsonl(os.path.join(run_dir, "stream.jsonl"))
     uses, results = parse_stream(events)
@@ -608,7 +615,8 @@ def run_secondary(run_dir):
         if fw is not None and fw <= len(uses):
             mi, mw = msg.get(uses[invs[0] - 1][0]), msg.get(uses[fw - 1][0])
             same = mi is not None and mi == mw
-    return {"first_write_paths": paths, "nudge": nudge, "same_message": same}
+    aware = any(m in json.dumps(inp, sort_keys=True) for _, _, inp in uses for m in AWARE_MARKS)
+    return {"first_write_paths": paths, "nudge": nudge, "same_message": same, "aware": aware}
 
 
 def read_ui_globs(path, fixture):
@@ -677,7 +685,7 @@ def load_runs(rdir, strata, fixtures=None, ui_globs=UI_GLOBS):
              "first_attempt_failure": m.get("first_attempt_failure") is True, "stop_reason": m.get("stop_reason"),
              "routing_sha256": m.get("routing_sha256"), "tokens": tokens, "cost": cost if n_cost else None,
              "turns": m.get("assistant_messages") if _num(m.get("assistant_messages")) else None,
-             "first_write": None, "nudge": None, "same_message": None}
+             "first_write": None, "nudge": None, "same_message": None, "aware": None}
         if hf:
             r.update(uptake=0, determined=False)
         else:
@@ -699,6 +707,7 @@ def load_runs(rdir, strata, fixtures=None, ui_globs=UI_GLOBS):
                 r["first_write"] = "ui" if any(fnmatch.fnmatchcase(x, g) for x in paths for g in globs[fx]) else "non_ui"
             r["nudge"] = sec["nudge"]
             r["same_message"] = sec["same_message"]
+            r["aware"] = sec["aware"]
         runs.append(r)
     by_block = {}
     for r in runs:
@@ -715,7 +724,9 @@ def secondary_lines(runs, shas, strata):
     """Report-only lines per arm: turns, tokens and cost, the first write's UI class, U2 nudge denies
     and what followed, routing sha against the dry run, co-suggestion changes against U0, and
     same_message: of the determined uptake-1 runs (not cannot-check), UI and decoy apart, those whose
-    invocation and first write share an assistant message (run_secondary)."""
+    invocation and first write share an assistant message (a lower bound, see run_secondary), and
+    aware: of the runs that are not cannot-check, UI and decoy apart, those with a tool_use input
+    naming tests/probes or docs/plans (run_secondary)."""
     out = []
     for a in ARMS:
         rs = [r for r in runs if r["arm"] == a]
@@ -765,6 +776,11 @@ def secondary_lines(runs, shas, strata):
             g = [r for r in up if strata.get(r["item"]) in members]
             sm.append("%s=%d of %d" % (grp, sum(1 for r in g if r.get("same_message") is True), len(g)))
         out.append("same_message %s: %s" % (a, " ".join(sm)))
+        aw = []
+        for grp, members in (("ui", UI_STRATA), ("decoy", DECOY_STRATA)):
+            g = [r for r in rs if not r["harness"] and strata.get(r["item"]) in members]
+            aw.append("%s=%d of %d" % (grp, sum(1 for r in g if r.get("aware") is True), len(g)))
+        out.append("aware %s: %s" % (a, " ".join(aw)))
     return out
 
 
