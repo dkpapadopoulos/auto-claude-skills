@@ -4,7 +4,7 @@
 #   dryrun.sh <arms-dir> <items.jsonl> <out-dir>
 #
 # For each arm (U0 U1 U2 under <arms-dir>) and each item ({"id","fixture","text","stratum"}), runs
-# that arm's hooks/skill-activation-hook.sh with the item text as the prompt, in the arm's prepared
+# that arm's hooks/skill-activation-hook.sh with the item text plus run.py's suffix ("\n\n" + SUFFIX) as the prompt, in the arm's prepared
 # HOME, from a git-committed working copy of the item's fixture (fixtures/<fixture>/, as run.py
 # prepares one). No model runs. Writes <out>/<arm>/<id>.txt (the routing block: the hook's
 # additionalContext from SKILL ACTIVATION on, no newline added; empty when none rendered) and
@@ -15,7 +15,7 @@
 #                    routes.frontend-design.V1[0]) matches the lowercased item text under the hook's own
 #                    positional scan; arm-independent, since the real arms carry V0 triggers
 #   competing_domain 1 when the block lists another skill whose role is domain in that arm's registry
-#   cosuggest_sha    sha256 of the block bytes (run.py's routing_sha256), `none` when no block rendered
+#   cosuggest_sha    sha256 of the block with the plugin root replaced by ${CLAUDE_PLUGIN_ROOT} (run.py routing_sha), `none` when no block rendered
 #
 # HOMEs: prepared fresh under <out>/homes with `arms.py homes`, unless UPTAKE_DRYRUN_HOMES names an
 # existing dir of prepared HOMEs (one subdir per arm), used as-is. UPTAKE_VARIANTS overrides the
@@ -111,8 +111,17 @@ v1_scan() {
     [ "${_best}" -gt 0 ]
 }
 
-sha256_of() {
-    if command -v shasum > /dev/null 2>&1; then shasum -a 256 | cut -d' ' -f1; else sha256sum | cut -d' ' -f1; fi
+# The run suffix and the hashed form of a block come from run.py, so the two cannot drift: the live
+# prompt is text + "\n\n" + SUFFIX, and routing_sha256 is over the block with the plugin root replaced
+# by ${CLAUDE_PLUGIN_ROOT} (run.canon_routing). sha_of <arm plugin root> reads the block on stdin.
+SUFFIX="$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import importlib.util as u, sys
+s = u.spec_from_file_location("uptake_run", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+sys.stdout.write(m.SUFFIX)' "${HERE}/run.py")" || SUFFIX=""
+[ -n "${SUFFIX}" ] || { echo "dryrun.sh: cannot read SUFFIX from run.py" >&2; exit 2; }
+sha_of() {
+    PYTHONDONTWRITEBYTECODE=1 python3 -c 'import importlib.util as u, sys
+s = u.spec_from_file_location("uptake_run", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+sys.stdout.write(m.routing_sha(sys.stdin.buffer.read().decode("utf-8", "replace"), [sys.argv[2]]))' "${HERE}/run.py" "$1"
 }
 
 # The PATH the subjects get: no directory holding an executable `cozempic` (arms.child_env).
@@ -169,7 +178,8 @@ while [ "${n}" -lt "${n_items}" ]; do
     case "${id}" in ''|*/*|*..*) echo "dryrun.sh: bad item id" >&2; exit 2 ;; esac
     proj="${WORK}/proj-${n}"
     prep_fixture "${fixture}" "${proj}" || { echo "dryrun.sh: no fixture '${fixture}' for item ${id}" >&2; exit 2; }
-    lower="$(printf '%s' "${text}" | tr '[:upper:]' '[:lower:]')"
+    prompt="${text}"$'\n\n'"${SUFFIX}"
+    lower="$(printf '%s' "${prompt}" | tr '[:upper:]' '[:lower:]')"
     if v1_scan "${lower}"; then v1=1; else v1=0; fi
     [ "${v1}" -eq 0 ] && fail_v1=$((fail_v1 + 1))
     for arm in "${ARMS[@]}"; do
@@ -177,7 +187,7 @@ while [ "${n}" -lt "${n_items}" ]; do
         clear_state "${home}"
         sid="dryrun-${arm}-${n}-$$-${RANDOM}"
         tpath="${home}/.claude/projects/dryrun/${sid}.jsonl"
-        payload="$(jq -nc --arg sid "${sid}" --arg tp "${tpath}" --arg cwd "${proj}" --arg p "${text}" \
+        payload="$(jq -nc --arg sid "${sid}" --arg tp "${tpath}" --arg cwd "${proj}" --arg p "${prompt}" \
             '{session_id:$sid, transcript_path:$tp, cwd:$cwd, hook_event_name:"UserPromptSubmit", prompt:$p}')"
         raw="$(cd "${proj}" && printf '%s' "${payload}" | env -i HOME="${home}" PATH="${SAFE_PATH}" \
             LANG="${LANG:-C}" TMPDIR="${TMPDIR:-/tmp}" CLAUDE_PLUGIN_ROOT="${ARMS_DIR}/${arm}" \
@@ -202,7 +212,7 @@ while [ "${n}" -lt "${n_items}" ]; do
                 printf '%s\n' "${block}" | grep -Fq -- "${dn} -> Skill(" && echo "${dn}"
             done | head -n 1 | grep -q . && comp=1
         fi
-        if [ -n "${block}" ]; then sha="$(printf '%s' "${block}" | sha256_of)"; else sha="none"; fi
+        if [ -n "${block}" ]; then sha="$(printf '%s' "${block}" | sha_of "${ARMS_DIR}/${arm}")"; else sha="none"; fi
         printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${id}" "${arm}" "${listed}" "${v1}" "${comp}" "${sha}" >> "${OUT}/summary.tsv"
         rows=$((rows + 1))
         if [ "${arm}" = "U0" ]; then

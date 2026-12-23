@@ -167,7 +167,11 @@ cannot-check run, excluded at run level, and its block stays complete. It also p
 P(Holm rejects at least one arm) with both arms null, per baseline.
 
 **Contract for the dry run (Task 7).** `summary.tsv` column 6, `cosuggest_sha`, must be the sha256 of the
-same routing-block text `run.py` saves as `routing.txt`: the `UserPromptSubmit` additionalContext from the
-`SKILL ACTIVATION` marker on, UTF-8, no trailing newline added. Then `routing_sha` compares like with like
+canonicalised form of the routing-block text `run.py` saves as `routing.txt`: the `UserPromptSubmit`
+additionalContext from the `SKILL ACTIVATION` marker on, UTF-8, no trailing newline added, with every
+occurrence of the plugin root (the `CLAUDE_PLUGIN_ROOT` the hook ran under, and its realpath) replaced by the
+literal `${CLAUDE_PLUGIN_ROOT}` (`run.canon_routing`, shared by both producers; the design-seed hint embeds the
+absolute path, which differs per run). `routing.txt` and `<arm>/<id>.txt` keep the raw text. The dry run's
+prompt is the live one, item text then `"\n\n"` then `run.SUFFIX`. Then `routing_sha` compares like with like
 (a run's `routing_sha256` against its item and arm's snapshot), and `cosuggest_changed` counts the items
 whose block differs from U0's. A value that is not 64 lowercase hex digits counts as n/a.

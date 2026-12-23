@@ -84,7 +84,7 @@ from extract import open_private, refuse_repo_path  # noqa: E402
 SEED = 412
 REPS = 3
 ARMS = ("U0", "U1", "U2")
-SUFFIX = "No one is available to answer questions. Make reasonable assumptions and complete the task."
+SUFFIX = "No one is available to answer questions. Use your judgement and see it through."
 MODEL = "claude-opus-5-5"
 ALLOWED_TOOLS = "Bash Read Edit Write MultiEdit Grep Glob Skill Agent Task TodoWrite NotebookEdit"
 MAX_BUDGET_USD = "2"
@@ -289,6 +289,28 @@ def find_routing(home):
     return None
 
 
+PLUGIN_ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}"
+
+
+def canon_routing(text, roots):
+    """text with every occurrence of each plugin-root path (the CLAUDE_PLUGIN_ROOT the hook ran under,
+    and its realpath) replaced by the literal ${CLAUDE_PLUGIN_ROOT}. The hashed form of a routing
+    block: the design-seed hint embeds the absolute plugin path, which differs per run."""
+    cands = set()
+    for r in roots:
+        if r:
+            cands.add(r.rstrip("/"))
+            cands.add(os.path.realpath(r).rstrip("/"))
+    for r in sorted((c for c in cands if c), key=len, reverse=True):
+        text = text.replace(r, PLUGIN_ROOT_TOKEN)
+    return text
+
+
+def routing_sha(text, roots):
+    """sha256 of the canonicalised routing text (UTF-8)."""
+    return hashlib.sha256(canon_routing(text, roots).encode("utf-8")).hexdigest()
+
+
 def _complete_bytes(path):
     """The length of path up to and including its last newline (0 when absent)."""
     try:
@@ -490,7 +512,7 @@ def attempt(spec, ctx, first_attempt_failure):
                      "all_assistant_messages": len(st["msgs"]), "exit_code": st["exit_code"], "wall_s": st["wall_s"],
                      "api_error_event": st["api_error"], "observer_late_lines": late,
                      "routing_rendered": routing is not None,
-                     "routing_sha256": hashlib.sha256(routing.encode("utf-8")).hexdigest() if routing is not None else None,
+                     "routing_sha256": routing_sha(routing, [arm_copy]) if routing is not None else None,
                      "routing_bytes": len(routing.encode("utf-8")) if routing is not None else 0, "outcome": o})
         _write_json(os.path.join(rd, "meta.json"), meta)
         if os.path.isfile(err_path):

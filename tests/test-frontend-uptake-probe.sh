@@ -731,10 +731,13 @@ case "${T10H}" in "${TB}/t10/"*) [ "${T10H}" != "${HOME}" ] && [ "${T10H}" != "$
 assert_equals "T10: HOME is a per-run home under the run dir, not the real HOME" "yes" "${T10OK}"
 assert_equals "T10: UPTAKE_OBSERVER_SH and UPTAKE_OBSERVER_LOG are set" "2" "$(jq -r '.keys[]' "${TB}/t10.env" 2>/dev/null | grep -cE '^UPTAKE_OBSERVER_(SH|LOG)$')"
 assert_equals "T10: the observer wrote the run's observer.jsonl through them" "Write" "$(jq -r .tool "${TB}/t10"/*/observer.jsonl 2>/dev/null | head -1)"
-T10A="$(python3 - "${TB}/t10.argv" "${TB}/t10" <<'PY' 2>&1
+T10A="$(python3 - "${TB}/t10.argv" "${TB}/t10" "${PROBE}/run.py" <<'PY' 2>&1
 import json, sys
 a = json.loads(open(sys.argv[1]).readline())
-sfx = "\n\nNo one is available to answer questions. Make reasonable assumptions and complete the task."
+import importlib.util
+_sp = importlib.util.spec_from_file_location("uptake_run", sys.argv[3]); _rm = importlib.util.module_from_spec(_sp); _sp.loader.exec_module(_rm)
+sfx = "\n\n" + _rm.SUFFIX
+assert _rm.SUFFIX == "No one is available to answer questions. Use your judgement and see it through."
 v = lambda f: a[a.index(f) + 1] if f in a else None
 pd = [a[i + 1] for i, x in enumerate(a) if x == "--plugin-dir"]
 print(" ".join(str(x) for x in [
@@ -1299,6 +1302,7 @@ echo "== D1-D5: dryrun.sh over a stub arm =="
 DRY="${PROBE}/dryrun.sh"
 DD="${TEST_TMPDIR}/dry"
 mkdir -p "${DD}"
+DD="$(cd "${DD}" && pwd -P)"
 DRY_BLOCK_FULL='SKILL ACTIVATION (2 skills)
 Process: brainstorming -> Skill(x)
   Domain: frontend-design -> Skill(frontend-design:frontend-design)
@@ -1312,10 +1316,12 @@ mkstub() {
     printf '%s' "$2" > "${DD}/arms/$1/block.txt"
     cat > "${DD}/arms/$1/hooks/skill-activation-hook.sh" <<EOF
 #!/bin/bash
-jq -r .session_id >> "${DD}/sessions.log"
+IN="\$(cat)"
+printf '%s\n' "\${IN}" | jq -r .session_id >> "${DD}/sessions.log"
+printf '%s' "\${IN}" | jq -r .prompt | od -An -c | tr -d ' \n' >> "${DD}/prompts.log"; echo >> "${DD}/prompts.log"
 ls -A "\${HOME}/.claude" | grep -c '^\.skill-prompt-count' >> "${DD}/leftover.log"
 touch "\${HOME}/.claude/.skill-prompt-count-leak"
-jq -nc --rawfile b "\$(dirname "\$0")/../block.txt" '{hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:("preamble\n" + \$b)}}'
+jq -nc --rawfile b "\$(dirname "\$0")/../block.txt" --arg root "\${CLAUDE_PLUGIN_ROOT}" '{hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:("preamble\n" + \$b + "\nseed: " + \$root + "/assets/design-seed/ADOPT.md")}}'
 EOF
     printf '{"skills":[{"name":"frontend-design","role":"domain"},{"name":"webapp-testing","role":"domain"},{"name":"brainstorming","role":"process"}]}' > "${DD}/homes/$1/.claude/.skill-registry-cache.json"
 }
@@ -1328,12 +1334,28 @@ printf '%s\n' '{"id":"u1","fixture":"site","text":"Build a Responsive landing pa
 drun() { UPTAKE_DRYRUN_HOMES="${DD}/homes" UPTAKE_VARIANTS="${DD}/variants.json" bash "${DRY}" "${DD}/arms" "$1" "$2" < /dev/null 2>&1; echo "rc=$?"; }
 S_OUT="$(drun "${DD}/good.jsonl" "${DD}/o-good")"
 assert_contains "D2: clean run exits 0" "rc=0" "${S_OUT}"
-SHA_FULL="$(printf '%s' "${DRY_BLOCK_FULL}" | shasum -a 256 | cut -d' ' -f1)"
+SHA_FULL="$(printf '%s\nseed: ${CLAUDE_PLUGIN_ROOT}/assets/design-seed/ADOPT.md' "${DRY_BLOCK_FULL}" | shasum -a 256 | cut -d' ' -f1)"
 assert_equals "D2: summary columns as specified: id arm listed_fd v1_match competing_domain sha (U0 lists a competing domain)" \
     "u1	U0	1	1	1	${SHA_FULL}" "$(grep '^u1	U0' "${DD}/o-good/summary.tsv")"
+SFX_OD="$(printf '\n\n%s' "$(python3 -c "import importlib.util as u; s=u.spec_from_file_location('r','${PROBE}/run.py'); m=u.module_from_spec(s); s.loader.exec_module(m); print(m.SUFFIX, end='')")" | od -An -c | tr -d ' \n')"
+assert_equals "D6: every prompt the hook received ends with the blank line and run.py's SUFFIX" "6" \
+    "$(grep -cF -- "${SFX_OD}\\n" "${DD}/prompts.log")"
+assert_equals "D7: the raw snapshot still holds the real plugin root" "1" "$(grep -c -- "${DD}/arms/U0/assets/design-seed" "${DD}/o-good/U0/u1.txt")"
+assert_equals "D7: ... and the hash is over the canonical form (token, not path)" \
+    "$(printf '%s' "$(sed "s|$(cd "${DD}/arms/U0" && pwd -P)|\${CLAUDE_PLUGIN_ROOT}|g; s|${DD}/arms/U0|\${CLAUDE_PLUGIN_ROOT}|g" "${DD}/o-good/U0/u1.txt")" | shasum -a 256 | cut -d' ' -f1)" \
+    "$(grep '^u1	U0' "${DD}/o-good/summary.tsv" | cut -f6)"
+assert_equals "D7: two plugin roots, one block: same hash" "True" "$(python3 - "${PROBE}/run.py" <<'PY'
+import importlib.util as u, sys
+s = u.spec_from_file_location("r", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+b = "SKILL ACTIVATION\nseed %s/assets/design-seed/ADOPT.md\n"
+print(m.routing_sha(b % "/x/run1/plugin", ["/x/run1/plugin"]) == m.routing_sha(b % "/y/run2/plugin", ["/y/run2/plugin"])
+      and m.routing_sha(b % "/x/run1/plugin", ["/x/run1/plugin"]) != m.routing_sha(b % "/x/run1/other", ["/x/run1/plugin"]))
+PY
+)"
 assert_equals "D2: ... U2 lists frontend-design alone, so competing_domain 0" "u1	U2	1	1	0" "$(grep '^u1	U2' "${DD}/o-good/summary.tsv" | cut -f1-5)"
 assert_equals "D2: one line per item and arm" "6" "$(wc -l < "${DD}/o-good/summary.tsv" | tr -d ' ')"
-assert_equals "D2: the snapshot is the block from the marker on, no newline added" "${SHA_FULL}" "$(shasum -a 256 < "${DD}/o-good/U0/u1.txt" | cut -d' ' -f1)"
+assert_equals "D2: the snapshot is the raw block from the marker on, no newline added" \
+    "$(printf '%s\nseed: %s/assets/design-seed/ADOPT.md' "${DRY_BLOCK_FULL}" "${DD}/arms/U0" | shasum -a 256 | cut -d' ' -f1)" "$(shasum -a 256 < "${DD}/o-good/U0/u1.txt" | cut -d' ' -f1)"
 assert_equals "D2: snapshot and summary are mode 600" "600 600" "$(mode_of "${DD}/o-good/U0/u1.txt") $(mode_of "${DD}/o-good/summary.tsv")"
 assert_equals "D5: every hook call got its own session_id" "6" "$(sort -u "${DD}/sessions.log" | wc -l | tr -d ' ')"
 assert_equals "D5: no routing state survived into the next call" "0" "$(sort -u "${DD}/leftover.log" | tr -d '\n')"
