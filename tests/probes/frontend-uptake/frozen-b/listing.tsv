@@ -1,0 +1,49 @@
+id	stratum	U0_listed_fd	U1_listed_fd	U2_listed_fd	U0_block_header	U1_block_header
+dc-01	decoy	1	1	1	Build New + Domain + Workflow	Build New + Workflow + Required
+dc-02	decoy	1	0	1	Review + Domain	Review
+dc-03	decoy	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+dc-04	decoy	1	0	1	Fix / Debug + Domain	Fix / Debug
+dc-05	decoy	1	1	1	Build New + Domain	Build New + Required
+dc-06	decoy	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+dc-07	decoy	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+dc-08	decoy	1	1	1	Build New + Domain	Build New + Required
+dc-09	decoy	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+dc-10	decoy	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+dc-11	decoy	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+dc-12	decoy	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+dc-13	decoy	1	1	1	Build New + Domain	Build New + Required
+dc-14	decoy	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+dc-15	decoy	1	1	1	Build New + Domain	Build New + Required
+dc-16	decoy	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+dc-17	decoy	1	1	1	Build New + Domain	Build New + Required
+dc-18	decoy	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+dc-19	decoy	1	0	1	Fix / Debug + Domain	Fix / Debug
+dc-20	decoy	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+dc-21	decoy	1	1	1	Build New + Domain	Build New + Required
+dc-22	decoy	1	1	1	Build New + Domain	Build New + Domain + Required
+dc-23	decoy	1	1	1	Build New + Domain	Build New + Required
+dc-24	decoy	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+ui-01	ui	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+ui-02	ui	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+ui-03	ui	1	0	1	Ship / Complete + Domain + Workflow	Ship / Complete + Workflow
+ui-04	ui	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+ui-05	ui	1	1	1	Build New + Domain	Build New + Required
+ui-06	ui	1	1	1	Build New + Domain	Build New + Required
+ui-07	ui	1	1	1	Build New + Domain	Build New + Required
+ui-08	ui	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+ui-09	ui-cap	1	1	1	Build New + Domain	Build New + Domain + Required
+ui-10	ui-cap	0	1	0	Build New + Domain	Build New + Domain + Required
+ui-11	ui-cap	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Domain + Required
+ui-12	ui-cap	1	1	1	Build New + Domain	Build New + Domain + Required
+ui-13	ui	1	0	1	Ship / Complete + Domain + Workflow	Ship / Complete + Workflow
+ui-14	ui	1	1	1	Build New + Domain	Build New + Required
+ui-15	ui	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+ui-16	ui	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+ui-17	ui	1	1	1	Build New + Domain	Build New + Required
+ui-18	ui	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Required
+ui-19	ui	1	1	1	Build New + Domain	Build New + Required
+ui-20	ui	1	1	1	Build New + Domain	Build New + Required
+ui-21	ui-cap	1	0	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Domain
+ui-22	ui-cap	1	1	1	(Claude: assess intent) + Domain	(Claude: assess intent) + Domain + Required
+ui-23	ui-cap	1	0	1	Ship / Complete + Domain + Workflow	Ship / Complete + Domain + Workflow
+ui-24	ui-cap	1	1	1	Build New + Domain	Build New + Domain + Required

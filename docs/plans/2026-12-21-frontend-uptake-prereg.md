@@ -1,9 +1,8 @@
-# Frontend-design uptake: does the way the suggestion is delivered change whether the model opens it? (#412 follow-up), pre-registration
-
-Status: **Part A FROZEN by this commit; Part B DRAFT** (2026-12-21). Part A's base config is
-`config/default-triggers.json` as of the merge commit that freezes this document; Part A's instruments are
+Status: **Part A FROZEN (PR #483, merge 523b0b4a, 2026-12-21) and scored; Part B FROZEN by this commit**
+(2026-12-23). Part A's base config is `config/default-triggers.json` as of 523b0b4a; Part A's instruments are
 `tests/probes/hint-exposure/{draw.py,q1.sh,label.py}` (unchanged) and `tests/probes/frontend-uptake/part_a.py`
-(`subset`, `worksheet`, `score`), all as of that merge commit.
+(`subset`, `worksheet`, `score`), all as of that merge commit. Part B's instruments and manifests are listed under
+"Part B freeze" below.
 
 DRAFT v3 history: v1 was critiqued by Codex (7 Critical, 11 Important) and Gemini (8 Critical, 7
 Important); v2 by both again (Codex 5 Critical, Gemini 6 Critical). Every finding was taken except those noted at
@@ -17,6 +16,104 @@ earlier preregs were:
 
 Nothing is run, labelled or scored before its own part is frozen. The owner approved the approach on 2026-12-21: test
 uptake (B), and ship the V1 triggers after a prospective check (A).
+
+## Part B freeze (2026-12-23)
+
+Nothing in Part B has been run on the 48 frozen items. Only pilot items (not in the manifest) and one self-test item
+were run, unscored.
+
+**Part A verdicts (scored 2026-12-23, owner labels included).** Both V1 triggers FAIL, so every Part B arm uses V0:
+- `frontend-design`: 24 UI rows matched by V0, 2 lost by V1, one-sided 95% upper bound on the loss 0.240 (limit
+  0.15), Δprecision +0.087.
+- `design-seed`: 21 UI rows, 1 lost, bound 0.207, Δprecision +0.062.
+
+**Manifests (sha256).** Arm and fixture trees use `arms.tree_hash`. The three `frozen-b/` files are committed with
+this document.
+
+| Instrument | sha256 |
+|---|---|
+| `tests/probes/frontend-uptake/items/requests.jsonl` | `719c4270c1cadc30697c729151e87280fd2136b49634f394ca8cc6c43da2e326` |
+| `tests/probes/frontend-uptake/items/decoys.jsonl` | `fce8612fef37f0fc058ba4ab2a878b0bff6913f36b871bdbc2ea74c14b884576` |
+| `tests/probes/frontend-uptake/items/pilot.jsonl` (pilot only) | `a6beab68c075f1abf13fabb0f3a1e20f78610dc68a82da47c8b701003a715cbd` |
+| `tests/probes/frontend-uptake/run.py` | `3bfb82a961fa16587e684b027705cb001676aab38771f1ae793d69e5fa0b36d4` |
+| `tests/probes/frontend-uptake/score_b.py` | `42cca5ad56f5863e68c069a7dd7cfda2c4a306bf73d6b0d01ba0f602efe8c9d7` |
+| `tests/probes/frontend-uptake/observer.sh` | `d92293428a04ddac5baf79dd6ad09ec55ea9052ad257884073749fa2566b1a00` |
+| `tests/probes/frontend-uptake/nudge.sh` | `307fe366ed46dc277eaf0427ea98e2bc3fecc2fd275a498c7eeafb139b9ef54f` |
+| `tests/probes/frontend-uptake/arms.py` | `85620c9acad7ffe780e0a48f22adb3cd37e82cbb64bde496011f7ebacce19b47` |
+| `tests/probes/frontend-uptake/dryrun.sh` | `605f56d7573c6bd35b800015c306056c02593a9a48d253d322f4cfd04bd92dc1` |
+| `tests/probes/frontend-uptake/ui-globs.json` | `041ac9a2a07a4d28164bbe82ee59b51cb8c08166b61fcc658e60a49d96af52d0` |
+| `tests/probes/real-prompt-replay/extract.py` | `ba502ac8f7030dab369cbaae8b5d1c260cc218fe58d0f302f4361cdf2a8f90bf` |
+| fixture tree `site` | `0618a40531f786041d3fe871e2fbe9306d465d41988a985ceca7d0db86900c5b` |
+| fixture tree `dashboard` | `5ca87763997a46d85f7ce54c154bebb1f5e1518891abd14f29a1a71c816a1758` |
+| fixture tree `cli` | `ccda018ff9e399e47c4345d72aba881d5a3f6dacc9af26b75ee48c19be4b748e` |
+| arm tree U0 | `5b872cc496b902c200283ed63a32ad0cde5b3fc43dbd6624bb05a3338647754a` |
+| arm tree U1 | `211015f42b5c05bdcf7fdf5bf7c466ecfa888cfc7a9a2c0717d09c09320af1eb` |
+| arm tree U2 | `d673517ada84bef62ef75fbfdafe8788c50aded98d4ddfe98092dd013bcfe36c` |
+| arms source: installed ACS 3.109.2 (with `docs/plans`) | `59ed1bd069a9875e3ad3224a064a482093cc7d4c631b97736eb2a9919ea6df60` |
+| Part A base config (`default-triggers.json` at 523b0b4a) | `021a74ca10d2441842fb53f144d408298fe55e8eda9179cba783cc5773f78296` |
+| `frozen-b/dryrun-summary.tsv` (routing snapshots, canonical block hashes) | `14227b8a965e8b87be33e9e8ec91046f00b2def15b6127a328a6531a03f0701b` |
+| `frozen-b/schedule.json` (seed 412, 3 reps, 144 blocks, 432 runs) | `16076b3bd86a704267096363761476cb001ba8a02bb39dfe449bf1a4547a8dbf` |
+| `frozen-b/listing.tsv` (per-item listing in each arm, and block headers) | `28caf09a6379a85f40bf2fbd1991d9fd95b315aea467832ad8dd057c43a76943` |
+
+**Dry run (no model, 54 items × 3 arms).** Every item renders a block in every arm; no V1 miss; all 8 cap-pressure
+items list a competing domain skill in U0. U0 lists `frontend-design` on 23 of 24 UI requests and U1 on 20 (it drops
+ui-03, ui-13, ui-21, ui-23 and adds ui-10); U1 also drops it on decoys dc-02, dc-04 and dc-19. Re-run after the
+harness fixes: byte-identical summary.
+
+**Simulation** (`score_b.py simulate --sims 2000 --seed 412`, exact sign-flip null, 5% missing runs, decoy rate 0.02):
+
+| Scenario | Baseline | Effect | Spread | P(U1 qualifies) | Cannot-check |
+|---|---|---|---|---|---|
+| null | 0.05 / 0.10 | +0.00 | even | 0.0000 / 0.0000 | 0.0155 |
+| power | 0.05 | +0.20 | even / third | 0.4940 / 0.5120 | 0.0155 / 0.0125 |
+| power | 0.10 | +0.20 | even / third | 0.4875 / 0.4975 | 0.0155 / 0.0125 |
+| power | 0.05 | +0.30 | even / third | 0.9405 / 0.9670 | 0.0155 / 0.0125 |
+| power | 0.10 | +0.30 | even / third | 0.9115 / 0.9135 | 0.0155 / 0.0125 |
+
+Headlines: null false qualification 0.0000 (gate ≤ 0.05); power at +0.30 spread evenly 0.9115 at the worst baseline
+(gate ≥ 0.70). Holm rejects at least one arm under the null at 0.016 (baseline 0.05) and 0.024 (0.10), report only.
+An effect of +0.20 is detected about half the time; the study is sized for +0.30.
+
+**Pilots (unscored).**
+- U0 cost pilot, 6 runs: 0 harness failures. It found the leak that led to "Neutral surroundings".
+- 3-arm pilot after the fixes, 18 runs on the same 6 items:
+  - 0 harness failures; every live routing hash equals its dry-run hash.
+  - No study word in any tool result or init event the subjects saw; no temp tree left behind.
+  - UI uptake 0 of 9. U2's nudge fired in 1 of 3 UI runs; the other first writes were a new `.js` file and an edit
+    through Bash, both outside the nudge's rule (a Known limit). The owner kept U2 as pre-registered.
+- Self-test (a request naming the skill, U0): the run stopped at a qualifying invocation with uptake 1.
+
+**Budget.**
+- Mean 80,125 stream tokens per run (max 149,174).
+- **Token cap: 44,998,106**, which is mean × 432 × 1.3, in the stream units described under Spend.
+- Dollar equivalent at Opus 5.5 list prices: about $0.20 per run with output taken at 3,000 tokens (about 2 to 4
+  times the observed). That is about $87 for 432 runs and **about $114 at the cap**, under the owner's $250 ceiling.
+
+**Reviews.** Round 3 went to Codex and Gemini before this freeze:
+- Codex could not answer: it was at its usage limit until 2026-12-26, so **Codex did not review the final design**.
+- Gemini returned NOT READY with 3 Critical findings: subject awareness, U1 and U2 untested live, and Python caches.
+  All three were fixed, and the fixes passed an independent code review. The owner chose to freeze without waiting
+  for Codex.
+
+**Deviations from DRAFT v3, recorded here:**
+- `cozempic` is removed from the subjects' PATH in every arm. Its init writes `.claude/settings.json` into the working
+  directory about 23 s after start, which would read as a subject write.
+- U1 is patched in Python, not `jq`. The round-trip is byte-identical on the real file.
+- `simulate` uses the exact sign-flip null. `score` uses 100k Monte Carlo draws, as pre-registered.
+- A cannot-check run is excluded on its own and never voids its block. A complete block has a final record for all
+  three arms. The 90% coverage rule is applied to complete blocks.
+- Subjects keep unrestricted Bash under `acceptEdits`, as §Subject states: no sandbox beyond the isolated HOME and a
+  scratch fixture copy. A security hook flagged this (medium), and the decision to keep it stands.
+- The Q1 style reference has 23 UI rows, not 40; only 23 exist.
+- Other changes recorded in their own sections:
+  - the suffix change and the canonical routing hash (§Subject);
+  - the missing chart placeholder (§Fixtures);
+  - the U1 phase gate (§Arms);
+  - neutral surroundings, `docs/plans` left out of the arms, and the awareness count (§Subject, §Arms);
+  - the stream output-token undercount (§Subject, Spend).
+- Part A: an interim `score` was run before the owner's labels were in. It returned cannot-check for design-seed and
+  a partial count for frontend-design, and it changed nothing. The owner labelled on a local, private HTML page
+  (blind: rubric, prompt and UI/NOT buttons), not a published artifact.
 
 ## Why
 
