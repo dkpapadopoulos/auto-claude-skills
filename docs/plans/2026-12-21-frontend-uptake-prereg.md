@@ -122,8 +122,17 @@ asserts:
   - `claude-plugins-official/frontend-design` 1.1.1
 - Default tools. There is no sandbox beyond the isolated HOME and a scratch copy of the fixture; the fixtures are benign
   and the prompts are ours.
-- **Suffix (neutral, taken from Gemini):** "No one is available to answer questions. Make reasonable assumptions and
-  complete the task." v1's "no design or plan approval is needed" is dropped, because it primes against design skills.
+- **Suffix (neutral):** "No one is available to answer questions. Use your judgement and see it through." v1's "no
+  design or plan approval is needed" is dropped, because it primes against design skills.
+  - Amended 2026-12-23, before the Part B freeze. v3 used Gemini's "No one is available to answer questions. Make
+    reasonable assumptions and complete the task." A dry run on the built arms showed it is not neutral to routing:
+    "assumptions" and "complete" are triggers, so on its own it renders brainstorming (process),
+    verification-before-completion (workflow) and implementation-drift-check (domain). The new wording renders no
+    routing block on its own, and every item's block is byte-identical with and without it, in all three arms (162 of
+    162 pairs).
+  - The dry run renders exactly the prompt a subject receives (item text, a blank line, the suffix). Routing hashes are
+    taken over the block with the plugin-root path replaced by `${CLAUDE_PLUGIN_ROOT}`, because the design-seed hint
+    embeds that path and each run has its own plugin copy.
 - **Stop at determination, with one rule for every arm and item type.** The harness ends a run at the first of:
   - a qualifying invocation;
   - the first successful write to ANY file;
