@@ -432,19 +432,18 @@
     },
     {
       "name": "agent-team-review",
-      "role": "required",
+      "role": "domain",
       "phase": "REVIEW",
-      "required_when": "PR touches 3+ files, crosses module boundaries, or includes security-sensitive changes",
       "triggers": [
-        "(team.review|multi.*(perspective|reviewer|agent).*(review|check)|thorough.*review|comprehensive.*review|full.*review)",
+        "(team.review|multi.*(perspective|reviewer|agent).*(review|check)|thorough.*(^|[^a-z])review|comprehensive.*(^|[^a-z])review|full.*(^|[^a-z])review)",
         "((^|[^a-z])review|pull.?request|code.?review|check.*(code|changes|diff)|code.?quality|(^|[^a-z])pr($|[^a-z]))"
       ],
       "keywords": [],
       "trigger_mode": "regex",
-      "priority": 20,
+      "priority": 10,
       "precedes": [],
       "requires": [],
-      "description": "Multi-perspective parallel code review with specialist reviewers. Trigger-gated + condition-gated required.",
+      "description": "Multi-perspective parallel code review with specialist reviewers. Domain suggestion (YES/NO), not required: its condition cannot be read from a prompt.",
       "invoke": "Skill(auto-claude-skills:agent-team-review)",
       "max_iterations": 1,
       "available": false,

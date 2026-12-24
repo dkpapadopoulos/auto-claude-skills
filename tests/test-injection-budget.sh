@@ -228,7 +228,12 @@ echo "=== test-injection-budget.sh ==="
 # not a finding about what the hints did. Per shape: -443 / -1477 / -616 /
 # -617 / -735 / -442. Per-shape bytes now
 # 521 / 3690 / 5929 / 2536 / 3866 / 1353.
-_INJECTION_BASELINE=17895
+#
+# 17895 -> 17774 (2026-12-23, agent-team-review-domain-role): -121. The
+# skill is a domain suggestion, so the review shape loses its "Required when
+# PR touches 3+ files ..." line and the `INVOKE WHEN:` condition, and renders
+# `agent-team-review YES/NO` instead. Banked, not respent.
+_INJECTION_BASELINE=17774
 _MIN_SHAPES=6
 
 setup_test_env

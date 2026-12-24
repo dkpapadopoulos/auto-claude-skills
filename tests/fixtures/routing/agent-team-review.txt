@@ -15,3 +15,6 @@ MATCH: review the changes with specialist agents
 NO_MATCH: preview my changes
 NO_MATCH: improve the sprint process
 NO_MATCH: investigate the production outage from last night
+# `full|thorough|comprehensive ... review` matched inside `preview` until the
+# review word got a left boundary (2026-12-23).
+NO_MATCH: show me the full page preview

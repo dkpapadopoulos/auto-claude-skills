@@ -806,7 +806,7 @@ Trigger blocks in `config/default-triggers.json` MAY declare an optional `max_it
 
 #### Scenario: Domain skill at cap is skipped
 
-- **GIVEN** a skill with `role: domain` and `max_iterations: 1`
+- **GIVEN** a skill with `role: domain` and `max_iterations: 1` (such as `agent-team-review`)
 - **AND** the session composition state lists the skill once in `.completed`
 - **WHEN** a subsequent prompt matches the skill's trigger
 - **THEN** the activation hook MUST skip the skill (no entry in `RESULTS`)
@@ -814,7 +814,7 @@ Trigger blocks in `config/default-triggers.json` MAY declare an optional `max_it
 
 #### Scenario: Required skill at cap is skipped
 
-- **GIVEN** a skill with `role: required` and `max_iterations: 1` (such as `agent-team-review`)
+- **GIVEN** a skill with `role: required` and `max_iterations: 1`
 - **AND** the session composition state lists the skill once in `.completed`
 - **WHEN** a subsequent prompt matches the skill's trigger
 - **THEN** the activation hook MUST skip the skill

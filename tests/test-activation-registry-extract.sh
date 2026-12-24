@@ -40,11 +40,20 @@ CACHE0="${BASE_HOME}/.claude/.skill-registry-cache.json"
 
 # Every skill and plugin available, plus a marker skill that exists ONLY in the cache,
 # so its presence in the output proves the cache (not the fallback registry) was used.
+# zz-required-skill carries the required_when the section-3 cells look for. It is the
+# test's own, not a production skill: whether any shipped skill is condition-gated is a
+# routing decision (agent-team-review was demoted to domain on 2026-12-23), and these
+# cells test extraction, so they must not go vacuous when that decision changes. It
+# fires only on its own token: a third selected skill switches the hook to its long
+# layout, which has no "Phase: [REVIEW]" line for the setup cells to find.
 FULL="${TEST_TMPDIR}/full.json"
 "${REAL_JQ}" '
   .skills |= (map(.available = true | .enabled = true) + [{
     name: "zz-marker-skill", role: "domain", priority: 0, available: true, enabled: true,
-    invoke: "Skill(test:zz-marker-skill)", phase: "", triggers: ["zzmarker"]}])
+    invoke: "Skill(test:zz-marker-skill)", phase: "", triggers: ["zzmarker"]}, {
+    name: "zz-required-skill", role: "required", priority: 0, available: true, enabled: true,
+    invoke: "Skill(test:zz-required-skill)", phase: "REVIEW",
+    triggers: ["zzrequired"], required_when: "zzrw-condition"}])
   | .plugins |= map(.available = true)
 ' "${CACHE0}" > "${FULL}" 2>/dev/null
 
@@ -213,8 +222,9 @@ assert_contains "C4 setup: the prompt landed in the REVIEW phase" "Phase: [REVIE
 assert_contains "C4: the REVIEW composition hint is rendered despite a broken earlier phase" \
     "zzfirst-REVIEW" "${OUT4}"
 # The required_when pairs come from the same call (section 3).
+OUT4R="$(run_hook "${ML}" "review the PR diff for bugs zzrequired")"
 assert_contains "C4: required_when text is rendered for a condition-gated skill" \
-    "INVOKE WHEN:" "${OUT4}"
+    "INVOKE WHEN: zzrw-condition" "${OUT4R}"
 assert_not_contains "C4: another phase's composition hint is not rendered" "zzfirst-DEBUG" "${OUT4}"
 assert_not_contains "C4: no other phase leaks in (SHIP)" "zzfirst-SHIP" "${OUT4}"
 assert_contains "C5: a continuation line stays with its phase" "zzcont-REVIEW" "${OUT4}"
@@ -241,9 +251,9 @@ for _lead in '[]' '"bad"' 'null' '42'; do
         "zz-doc2-hint" "${OUT6}"
     assert_contains "C6: after a leading ${_lead} document, compositions still render" \
         "zz-doc2-comp" "${OUT6}"
-    OUT6R="$(run_hook "${CAT}" "review the PR diff for bugs")"
+    OUT6R="$(run_hook "${CAT}" "review the PR diff for bugs zzrequired")"
     assert_contains "C6: after a leading ${_lead} document, required_when still renders" \
-        "INVOKE WHEN:" "${OUT6R}"
+        "INVOKE WHEN: zzrw-condition" "${OUT6R}"
 done
 
 # ---------------------------------------------------------------------------
@@ -286,9 +296,9 @@ assert_contains "C7: an invoke containing RS is rendered whole" \
     "zz-rs${BSL}u001emarker)" "${OUT7C}"
 assert_contains "C7: RS in the skills section does not cost the process skill" \
     "Skill(superpowers:systematic-debugging)" "${OUT7C}"
-OUT7CR="$(run_hook "${RSSKILL}" "review the PR diff for bugs")"
+OUT7CR="$(run_hook "${RSSKILL}" "review the PR diff for bugs zzrequired")"
 assert_contains "C7: on the RS fallback path, required_when still renders" \
-    "INVOKE WHEN:" "${OUT7CR}"
+    "INVOKE WHEN: zzrw-condition" "${OUT7CR}"
 assert_contains "C7: on the RS fallback path, compositions still render" \
     "PARALLEL:" "${OUT7CR}"
 
@@ -326,8 +336,8 @@ RSFIRST="${TEST_TMPDIR}/rs-first.json"
 "${REAL_JQ}" '([30] | implode) as $rs
   | .methodology_hints = ((.methodology_hints // []) + [{skill: ($rs + "s"), hint: "zz-rs-first", triggers: ["review"]}])' \
     "${FULL}" > "${RSFIRST}"
-OUT7G="$(run_hook "${RSFIRST}" "review the PR diff for bugs")"
-assert_contains "C7: RS leading a value keeps required_when rendering" "INVOKE WHEN:" "${OUT7G}"
+OUT7G="$(run_hook "${RSFIRST}" "review the PR diff for bugs zzrequired")"
+assert_contains "C7: RS leading a value keeps required_when rendering" "INVOKE WHEN: zzrw-condition" "${OUT7G}"
 assert_contains "C7: RS leading a value keeps the REVIEW compositions" "SEQUENCE:" "${OUT7G}"
 
 # A NUL before the RS: the `contains` of jq 1.5 and 1.6 stops at NUL and would miss the
