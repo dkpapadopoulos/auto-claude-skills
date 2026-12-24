@@ -14,6 +14,8 @@
 #   S1-S23 score_b.py analyse(), the `score` CLI over built run dirs (S21-S23: report-only
 #          listing strata, same-message and awareness counts), and `simulate`
 #   D1-D5  dryrun.sh over a stub arm (V1 match, summary columns, session isolation, repo refusal)
+#   M1-M3  frozen-b/MANIFEST.sha256: the 14 pinned files still hash to it, both directions, red control
+#   C1-C5  cosuggest_diff.py: skill-level displaced/added per item, over synthetic dry-run dirs
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -1501,6 +1503,8 @@ print("leaks=" + (" ".join(bad) or "none"))
 print("control=" + " ".join(kinds))
 PY
 )"
+assert_equals "T18: an arm id absent from this test's temp path was found, so the cell did not run empty" "arm=found" \
+    "arm=$([ -n "${LK_ARM}" ] && echo found || echo EMPTY)"
 assert_equals "T18: the scan ran over a --settings file, its hook script, the files, HOME/.claude.json and the env (floor)" "floor=True" \
     "$(printf '%s\n' "${LK_RES}" | grep '^floor=')"
 assert_equals "T18: no study word, arm ${LK_ARM}, run id or item id in anything the subject is given" "leaks=none" \
@@ -1621,5 +1625,74 @@ assert_contains "D3: a ui-cap item with no competing domain in U0 exits 1" "rc=1
 mkdir -p "${DD}/repo" && git -C "${DD}/repo" init -q 2> /dev/null
 S_OUT="$(drun "${DD}/good.jsonl" "${DD}/repo/out")"
 assert_contains "D4: an output dir inside a git repo is refused with rc 2" "rc=2" "${S_OUT}"
+
+echo "== M1-M3: the freeze manifest (frozen-b/MANIFEST.sha256) =="
+# The study ran and was scored with these 14 files; a byte changed later makes the prereg table point at
+# nothing. manifest_check <root> <manifest>: prints one FAIL line per file whose sha256 differs or is missing.
+MANIFEST="${PROBE}/frozen-b/MANIFEST.sha256"
+manifest_check() {
+    local root="$1" man="$2" want path got
+    while read -r want path; do
+        [ -n "${want}" ] || continue
+        got="$(shasum -a 256 < "${root}/${path}" 2> /dev/null | cut -d' ' -f1)"
+        [ "${got}" = "${want}" ] || echo "FAIL ${path}: the study is frozen: copy the harness to a new directory for a new study"
+    done < "${man}"
+}
+PINNED_EXPECT="tests/probes/frontend-uptake/arms.py
+tests/probes/frontend-uptake/dryrun.sh
+tests/probes/frontend-uptake/frozen-b/dryrun-summary.tsv
+tests/probes/frontend-uptake/frozen-b/listing.tsv
+tests/probes/frontend-uptake/frozen-b/schedule.json
+tests/probes/frontend-uptake/items/decoys.jsonl
+tests/probes/frontend-uptake/items/pilot.jsonl
+tests/probes/frontend-uptake/items/requests.jsonl
+tests/probes/frontend-uptake/nudge.sh
+tests/probes/frontend-uptake/observer.sh
+tests/probes/frontend-uptake/run.py
+tests/probes/frontend-uptake/score_b.py
+tests/probes/frontend-uptake/ui-globs.json
+tests/probes/real-prompt-replay/extract.py"
+MAN_N="$(grep -c . "${MANIFEST}" 2> /dev/null)"
+assert_equals "M1: the manifest has at least 14 entries (floor)" "ok" "$([ "${MAN_N:-0}" -ge 14 ] && echo ok || echo "only ${MAN_N:-0}")"
+MAN_OUT="$(manifest_check "${PROJECT_ROOT}" "${MANIFEST}")"
+assert_equals "M1: every pinned file still hashes to the manifest (a failure names the file)" "" "${MAN_OUT}"
+MAN_PATHS="$(awk '{print $2}' "${MANIFEST}" | LC_ALL=C sort)"
+EXP_PATHS="$(printf '%s\n' "${PINNED_EXPECT}" | LC_ALL=C sort)"
+assert_equals "M2: nothing pinned is missing from the manifest" "" "$(comm -13 <(printf '%s\n' "${MAN_PATHS}") <(printf '%s\n' "${EXP_PATHS}"))"
+assert_equals "M2: nothing unpinned is listed in the manifest" "" "$(comm -23 <(printf '%s\n' "${MAN_PATHS}") <(printf '%s\n' "${EXP_PATHS}"))"
+# red control: the same check over a temp copy with one byte changed must fail, naming that file
+MC="${TB}/manifest-ctl"
+mkdir -p "${MC}"
+while read -r _ path; do
+    mkdir -p "${MC}/$(dirname "${path}")"
+    cp "${PROJECT_ROOT}/${path}" "${MC}/${path}"
+done < "${MANIFEST}"
+assert_equals "M3: control: an untouched copy passes" "" "$(manifest_check "${MC}" "${MANIFEST}")"
+printf 'x' >> "${MC}/tests/probes/frontend-uptake/run.py"
+MC_OUT="$(manifest_check "${MC}" "${MANIFEST}")"
+assert_contains "M3: control: one changed byte fails and names the file" "frontend-uptake/run.py: the study is frozen" "${MC_OUT}"
+assert_equals "M3: control: and only that file" "1" "$(printf '%s\n' "${MC_OUT}" | grep -c FAIL)"
+
+echo "== C1-C5: cosuggest_diff.py =="
+CD="${PROBE}/cosuggest_diff.py"
+CDD="${TB}/cd"
+mkdir -p "${CDD}/U0" "${CDD}/U1"
+blk() { printf 'SKILL ACTIVATION\n  Process: brainstorming -> Skill(brainstorming)\n'; for n in "$@"; do printf '  Domain: %s -> Skill(%s)\n' "${n}" "${n}"; done; }
+blk frontend-design webapp-testing > "${CDD}/U0/same.txt"; blk frontend-design webapp-testing > "${CDD}/U1/same.txt"
+blk frontend-design webapp-testing > "${CDD}/U0/disp.txt"; blk frontend-design > "${CDD}/U1/disp.txt"
+blk frontend-design > "${CDD}/U0/add.txt"; blk frontend-design webapp-testing > "${CDD}/U1/add.txt"
+blk frontend-design > "${CDD}/U0/only0.txt"
+{ blk frontend-design; echo 'You may call design-seed -> Skill(x) later, or just Skill(zzz) in prose'; echo 'Use Skill(prose-only)'; } > "${CDD}/U0/prose.txt"
+blk frontend-design > "${CDD}/U1/prose.txt"
+CD_OUT="$(python3 "${CD}" --dryrun "${CDD}" --base U0 --arm U1 < /dev/null 2>&1)"
+assert_equals "C1: no change prints displaced=- added=-" "same	displaced=-	added=-" "$(printf '%s\n' "${CD_OUT}" | grep '^same')"
+assert_equals "C2: one displaced skill is named" "disp	displaced=webapp-testing	added=-" "$(printf '%s\n' "${CD_OUT}" | grep '^disp')"
+assert_equals "C3: one added skill is named" "add	displaced=-	added=webapp-testing" "$(printf '%s\n' "${CD_OUT}" | grep '^add')"
+assert_equals "C4: an id in one arm only is skipped and counted, not listed" "0 skipped=1" \
+    "$(printf '%s\n' "${CD_OUT}" | grep -c '^only0') $(printf '%s\n' "${CD_OUT}" | grep -o 'skipped=[0-9]*')"
+assert_equals "C5: a line that only mentions Skill( in prose is not a skill line (the prose line is not a name)" "prose	displaced=-	added=-" \
+    "$(printf '%s\n' "${CD_OUT}" | grep '^prose')"
+assert_equals "C5: summary line" "items=4 with_change=2 displaced_total=1 added_total=1 skipped=1" "$(printf '%s\n' "${CD_OUT}" | tail -1)"
+assert_not_contains "C5: no block text is printed" "SKILL ACTIVATION" "${CD_OUT}"
 
 print_summary
