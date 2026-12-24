@@ -1,5 +1,11 @@
 # Frontend uptake test (#412 follow-up)
 
+**Frozen.** The study ran and was scored with this harness. The pinned files (`run.py`, `score_b.py`,
+`observer.sh`, `nudge.sh`, `arms.py`, `dryrun.sh`, `ui-globs.json`, `items/{requests,decoys,pilot}.jsonl`,
+`frozen-b/{schedule.json,dryrun-summary.tsv,listing.tsv}` and `tests/probes/real-prompt-replay/extract.py`) are
+listed with their sha256 in `frozen-b/MANIFEST.sha256`, and the test file recomputes them. Do not edit them: a new
+study copies the harness to a new directory.
+
 Instruments for the pre-registration `docs/plans/2026-12-21-frontend-uptake-prereg.md`.
 Tests: `tests/test-frontend-uptake-probe.sh`. Every output holds prompt text or run data, so
 each script refuses an output directory inside a git repository, writes mode 0600 files and
@@ -54,7 +60,7 @@ It prints nothing and always exits 0.
 
 Consumer notes. `status` lines are git porcelain v1 with `core.quotepath=false`, so non-ASCII
 names arrive raw, but a path with a space or special character still arrives quoted
-(`?? "a b.css"`) and a rename arrives as `R  old -> new`: strip the surrounding quotes and take
+(`?? "a b.css"`) and a rename arrives as `R  old -> new`: strip the surrounding quotes (and un-escape C-style escapes such as `\t` and `\"` inside them) and take
 the path after `->`. Concurrent PostToolUse hooks can repeat a `seq` value; order records by line
 position in the file and never rely on `seq` being unique.
 
@@ -95,8 +101,7 @@ python3 arms.py check --arms <arms-dir> [--real-cache ~/.claude/.skill-registry-
   `skill-config.json` a copy. `child_env(home)` is the env for the hook and for subjects: no `CLAUDE*`, `HOME`,
   capture off, shadow logs in the home, and PATH without any dir holding `cozempic` (the hook would background
   `cozempic init`; `make_home` refuses if one is still reachable). The hook runs in its own process group,
-  killed afterwards; its exit status is printed and its stderr kept in `<home>/.session-start.stderr`. The arm's own session-start hook is then run once
-  once.
+  killed afterwards; its exit status is printed and its stderr kept in `<home>/.session-start.stderr`. The arm's own session-start hook is then run once.
 - `check`: exit 1 on a tree hash that differs from the manifest, a diff from U0 outside the declared files, a
   registry skill set that differs from the real cache or between arms, or an `available` that differs.
 
@@ -187,7 +192,9 @@ without it, one line says the breakdown was not computed.
 `score_b.py` states every step as coded (scorable runs, item dropping, the 100,000-draw sign-flip test
 with U1's draws before U2's from one `random.Random(412)`, Holm, the fixture-stratified bootstrap from
 its own `random.Random(412)`, the listed stratum, the decoy rule, nomination, cannot-check and the
-worst-case sensitivity Δ). `simulate` runs the same `analyse()` with the exact sign-flip p (dynamic
+worst-case sensitivity Δ; the coded rule also reports `aware` and `same_message` as report-only lines, and the
+scorer's `same_message` count is a lower bound: it needs the invocation and the first write in one assistant message, so a
+write in a later message is not counted). `simulate` runs the same `analyse()` with the exact sign-flip p (dynamic
 programming over integer sums) and bootstraps only when both arms qualify; a missing run is a
 cannot-check run, excluded at run level, and its block stays complete. It also prints, report only,
 P(Holm rejects at least one arm) with both arms null, per baseline.
@@ -200,4 +207,38 @@ literal `${CLAUDE_PLUGIN_ROOT}` (`run.canon_routing`, shared by both producers; 
 absolute path, which differs per run). `routing.txt` and `<arm>/<id>.txt` keep the raw text. The dry run's
 prompt is the live one, item text then `"\n\n"` then `run.SUFFIX`. Then `routing_sha` compares like with like
 (a run's `routing_sha256` against its item and arm's snapshot), and `cosuggest_changed` counts the items
-whose block differs from U0's. A value that is not 64 lowercase hex digits counts as n/a.
+whose block differs from U0's (whole blocks, so it is every item for U1 by construction; use `cosuggest_diff.py`). A value that is not 64 lowercase hex digits counts as n/a.
+
+## Report-only: skill-level co-suggestion diff
+
+```bash
+python3 cosuggest_diff.py --dryrun "$DR" --base U0 --arm U1
+```
+
+Reads `<dryrun>/<arm>/<id>.txt` for every id in both arms, takes the skill names from the `<name> -> Skill(` lines of
+the routing block, and prints `id`, `displaced=<names or ->`, `added=<names or ->` per item, then
+`items=N with_change=K displaced_total=D added_total=A skipped=S` (ids in one arm only are skipped and counted). Names
+and ids only, never block text; nothing is written.
+
+## Known limits found after the run (2026-12-24)
+
+Found by the final review, after scoring. None changes a result; they matter for reuse and for external validity.
+
+- Ordering is by `tool_use` position in the stream, not the PostToolUse `seq` the prereg names. `seq` can repeat on
+  parallel calls (1 of 432 runs had a repeat); the position is the safer key.
+- `--allowedTools` is a fixed list (`run.py`), so web tools were unavailable under `-p`, unlike the prereg's
+  "default tools". Same in every arm.
+- `child_env` drops every PATH dir holding `cozempic`; on the study machine that was all of `~/.local/bin`, which
+  also hid uv, opengrep and serena. Same in every arm.
+- The scorer's `tokens` line undercounts output (message-start usage records almost none), and only runs that were not
+  killed carry a `total_cost_usd` (35 of 432). The spend figure was therefore estimated: input and cache cost at list
+  price plus 1,500 to 3,000 output tokens per run.
+- `cosuggest_changed` compares whole blocks, so it is 48 of 48 for U1 by construction. It does not measure displaced or
+  added co-suggestions; use `cosuggest_diff.py`.
+- Design notes for anyone reusing the runner:
+  - M1: a status change first seen on a non-writing tool's observer line is absorbed silently; count those as
+    "ambiguous" (0 of 432 here).
+  - M4: a routing block whose sha differs from the dry run's is not a harness failure; make it one (144 of 144 matched).
+  - M5: the decoy flag is a share (at least 2/3 of scorable runs), not a count of 2; the two agree at 3 runs.
+  - M6: the dry run's `v1_match` tests item plus suffix, not the item text; scan the item text.
+  - M7: `aware` reads `tool_use` inputs only; extend it to `tool_result` text (0 of 432 runs differ).
